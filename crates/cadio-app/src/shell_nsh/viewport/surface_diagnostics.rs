@@ -20,6 +20,8 @@ pub(super) struct SurfaceDiagnosticsSnapshot {
     pub(super) zebra: ZebraConfig,
     pub(super) curvature_comb: Option<Arc<CurvatureCombOverlay>>,
     pub(super) sketch3d_overlay: Option<Arc<Sketch3DOverlay>>,
+    pub(super) pmi_overlay: Option<Arc<gpu::Pmi3DOverlay>>,
+    pub(super) cam_overlay: Option<Arc<gpu::CamToolpathOverlay>>,
 }
 
 impl SurfaceDiagnosticsSnapshot {
@@ -28,6 +30,8 @@ impl SurfaceDiagnosticsSnapshot {
             zebra: session.view().zebra(),
             curvature_comb: session.resolve_curvature_comb(),
             sketch3d_overlay: session.resolve_sketch3d_overlay().map(Arc::new),
+            pmi_overlay: gpu::build_pmi_3d_overlay(session).map(Arc::new),
+            cam_overlay: gpu::build_cam_toolpath_overlay(session).map(Arc::new),
         }
     }
 
@@ -48,20 +52,40 @@ impl SurfaceDiagnosticsSnapshot {
                 )
             })
         };
+        let pmi_key = |o: &Option<Arc<gpu::Pmi3DOverlay>>| {
+            o.as_ref()
+                .map(|p| (p.document_revision, p.indicators.len()))
+        };
+        let cam_key = |o: &Option<Arc<gpu::CamToolpathOverlay>>| {
+            o.as_ref().map(|c| {
+                (
+                    c.document_revision,
+                    c.segments.len(),
+                    c.workplane_origins.len(),
+                )
+            })
+        };
         key(&self.curvature_comb) != key(&previous.curvature_comb)
             || sk_key(&self.sketch3d_overlay) != sk_key(&previous.sketch3d_overlay)
+            || pmi_key(&self.pmi_overlay) != pmi_key(&previous.pmi_overlay)
+            || cam_key(&self.cam_overlay) != cam_key(&previous.cam_overlay)
     }
 
     /// Studio RT path tracer yields to the real-time rasterizer while surface diagnostics are active.
     pub(super) fn blocks_studio_rt(&self) -> bool {
-        self.zebra.enabled || self.curvature_comb.is_some()
+        self.zebra.enabled
+            || self.curvature_comb.is_some()
+            || self.pmi_overlay.is_some()
+            || self.cam_overlay.is_some()
     }
 
-    /// Upload active Zebra config, Curvature Comb, and 3D Sketch wireframe buffers to the GPU renderer.
+    /// Upload active Zebra config, Curvature Comb, 3D Sketch, PMI, and CAM overlay buffers to the GPU renderer.
     pub(super) fn apply(&self, renderer: &gpu::Renderer) {
         renderer.set_zebra(self.zebra);
         renderer.set_curvature_comb(self.curvature_comb.as_deref());
         renderer.set_sketch3d_overlay(self.sketch3d_overlay.as_deref());
+        renderer.set_pmi_overlay(self.pmi_overlay.as_deref());
+        renderer.set_cam_overlay(self.cam_overlay.as_deref());
     }
 }
 

@@ -251,6 +251,7 @@ impl Renderer {
             stress_heatmap: OnceCell::new(),
             curvature_comb: OnceCell::new(),
             sketch3d_overlay: OnceCell::new(),
+            viewport_overlay: OnceCell::new(),
             zebra: zebra::ZebraPass::new(),
             highlight_faces: OnceCell::new(),
             highlight_lines: OnceCell::new(),
@@ -288,6 +289,12 @@ impl Renderer {
             ),
             sketch3d_overlay_buf: std::cell::RefCell::new(
                 sketch3d_overlay::Sketch3DOverlayBuffers::default(),
+            ),
+            pmi_overlay_buf: std::cell::RefCell::new(
+                viewport_overlays::OverlayLineBuffers::default(),
+            ),
+            cam_overlay_buf: std::cell::RefCell::new(
+                viewport_overlays::OverlayLineBuffers::default(),
             ),
             section_cap_buffer,
             pick_cache: std::cell::RefCell::new(None),
@@ -1007,6 +1014,11 @@ impl Renderer {
             .get_or_init(|| sketch3d_overlay::create_pipeline(&self.device, &self.pipeline_layout))
     }
 
+    pub(super) fn viewport_overlay_pipeline(&self) -> &wgpu::RenderPipeline {
+        self.viewport_overlay
+            .get_or_init(|| viewport_overlays::create_pipeline(&self.device, &self.pipeline_layout))
+    }
+
     fn target_size(device: &wgpu::Device, width: u32, height: u32) -> (u32, u32) {
         let limit = device.limits().max_texture_dimension_2d;
         let longest = width.max(height).max(1);
@@ -1058,6 +1070,7 @@ mod tests {
         assert!(renderer.stress_heatmap.get().is_none());
         assert!(renderer.curvature_comb.get().is_none());
         assert!(renderer.sketch3d_overlay.get().is_none());
+        assert!(renderer.viewport_overlay.get().is_none());
         assert!(!renderer.zebra.is_initialized());
         assert!(renderer.highlight_faces.get().is_none());
         assert!(renderer.highlight_lines.get().is_none());

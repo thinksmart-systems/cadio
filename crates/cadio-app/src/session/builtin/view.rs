@@ -1391,17 +1391,20 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     params.render_mode,
                     params.spp,
                 );
-                let (capture, _) = super::review_sheet::render_capture_frame(
-                    &scene,
-                    &camera,
-                    width,
-                    height,
-                    background,
-                    requested_view,
-                    style,
-                    backend,
-                    ctx.ui.capture,
-                )?;
+                let overlays = crate::gpu::build_capture_overlays(ctx.session);
+                let (capture, _) = crate::gpu::with_capture_overlays(overlays, || {
+                    super::review_sheet::render_capture_frame(
+                        &scene,
+                        &camera,
+                        width,
+                        height,
+                        background,
+                        requested_view,
+                        style,
+                        backend,
+                        ctx.ui.capture,
+                    )
+                })?;
                 Ok(CaptureInfo {
                     data: crate::session::base64(&capture.png),
                     mime: "image/png".to_owned(),

@@ -818,6 +818,7 @@ impl Renderer {
                 self.draw_stress_heatmap(&mut pass, &bg);
                 self.draw_curvature_comb(&mut pass, &bg);
                 self.draw_sketch3d_overlay(&mut pass, &bg);
+                self.draw_viewport_overlays(&mut pass, &bg);
                 self.draw_ghost_preview(&mut pass, &bg);
             }
             let gizmos = self.gizmos.borrow();
@@ -1152,6 +1153,7 @@ impl Renderer {
             self.draw_stress_heatmap(&mut pass, &bg);
             self.draw_curvature_comb(&mut pass, &bg);
             self.draw_sketch3d_overlay(&mut pass, &bg);
+            self.draw_viewport_overlays(&mut pass, &bg);
             self.draw_ghost_preview(&mut pass, &bg);
             let gizmos = self.gizmos.borrow();
             if gizmos.solid_count > 0
