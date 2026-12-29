@@ -774,12 +774,8 @@ pub fn export_session_download_with_options(
             let step_text = if let Some(id) = options.id.as_deref() {
                 let targets = resolve_web_export_bodies(session, Some(id), "STEP")?;
                 let target = &targets[0];
-                serialize_step_part_with_pmi(
-                    session,
-                    &target.feature.id,
-                    target.body.as_ref(),
-                    unit,
-                )?
+                let placed = target.placement.apply_body(target.body.as_ref());
+                serialize_step_part_with_pmi(session, &target.feature.id, placed.as_ref(), unit)?
             } else {
                 // Mirror native `session/builtin/step_export.rs`: resolve the full occurrence
                 // graph via `links::document_parts` so nested subassembly frames and composed

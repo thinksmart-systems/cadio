@@ -729,6 +729,57 @@ fn browser_step_export_applies_standalone_body_placement() {
         (min_x - 40.0).abs() < 1e-3 && (max_x - 60.0).abs() < 1e-3,
         "standalone STEP export must apply doc.place transform (expected [40, 60], got [{min_x}, {max_x}])"
     );
+
+    // Explicit `id` STEP export must likewise preserve the body's placement and composed nested
+    // occurrence placement.
+    let named_step = try_web_export_command(&mut wb, "doc.export_step", &json!({ "id": body_id }))
+        .expect("route named doc.export_step")
+        .expect("export named shifted STEP");
+    let (named_body, _) = cadio_exchange::step::parse_step_with_report(&named_step.data)
+        .expect("parse named shifted STEP");
+    let named_min_x = named_body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::INFINITY, f64::min);
+    let named_max_x = named_body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (named_min_x - 40.0).abs() < 1e-3 && (named_max_x - 60.0).abs() < 1e-3,
+        "named STEP export must apply placement (expected [40, 60], got [{named_min_x}, {named_max_x}])"
+    );
+
+    wb.call(
+        "doc.occurrence",
+        json!({ "definition": body_id, "x": 15.0 }),
+    )
+    .expect("place occurrence at x=15");
+    let occ1 = wb.session().features()[1].id.clone();
+    wb.call("doc.occurrence", json!({ "definition": occ1, "x": 25.0 }))
+        .expect("place nested occurrence at x=25 (composed x=40)");
+    let occ2 = wb.session().features()[2].id.clone();
+    let occ_step = try_web_export_command(&mut wb, "doc.export_step", &json!({ "id": occ2 }))
+        .expect("route nested occ doc.export_step")
+        .expect("export named nested occurrence STEP");
+    let (occ_body, _) = cadio_exchange::step::parse_step_with_report(&occ_step.data)
+        .expect("parse named nested occurrence STEP");
+    let occ_min_x = occ_body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::INFINITY, f64::min);
+    let occ_max_x = occ_body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (occ_min_x - 30.0).abs() < 1e-3 && (occ_max_x - 50.0).abs() < 1e-3,
+        "named nested occurrence STEP export must apply composed placement (expected [30, 50], got [{occ_min_x}, {occ_max_x}])"
+    );
 }
 
 #[test]
