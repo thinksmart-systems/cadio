@@ -1053,7 +1053,7 @@ pub(crate) fn surface_axis(surface: &SurfaceDef) -> Option<(Point3, Vector3)> {
     }
 }
 
-fn face_unit_normal(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
+pub(crate) fn face_unit_normal(body: &Body, face: &Face, surface: &SurfaceDef) -> Option<Vector3> {
     let raw = match surface {
         SurfaceDef::Plane { normal, .. } => normal.normalized()?,
         SurfaceDef::Nurbs(patch) => {

@@ -12,8 +12,8 @@ use cadio_kernel::hlr::{
 };
 use cadio_kernel::pmi::{
     PmiDatumEvaluation, PmiFrameEvaluation, PmiFrameStatus, PmiValidationReport, PmiViolation,
-    PmiViolationKind, ProjectedViewPmi, ViewSheetTransform, project_pmi_to_sheet_view_with_break,
-    project_pmi_to_view, resolve_pmi_anchor, validate_pmi_with_unit_scale,
+    PmiViolationKind, ProjectedViewPmi, SheetViewPmiInput, ViewSheetTransform,
+    project_pmi_to_sheet, project_pmi_to_view, resolve_pmi_anchor, validate_pmi_with_unit_scale,
 };
 use cadio_model::commands::{
     AddDatumFeatureParams, AddFcfParams, ImportDrawingParams, ObservePmiValidateParams,
@@ -621,136 +621,138 @@ impl Session {
             .map(|(id, body)| (id.as_str(), body.as_ref()))
             .collect();
 
-        let mut projected_views = Vec::new();
         let tol = Tolerance::default();
+        struct PreparedView<'a> {
+            view_name: &'a str,
+            proj_view: cadio_kernel::hlr::ProjectionView,
+            is_detail: bool,
+            eligible_datum_ids: Option<BTreeSet<String>>,
+            eligible_frame_ids: Option<BTreeSet<String>>,
+            sheet_view_bounds: ([f64; 2], [f64; 2]),
+            transform: ViewSheetTransform,
+            break_map: Option<cadio_kernel::hlr::BreakCoordinateMap>,
+        }
+        let mut prepared = Vec::with_capacity(resolved.views.len());
         for view in &resolved.views {
             let Some(view_spec) = sheet_spec.views.get(&view.name) else {
                 continue;
             };
             let scale = view_spec.placement().scale;
-            let (proj_view, v_lo, break_map, view_datums, view_frames) =
-                if let DrawingViewSpec::Detail {
-                    parent,
-                    crop,
-                    label,
-                    ..
-                } = view_spec
-                {
-                    let (parent_proj, parent_break_map) = sheet_spec
-                        .views
-                        .get(parent.as_str())
-                        .and_then(|parent_spec| {
-                            project_view_for_pmi(
-                                sheet_spec,
-                                parent,
-                                parent_spec,
-                                &body_refs,
-                                tol,
-                                1,
-                            )
-                        })
+            if let DrawingViewSpec::Detail {
+                parent,
+                crop,
+                label,
+                ..
+            } = view_spec
+            {
+                let (parent_proj, parent_break_map) = sheet_spec
+                    .views
+                    .get(parent.as_str())
+                    .and_then(|parent_spec| {
+                        project_view_for_pmi(sheet_spec, parent, parent_spec, &body_refs, tol, 1)
+                    })
+                    .map_or((None, None), |(p, m)| (Some(p), m));
+                let proj_view = parent_proj
+                    .as_ref()
+                    .map(|p| p.view)
+                    .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
+                let raw = project_pmi_to_view(
+                    &view.name,
+                    proj_view,
+                    &body_refs,
+                    &self.document.pmi.datums,
+                    &self.document.pmi.frames,
+                );
+                let map_parent =
+                    |pt: [f64; 2]| parent_break_map.as_ref().map_or(pt, |m| m.map_point(pt));
+                let kept_datum_ids: BTreeSet<String> = raw
+                    .datums
+                    .iter()
+                    .filter(|d| point_in_detail_crop(map_parent(d.anchor_2d), *crop))
+                    .map(|d| d.datum_id.clone())
+                    .collect();
+                let kept_frame_ids: BTreeSet<String> = raw
+                    .frames
+                    .iter()
+                    .filter(|f| point_in_detail_crop(map_parent(f.anchor_2d), *crop))
+                    .map(|f| f.frame_id.clone())
+                    .collect();
+                if kept_datum_ids.is_empty() && kept_frame_ids.is_empty() {
+                    continue;
+                }
+                let center = crop.center_mm();
+                let parent_proj = parent_proj.unwrap_or_else(|| {
+                    cadio_kernel::hlr::project_scene(&body_refs, proj_view, tol)
+                });
+                let v_lo = cadio_kernel::hlr::detail_view(&parent_proj, *crop, 1.0, label, tol)
+                    .ok()
+                    .filter(|d| !d.segments.is_empty())
+                    .map(|d| [center[0] + d.bounds_min[0], center[1] + d.bounds_min[1]])
+                    .unwrap_or_else(|| detail_crop_min_mm(*crop));
+                prepared.push(PreparedView {
+                    view_name: &view.name,
+                    proj_view,
+                    is_detail: true,
+                    eligible_datum_ids: Some(kept_datum_ids),
+                    eligible_frame_ids: Some(kept_frame_ids),
+                    sheet_view_bounds: view.bounds_mm,
+                    transform: ViewSheetTransform {
+                        sheet_origin_mm: view.bounds_mm.0,
+                        view_bounds_min: v_lo,
+                        scale,
+                    },
+                    break_map: parent_break_map,
+                });
+            } else {
+                let (proj, break_map) =
+                    project_view_for_pmi(sheet_spec, &view.name, view_spec, &body_refs, tol, 0)
                         .map_or((None, None), |(p, m)| (Some(p), m));
-                    let proj_view = parent_proj
-                        .as_ref()
-                        .map(|p| p.view)
-                        .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
-                    let raw = project_pmi_to_view(
-                        &view.name,
-                        proj_view,
-                        &body_refs,
-                        &self.document.pmi.datums,
-                        &self.document.pmi.frames,
-                    );
-                    let map_parent =
-                        |pt: [f64; 2]| parent_break_map.as_ref().map_or(pt, |m| m.map_point(pt));
-                    let kept_datum_ids: BTreeSet<&str> = raw
-                        .datums
-                        .iter()
-                        .filter(|d| point_in_detail_crop(map_parent(d.anchor_2d), *crop))
-                        .map(|d| d.datum_id.as_str())
-                        .collect();
-                    let kept_frame_ids: BTreeSet<&str> = raw
-                        .frames
-                        .iter()
-                        .filter(|f| point_in_detail_crop(map_parent(f.anchor_2d), *crop))
-                        .map(|f| f.frame_id.as_str())
-                        .collect();
-                    let kept_datums: Vec<DatumFeature> = self
-                        .document
-                        .pmi
-                        .datums
-                        .iter()
-                        .filter(|d| kept_datum_ids.contains(d.id.as_str()))
-                        .cloned()
-                        .collect();
-                    let kept_frames: Vec<SemanticFeatureControlFrame> = self
-                        .document
-                        .pmi
-                        .frames
-                        .iter()
-                        .filter(|f| kept_frame_ids.contains(f.id.as_str()))
-                        .cloned()
-                        .collect();
-                    if kept_datums.is_empty() && kept_frames.is_empty() {
-                        continue;
-                    }
-                    // `hlr::detail_view` shifts clipped curves by `-crop.center_mm()` before
-                    // computing `detail.bounds_min`; add `crop.center_mm()` back so `v_lo` is in
-                    // the parent view's 2D coordinate frame matching `project_point_to_view`
-                    // (after any parent orthographic break remap).
-                    let center = crop.center_mm();
-                    let parent_proj = parent_proj.unwrap_or_else(|| {
-                        cadio_kernel::hlr::project_scene(&body_refs, proj_view, tol)
-                    });
-                    let v_lo = cadio_kernel::hlr::detail_view(&parent_proj, *crop, 1.0, label, tol)
-                        .ok()
-                        .filter(|d| !d.segments.is_empty())
-                        .map(|d| [center[0] + d.bounds_min[0], center[1] + d.bounds_min[1]])
-                        .unwrap_or_else(|| detail_crop_min_mm(*crop));
-                    (proj_view, v_lo, parent_break_map, kept_datums, kept_frames)
-                } else {
-                    let (proj, break_map) =
-                        project_view_for_pmi(sheet_spec, &view.name, view_spec, &body_refs, tol, 0)
-                            .map_or((None, None), |(p, m)| (Some(p), m));
-                    let proj_view = proj
-                        .as_ref()
-                        .map(|p| p.view)
-                        .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
-                    let v_lo = proj
-                        .as_ref()
-                        .filter(|p| !p.segments.is_empty())
-                        .map(|p| p.bounds_min)
-                        .or_else(|| pmi_scene_view_min(&body_refs, proj_view))
-                        .unwrap_or([0.0, 0.0]);
-                    (
-                        proj_view,
-                        v_lo,
-                        break_map,
-                        self.document.pmi.datums.clone(),
-                        self.document.pmi.frames.clone(),
-                    )
-                };
-
-            let transform = ViewSheetTransform {
-                sheet_origin_mm: view.bounds_mm.0,
-                view_bounds_min: v_lo,
-                scale,
-            };
-            let projected = project_pmi_to_sheet_view_with_break(
-                &view.name,
-                proj_view,
-                &body_refs,
-                &view_datums,
-                &view_frames,
-                view.bounds_mm,
-                transform,
-                break_map.as_ref(),
-            );
-            if !projected.is_empty() {
-                projected_views.push(projected);
+                let proj_view = proj
+                    .as_ref()
+                    .map(|p| p.view)
+                    .unwrap_or_else(|| resolve_pmi_view_projection(sheet_spec, view_spec));
+                let v_lo = proj
+                    .as_ref()
+                    .filter(|p| !p.segments.is_empty())
+                    .map(|p| p.bounds_min)
+                    .or_else(|| pmi_scene_view_min(&body_refs, proj_view))
+                    .unwrap_or([0.0, 0.0]);
+                prepared.push(PreparedView {
+                    view_name: &view.name,
+                    proj_view,
+                    is_detail: false,
+                    eligible_datum_ids: None,
+                    eligible_frame_ids: None,
+                    sheet_view_bounds: view.bounds_mm,
+                    transform: ViewSheetTransform {
+                        sheet_origin_mm: view.bounds_mm.0,
+                        view_bounds_min: v_lo,
+                        scale,
+                    },
+                    break_map,
+                });
             }
         }
-        projected_views
+        let inputs: Vec<SheetViewPmiInput<'_>> = prepared
+            .iter()
+            .map(|p| SheetViewPmiInput {
+                view_name: p.view_name,
+                view: p.proj_view,
+                is_detail: p.is_detail,
+                eligible_datum_ids: p.eligible_datum_ids.clone(),
+                eligible_frame_ids: p.eligible_frame_ids.clone(),
+                sheet_view_bounds: p.sheet_view_bounds,
+                transform: p.transform,
+                break_map: p.break_map.as_ref(),
+            })
+            .collect();
+        project_pmi_to_sheet(
+            resolved.size_mm,
+            &inputs,
+            &body_refs,
+            &self.document.pmi.datums,
+            &self.document.pmi.frames,
+        )
     }
 
     /// Import an existing 2D DXF (`AC1009` / `AC1024`) or SVG 1.1 engineering drawing into a
