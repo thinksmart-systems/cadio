@@ -2042,7 +2042,7 @@
       "split": "unseen",
       "expect_refusal": true,
       "title": "Unseen negative control: disjoint boolean cut on imported STEP",
-      "prompt": "Import fixtures/exchange/trimmed-bspline-window.step and attempt to cut it with a radius-2 mm cylinder placed far outside the stock at (50, 0, 0). Must refuse as a no-op cut.",
+      "prompt": "Import fixtures/exchange/trimmed-bspline-window.step and attempt to cut it with a cylinder of radius 2 mm and height 20 mm centered at (50, 0, 0) with its axis along Z. Must refuse as a no-op cut.",
       "fixture_path": "fixtures/exchange/trimmed-bspline-window.step",
       "setup_actions": [
         {
