@@ -571,7 +571,11 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
                 origin.y + axis_n.y * h + radial.y * *radius,
                 origin.z + axis_n.z * h + radial.z * *radius,
             );
-            (on_surf, radial)
+            let s = face.sense.sign();
+            (
+                on_surf,
+                Vector3::new(radial.x * s, radial.y * s, radial.z * s),
+            )
         }
         Some(SurfaceDef::Sphere { centre, radius }) => {
             let dir = pts
@@ -587,7 +591,8 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
                 centre.y + dir.y * *radius,
                 centre.z + dir.z * *radius,
             );
-            (on_surf, dir)
+            let s = face.sense.sign();
+            (on_surf, Vector3::new(dir.x * s, dir.y * s, dir.z * s))
         }
         _ => {
             let radial = avg - body_center;
@@ -1347,5 +1352,47 @@ mod tests {
                 "datum label `{ch}` shares duplicate vector strokes with another letter"
             );
         }
+    }
+
+    #[test]
+    fn reversed_cylindrical_bore_face_produces_inward_pmi_normal() {
+        use cadio_model::Sense;
+
+        let mut body = cadio_kernel::extrude(
+            &cadio_model::Profile::circle(5.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_model::Tolerance::default(),
+        )
+        .expect("kernel cylinder");
+        let cyl_face_idx = body.shells[0]
+            .faces
+            .iter()
+            .position(|f| matches!(body.surface(f.surface), Some(SurfaceDef::Cylinder { .. })))
+            .expect("cylindrical wall face");
+
+        body.shells[0].faces[cyl_face_idx].sense = Sense::Forward;
+        let boss_frame = resolve_face_frame(&body, &body.shells[0].faces[cyl_face_idx], 0)
+            .expect("forward cylinder face frame");
+        let boss_dot = boss_frame.anchor[0] * boss_frame.normal[0]
+            + boss_frame.anchor[1] * boss_frame.normal[1];
+        assert!(
+            boss_dot > 0.0,
+            "forward cylinder normal must point outward from axis (anchor={:?}, normal={:?})",
+            boss_frame.anchor,
+            boss_frame.normal
+        );
+
+        body.shells[0].faces[cyl_face_idx].sense = Sense::Reversed;
+        let bore_frame = resolve_face_frame(&body, &body.shells[0].faces[cyl_face_idx], 0)
+            .expect("reversed bore face frame");
+        let bore_dot = bore_frame.anchor[0] * bore_frame.normal[0]
+            + bore_frame.anchor[1] * bore_frame.normal[1];
+        assert!(
+            bore_dot < 0.0,
+            "reversed cylindrical bore normal must point inward toward axis (anchor={:?}, normal={:?})",
+            bore_frame.anchor,
+            bore_frame.normal
+        );
     }
 }
