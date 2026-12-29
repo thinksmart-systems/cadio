@@ -195,6 +195,15 @@ impl Session {
                 .get("path")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "an import needs the path it came from".to_owned())?;
+            if let Some(text) = recipe
+                .params
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+            {
+                let (body, _) = cadio_exchange::step::parse_step_with_report(text)
+                    .map_err(|error| format!("{path}: {error}"))?;
+                return Ok(body);
+            }
             let (input, bytes) = imports::Input::read(path)?;
             let (body, _) =
                 cadio_exchange::step::parse_step_with_report(&String::from_utf8_lossy(&bytes))
@@ -249,6 +258,19 @@ impl Session {
             let id = recipe.params["source_id"]
                 .as_str()
                 .ok_or("an assembly import needs a source definition")?;
+            if let Some(text) = recipe
+                .params
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+            {
+                return cadio_exchange::step::parse_assembly(text)
+                    .map_err(|e| format!("{path}: {e}"))?
+                    .instances
+                    .into_iter()
+                    .find(|i| i.product_id == id)
+                    .map(|i| i.body)
+                    .ok_or_else(|| format!("{path}: missing STEP product {id}"));
+            }
             let path_obj = std::path::Path::new(path);
             let (input, bytes) = imports::Input::read(path)?;
             if path_obj

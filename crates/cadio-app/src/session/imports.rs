@@ -199,10 +199,24 @@ impl Session {
         body: cadio_model::Body,
         inputs: std::sync::Arc<[Input]>,
     ) -> String {
-        let mut recipe = Recipe::new(
+        self.imported_definition_with_params(
             command,
             serde_json::json!({"path": path, "source_id": source_id}),
-        );
+            name,
+            body,
+            inputs,
+        )
+    }
+
+    fn imported_definition_with_params(
+        &mut self,
+        command: &'static str,
+        params: serde_json::Value,
+        name: String,
+        body: cadio_model::Body,
+        inputs: std::sync::Arc<[Input]>,
+    ) -> String {
+        let mut recipe = Recipe::new(command, params);
         recipe.inputs = inputs;
         let id = self.push_feature(recipe, body, Some(name));
         let Some(feature) = self.document.features.last_mut() else {
@@ -241,7 +255,10 @@ impl Session {
         } else {
             Some(self.prepare_imported_step_pmi(imported_pmi)?)
         };
-        let recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": label }));
+        let recipe = Recipe::new(
+            "doc.import_step",
+            serde_json::json!({ "path": label, "text": text }),
+        );
         self.checkpoint();
         let display_name = links::file_label(std::path::Path::new(label));
         let id = self.push_feature(recipe, body, Some(format!("Imported {display_name}")));
@@ -287,10 +304,13 @@ impl Session {
             let def = definitions
                 .entry(instance.product_id.clone())
                 .or_insert_with(|| {
-                    let id = self.imported_definition(
+                    let id = self.imported_definition_with_params(
                         "doc.import_assembly",
-                        label,
-                        &instance.product_id,
+                        serde_json::json!({
+                            "path": label,
+                            "source_id": &instance.product_id,
+                            "text": text,
+                        }),
                         instance.name,
                         instance.body,
                         inputs.clone(),

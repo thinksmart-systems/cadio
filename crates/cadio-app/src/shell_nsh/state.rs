@@ -474,7 +474,7 @@ impl Workbench {
         }))
     }
 
-    fn add_tab(&mut self, session: Session) {
+    pub(super) fn add_tab(&mut self, session: Session) {
         self.dismiss();
         self.tabs.push(Tab {
             refusal: None,

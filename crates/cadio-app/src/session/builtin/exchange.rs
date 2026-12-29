@@ -34,6 +34,10 @@ pub struct ImportStepParams {
     /// The STEP file to read. The body is re-read from it on every rebuild.
     #[schemars(extend("format" = "path"))]
     pub path: String,
+    /// Optional inline UTF-8 STEP text for filesystem-free imports (for example browser uploads
+    /// and embedded examples). When present, replay and rebuild read this text instead of disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -671,10 +675,15 @@ pub(super) fn transfer(commands: &mut Vec<Command>) {
             |ctx, params| {
                 // The reader's own words travel: an entity it does not know is named, and a
                 // file that is not there says which path was missing.
-                let (feature, report) = ctx
-                    .session
-                    .import_step_with_report(&params.path)
-                    .map_err(CommandError::Refused)?;
+                let (feature, report) = if let Some(text) = params.text.as_deref() {
+                    ctx.session
+                        .import_step_text_with_report(&params.path, text)
+                        .map_err(CommandError::Refused)?
+                } else {
+                    ctx.session
+                        .import_step_with_report(&params.path)
+                        .map_err(CommandError::Refused)?
+                };
                 Ok(ImportStepResult::of(&feature, &report))
             },
         )
