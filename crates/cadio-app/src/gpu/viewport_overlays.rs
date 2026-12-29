@@ -183,7 +183,7 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
         return None;
     }
 
-    let placed = session.drawing_scene();
+    let placed = session.viewport_bodies();
     if placed.is_empty() {
         return None;
     }
@@ -257,6 +257,10 @@ pub fn build_cam_toolpath_overlay(session: &Session) -> Option<CamToolpathOverla
         return None;
     }
 
+    let isolated = session
+        .view()
+        .isolated()
+        .filter(|id| session.document_feature(id).is_some());
     let inv_mm = 1.0 / session.unit().millimetres_per_unit().max(1e-9);
     let mut segments = Vec::new();
     let mut workplane_origins = Vec::new();
@@ -268,6 +272,11 @@ pub fn build_cam_toolpath_overlay(session: &Session) -> Option<CamToolpathOverla
         let Some(tp) = toolpaths.get(&feature.id) else {
             continue;
         };
+        if let Some(target) = isolated
+            && tp.body_id != target
+        {
+            continue;
+        }
         append_toolpath_moves(
             &tp.moves,
             tp.safe_z_mm,

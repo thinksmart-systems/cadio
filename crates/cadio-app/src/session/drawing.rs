@@ -502,6 +502,26 @@ impl Session {
             .collect()
     }
 
+    /// The computed bodies currently visible in the 3D viewport, respecting `view.isolated()`
+    /// (matching `Session::scene` visibility rules, including an isolated body marked `hidden`).
+    pub fn viewport_bodies(&self) -> Vec<(String, std::borrow::Cow<'_, Body>)> {
+        let isolated = self
+            .view()
+            .isolated()
+            .filter(|id| self.document_feature(id).is_some());
+        self.computed_features()
+            .iter()
+            .filter(|feature| match isolated {
+                Some(target) => !feature.suppressed && feature.id == target,
+                None => !feature.suppressed && !feature.hidden,
+            })
+            .filter_map(|feature| {
+                let placed = super::links::placed_body(self, feature, |f| f.placement)?;
+                Some((feature.id.clone(), placed.placement.apply_body(placed.body)))
+            })
+            .collect()
+    }
+
     /// Resolve one production sheet into drawable geometry in exact sheet millimetres.
     pub fn resolve_drawing_sheet(
         &self,

@@ -518,4 +518,77 @@ mod tests {
             snap_tab2.cam_overlay.as_ref().expect("cam_tab2")
         ));
     }
+
+    #[test]
+    fn viewport_isolation_filters_pmi_and_keeps_isolated_hidden_body() {
+        let reg = Registry::new(builtin());
+        let mut session = Session::new();
+        run(
+            &reg,
+            &mut session,
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+        );
+        run(
+            &reg,
+            &mut session,
+            "doc.create_body",
+            json!({ "width": 16.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+        );
+        let body_a = session.features()[0].id.clone();
+        let body_b = session.features()[1].id.clone();
+        run(
+            &reg,
+            &mut session,
+            "doc.place",
+            json!({ "id": body_b, "x": 30.0, "y": 0.0, "z": 0.0 }),
+        );
+        run(
+            &reg,
+            &mut session,
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": body_a,
+                "anchor_id": "top",
+                "datum_kind": "plane"
+            }),
+        );
+        run(
+            &reg,
+            &mut session,
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_b",
+                "label": "B",
+                "body_id": body_b,
+                "anchor_id": "top",
+                "datum_kind": "plane"
+            }),
+        );
+
+        let all = gpu::build_pmi_3d_overlay(&session).expect("both datums visible");
+        assert_eq!(all.indicators.len(), 2);
+
+        // Isolating body A hides body B's PMI indicators.
+        session.view_mut().set_isolated(Some(body_a.clone()));
+        let iso = gpu::build_pmi_3d_overlay(&session).expect("isolated body A datum");
+        assert_eq!(iso.indicators.len(), 1);
+        assert_eq!(
+            iso.indicators[0].kind,
+            gpu::Pmi3DIndicatorKind::Datum { label: 'A' }
+        );
+
+        // Even when body A is marked hidden, isolating body A still shows its PMI (matching Session::scene).
+        session
+            .set_feature_hidden(&body_a, true)
+            .expect("hide body A");
+        let iso_hidden = gpu::build_pmi_3d_overlay(&session).expect("isolated hidden body A datum");
+        assert_eq!(iso_hidden.indicators.len(), 1);
+        assert_eq!(
+            iso_hidden.indicators[0].kind,
+            gpu::Pmi3DIndicatorKind::Datum { label: 'A' }
+        );
+    }
 }
