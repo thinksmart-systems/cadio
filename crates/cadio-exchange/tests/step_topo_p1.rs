@@ -259,12 +259,7 @@ fn all_sibling_solids_belong_to_each_occurrence_independent_of_link_order() {
 
 #[test]
 fn products_sharing_one_representation_keep_distinct_siblings() {
-    // Only the first product also binds the block directly.
     let text = plate_with_sibling_solids()
-        .replace(
-            "SHAPE_REPRESENTATION_RELATIONSHIP('','',#3002,#347)",
-            "SHAPE_DEFINITION_REPRESENTATION(#346,#3002)",
-        )
         .replace("'plate two','',#327,#323", "'plate two','',#327,#403")
         .replace(
             "#348=SHAPE_DEFINITION_REPRESENTATION",
@@ -275,11 +270,31 @@ fn products_sharing_one_representation_keep_distinct_siblings() {
 #405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);
 #348=SHAPE_DEFINITION_REPRESENTATION",
         );
-    let assembly = cadio_exchange::step::parse_assembly(&text).expect("two products");
-    assert_eq!(assembly.instances.len(), 2);
-    for part in assembly.instances {
-        let expected = if part.name == "other" { 2000. } else { 2006. };
-        assert!((mass::volume(&part.body) - expected).abs() < 1e-8);
+    // Share the placement representation and bind the block to one product,
+    // or share only the plate detail between two distinct representations.
+    let shared_root = text.replace(
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',#3002,#347)",
+        "SHAPE_DEFINITION_REPRESENTATION(#346,#3002)",
+    );
+    let shared_detail = text
+        .replace(
+            "#405=SHAPE_DEFINITION_REPRESENTATION(#404,#347);",
+            "#405=SHAPE_DEFINITION_REPRESENTATION(#404,#406);
+#406=SHAPE_REPRESENTATION('other',(#312),#349);
+#407=SHAPE_REPRESENTATION_RELATIONSHIP('','',#406,#3001);",
+        )
+        .replace("'2','',#334,#347", "'2','',#334,#406");
+    for source in [shared_root, shared_detail] {
+        let assembly = cadio_exchange::step::parse_assembly(&source).expect("two products");
+        assert_eq!(assembly.instances.len(), 2);
+        for part in assembly.instances {
+            let expected = if part.name == "other" { 2000. } else { 2006. };
+            assert!(
+                (mass::volume(&part.body) - expected).abs() < 1e-8,
+                "{}",
+                part.name
+            );
+        }
     }
 }
 
@@ -289,6 +304,8 @@ fn missing_or_incompatible_siblings_cannot_leave_a_partial_assembly() {
     for source in [
         text.replace("(#3000),#349", "(#9999),#349"),
         text.replace("#3002,#347", "#9999,#347"),
+        // Linking to the plate detail alone leaves the block without a product.
+        text.replace("#3002,#347", "#3002,#3001"),
         // The two solids still exist, but this leaf no longer references them.
         text.lines()
             .filter(|line| !line.contains("=SHAPE_REPRESENTATION_RELATIONSHIP("))

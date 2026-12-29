@@ -6,9 +6,9 @@ pub(super) type RepresentationOwners = BTreeMap<u64, BTreeSet<u64>>;
 impl Part21 {
     /// Resolve the product definitions whose shape is given by each representation.
     /// An untransformed relationship can connect a product's shape to its detailed B-Rep.
-    fn representation_owners(&self) -> RepresentationOwners {
+    fn representation_owners(&self) -> Result<RepresentationOwners, StepError> {
         let mut neighbors: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        let mut pending = Vec::new();
+        let mut bindings = Vec::new();
         for (kind, args) in self.records.values() {
             match kind.as_str() {
                 "SHAPE_DEFINITION_REPRESENTATION" => {
@@ -21,7 +21,7 @@ impl Part21 {
                         && let Ok(items) = named(args, 2)
                         && let Ok(pd) = reference_of(items[1])
                     {
-                        pending.push((rep, pd));
+                        bindings.push((rep, pd));
                     }
                 }
                 "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP" => {
@@ -35,15 +35,57 @@ impl Part21 {
                 _ => {}
             }
         }
+        // A relationship associates a detail with the bound representation.
+        // It does not transfer the siblings of another product sharing that detail.
         let mut owners = RepresentationOwners::new();
-        while let Some((rep, pd)) = pending.pop() {
-            if owners.entry(rep).or_default().insert(pd)
-                && let Some(next) = neighbors.get(&rep)
-            {
-                pending.extend(next.iter().map(|id| (*id, pd)));
+        for (rep, pd) in bindings {
+            owners.entry(rep).or_default().insert(pd);
+            for &detail in neighbors.get(&rep).into_iter().flatten() {
+                owners.entry(detail).or_default().insert(pd);
             }
         }
-        owners
+
+        // A longer chain may lead to a solid with no declared owner. Refuse
+        // that ambiguous transfer to avoid losing a solid or inventing a use.
+        let mut pending: Vec<_> = owners.keys().copied().collect();
+        while let Some(id) = pending.pop() {
+            let Some(links) = neighbors.remove(&id) else {
+                continue;
+            };
+            pending.extend(links);
+            if !owners.contains_key(&id)
+                && let Some((kind, items)) = self.shape_items(id)?
+                && items
+                    .iter()
+                    .any(|item| self.solid_shells.contains_key(item))
+            {
+                return Err(StepError::Unsupported(format!(
+                    "linked {kind} #{id} has solids without a product definition"
+                )));
+            }
+        }
+        Ok(owners)
+    }
+
+    fn shape_items(&self, rep_id: u64) -> Result<Option<(&str, Vec<u64>)>, StepError> {
+        let (name, args) = self
+            .records
+            .get(&rep_id)
+            .ok_or_else(|| Self::missing(rep_id, "shape representation"))?;
+        if !matches!(
+            name.as_str(),
+            "SHAPE_REPRESENTATION"
+                | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                | "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                | "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
+        ) {
+            return Ok(None);
+        }
+        let items = named(args, 2)
+            .and_then(|args| references_of(args[0]))
+            .map_err(|what| StepError::Unsupported(format!("{name} #{rep_id}: {what}")))?;
+        Ok(Some((name, items)))
     }
 
     // A part may bind several representations directly or through untransformed
@@ -61,23 +103,9 @@ impl Part21 {
             if !definitions.contains(&definition) {
                 continue;
             }
-            let (name, args) = self
-                .records
-                .get(&rep_id)
-                .ok_or_else(|| Self::missing(rep_id, "shape representation"))?;
-            if !matches!(
-                name.as_str(),
-                "SHAPE_REPRESENTATION"
-                    | "ADVANCED_BREP_SHAPE_REPRESENTATION"
-                    | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
-                    | "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
-                    | "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
-            ) {
+            let Some((name, items)) = self.shape_items(rep_id)? else {
                 continue;
-            }
-            let items = named(args, 2)
-                .and_then(|args| references_of(args[0]))
-                .map_err(|what| StepError::Unsupported(format!("{name} #{rep_id}: {what}")))?;
+            };
             for &item in &items {
                 if let Some(boundary) = self.solid_shells.get(&item) {
                     let first = *solid_rep.get_or_insert(rep_id);
@@ -438,7 +466,7 @@ impl Part21 {
             part: self,
             unit,
             children_by_parent: &children_by_parent,
-            owners: &self.representation_owners(),
+            owners: &self.representation_owners()?,
             products: &products,
             part_cache: &mut part_cache,
             total_edges: &mut total_edges,
