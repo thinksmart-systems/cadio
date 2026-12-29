@@ -456,8 +456,9 @@ pub fn capture_instanced(
 /// Render a styled headless viewport capture from a shared-definition [`cadio_viewer::InstancedScene`].
 ///
 /// Returns `None` when the requested [`crate::session::CaptureStyle`] requires features not yet
-/// supported by the instanced shader (see-through ghost blending, per-entity materials, or custom
-/// PBR material overrides) so callers fall back cleanly to the full scene renderer.
+/// supported by the instanced shader (see-through ghost blending, active section-cap planes,
+/// per-entity materials, or custom PBR material overrides) so callers fall back cleanly to the
+/// full scene renderer.
 pub fn capture_instanced_styled(
     scene: &cadio_viewer::InstancedScene,
     camera: &cadio_viewer::CameraState,
@@ -466,8 +467,12 @@ pub fn capture_instanced_styled(
     background: [u8; 3],
     style: crate::session::CaptureStyle,
 ) -> Option<Capture> {
+    let section_active =
+        style.section_plane[0].abs() + style.section_plane[1].abs() + style.section_plane[2].abs()
+            > 1e-6;
     if style.render_mode != cadio_viewer::RenderMode::Interactive
         || style.display.see_through()
+        || section_active
         || !style.entity_materials.is_empty()
         || style.material_override.is_some()
     {

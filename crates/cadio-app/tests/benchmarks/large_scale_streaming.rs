@@ -852,4 +852,21 @@ fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_a
         .is_none(),
         "custom global PBR material_override must bypass instanced capture"
     );
+
+    let section_style = cadio_app::session::CaptureStyle {
+        section_plane: [0.0, 0.0, 1.0, -25.0],
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            section_style
+        )
+        .is_none(),
+        "active section planes must bypass instanced capture so section caps render solid"
+    );
 }

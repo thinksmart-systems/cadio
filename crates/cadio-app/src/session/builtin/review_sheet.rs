@@ -178,11 +178,16 @@ pub(super) fn build_capture_style(
 
 /// Whether `style` is faithfully supported by the instanced streaming GPU capture pipeline.
 ///
-/// Excludes `StudioRt`, `DisplayStyle::SeeThrough` (ghost translucency), per-entity material
-/// overrides, and custom global PBR overrides so those styles never silently lose visual fidelity.
+/// Excludes `StudioRt`, `DisplayStyle::SeeThrough` (ghost translucency), active section-cap
+/// planes, per-entity material overrides, and custom global PBR overrides so those styles never
+/// silently lose visual fidelity.
 pub(super) fn supports_instanced_streaming_capture(style: &crate::session::CaptureStyle) -> bool {
+    let section_active =
+        style.section_plane[0].abs() + style.section_plane[1].abs() + style.section_plane[2].abs()
+            > 1e-6;
     style.render_mode == cadio_viewer::RenderMode::Interactive
         && !style.display.see_through()
+        && !section_active
         && style.entity_materials.is_empty()
         && style.material_override.is_none()
 }
