@@ -1,6 +1,9 @@
 //! Interactive, document-owned drawing sheets. The native SVG element draws the same vector
 //! geometry and annotations as the exchange writer, including hidden lines and projected detail.
 use super::controls::{Window, named, pane};
+use super::drawing_actions::{
+    add_auto_dimension, add_view_popover, create_production_sheet, sheet_picker_popover,
+};
 use super::focus::focus_icon;
 use crate::{
     drawing::DrawingViewState,
@@ -13,7 +16,7 @@ use nsh_core::{
     element::{ImageSrc, input},
     prelude::*,
 };
-use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+use nsh_ui_sdk::{ButtonPartsConfig, PopoverPartsConfig, use_button_parts, use_popover_parts};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -21,6 +24,7 @@ use std::sync::Arc;
 struct SourceKey {
     revision: u64,
     sheet: Option<String>,
+    quick: bool,
     section: bool,
     axis: SectionAxis,
     offset: Option<u64>,
@@ -29,9 +33,11 @@ struct SourceKey {
 #[derive(Default)]
 pub(super) struct DrawingWorkbench {
     open: bool,
+    prefer_quick: bool,
     view: DrawingViewState,
     source: Option<(SourceKey, Option<Arc<str>>)>,
     error: Option<String>,
+    last_export: Option<String>,
 }
 
 impl DrawingWorkbench {
@@ -40,14 +46,50 @@ impl DrawingWorkbench {
     }
     pub(super) fn close(&mut self) {
         self.open = false;
+        self.last_export = None;
+    }
+    pub(super) fn set_quick_mode(&mut self) {
+        self.prefer_quick = true;
+        self.view.set_sheet(None);
+        self.source = None;
+        self.error = None;
+        self.last_export = None;
+    }
+    pub(super) fn set_export_notice(&mut self, notice: String) {
+        self.last_export = Some(notice);
+    }
+    pub(super) fn export_notice(&self) -> Option<&str> {
+        self.last_export.as_deref()
+    }
+    pub(super) fn effective_sheet(&self, session: &Session) -> Option<String> {
+        if self.prefer_quick {
+            None
+        } else {
+            self.view
+                .sheet()
+                .map(str::to_owned)
+                .or_else(|| session.drawing_sheets().keys().next().cloned())
+        }
     }
     pub(super) fn command(&mut self, session: &Session, params: &Value, result: &mut Value) {
+        if params.get("sheet").and_then(Value::as_str).is_some() {
+            self.prefer_quick = false;
+            self.last_export = None;
+        }
         self.view.update(&mut self.open, session, params, result);
+        if !self.open {
+            self.last_export = None;
+        }
     }
     fn key(&self, session: &Session) -> SourceKey {
         SourceKey {
             revision: session.revision(),
-            sheet: self.view.sheet().map(str::to_owned),
+            sheet: if self.prefer_quick {
+                None
+            } else {
+                self.view.sheet().map(str::to_owned)
+            },
+            quick: self.prefer_quick,
             section: self.view.include_section,
             axis: self.view.section_axis,
             offset: self.view.section_offset.map(f64::to_bits),
@@ -63,8 +105,12 @@ impl DrawingWorkbench {
         {
             return src.clone();
         }
-        let resolved = self.view.resolved_sheet(session).cloned();
-        let source = if self.view.refusal().is_some() {
+        let resolved = if self.prefer_quick {
+            None
+        } else {
+            self.view.resolved_sheet(session).cloned()
+        };
+        let source = if !self.prefer_quick && self.view.refusal().is_some() {
             Ok(None)
         } else if let Some(sheet) = resolved.as_ref() {
             svg_resolved_sheet(sheet)
@@ -186,17 +232,74 @@ fn focus_bar_btn(w: Window, spec: FocusBarBtn) -> View {
 
 fn focus_drawing_bar(w: Window) -> View {
     let t = w.colors();
+    let sheet_menu_open = signal(false);
+    let view_menu_open = signal(false);
+    effect(move || {
+        w.changed.get();
+        if (sheet_menu_open.get_untracked() || view_menu_open.get_untracked())
+            && w.read(|s| !s.drawing().is_open() || s.status == "ui.escape")
+        {
+            let _ = sheet_menu_open.try_set(false);
+            let _ = view_menu_open.try_set(false);
+        }
+    });
+    let sheet_popover = use_popover_parts(
+        PopoverPartsConfig::new(
+            "cadio.drawing:sheet_popover",
+            "Drawing sheets",
+            move || sheet_menu_open.try_get().unwrap_or(false),
+            move |next| {
+                if next {
+                    let _ = view_menu_open.try_set(false);
+                    w.workbench_event(|s| {
+                        if s.status == "ui.escape" {
+                            s.status.clear();
+                        }
+                        Ok(())
+                    });
+                }
+                let _ = sheet_menu_open.try_set(next);
+            },
+        )
+        .close_on_escape(true)
+        .close_on_outside_click(true),
+    );
+    let view_popover = use_popover_parts(
+        PopoverPartsConfig::new(
+            "cadio.drawing:add_view_popover",
+            "Add drawing view",
+            move || view_menu_open.try_get().unwrap_or(false),
+            move |next| {
+                if next {
+                    let _ = sheet_menu_open.try_set(false);
+                    w.workbench_event(|s| {
+                        if s.status == "ui.escape" {
+                            s.status.clear();
+                        }
+                        Ok(())
+                    });
+                }
+                let _ = view_menu_open.try_set(next);
+            },
+        )
+        .close_on_escape(true)
+        .close_on_outside_click(true),
+    );
     let state = computed(move || {
         w.changed.get();
         w.read(|s| {
             let d = &s.drawing().view;
+            let doc = s.session();
+            let sheets: Vec<String> = doc.drawing_sheets().keys().cloned().collect();
             (
                 d.include_section,
                 d.section_axis,
                 d.section_offset,
-                d.sheet().map(str::to_owned),
-                save_path(s.session()),
-                s.session().unit().as_str(),
+                s.drawing().effective_sheet(doc),
+                sheets,
+                save_path(doc),
+                doc.unit().as_str(),
+                s.drawing().export_notice().map(str::to_owned),
             )
         })
     });
@@ -213,7 +316,7 @@ fn focus_drawing_bar(w: Window) -> View {
         .gap(px(4.))
         .pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || {
-            let (section, axis, offset, sheet, path, unit) = state.get();
+            let (section, axis, offset, sheet, sheets, path, unit, export_notice) = state.get();
             let mut bar = view()
                 .test_id("drawing:toolbar")
                 .flex()
@@ -225,16 +328,120 @@ fn focus_drawing_bar(w: Window) -> View {
                 .border_color(crate::theme::nsh::border)
                 .pointer_events(PointerEvents::Auto);
             if let Some(sheet_name) = &sheet {
+                let picker_open = sheet_menu_open.get();
+                let toggle_sheet = sheet_popover.clone();
+                let picker_parts = use_button_parts(ButtonPartsConfig::new(
+                    "cadio.drawing:sheet_picker",
+                    format!("Sheet {sheet_name}"),
+                    move || toggle_sheet.toggle(),
+                ));
                 bar = bar
-                    .child(
-                        text(sheet_name.clone())
-                            .max_w(px(120.))
-                            .truncate()
-                            .px(px(9.))
-                            .text_size(px(t.text_caption))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(crate::theme::nsh::foreground),
-                    )
+                    .child(named(
+                        w,
+                        "drawing:sheet_picker".to_owned(),
+                        None,
+                        None,
+                        picker_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .h_full()
+                                .px(px(9.))
+                                .cursor(Cursor::Pointer)
+                                .bg(move || {
+                                    if picker_open {
+                                        crate::theme::nsh::accent_soft()
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text(format!("{sheet_name} ▾"))
+                                        .max_w(px(120.))
+                                        .truncate()
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::foreground),
+                                ),
+                        ),
+                    ))
+                    .child(vdiv());
+            } else {
+                if !sheets.is_empty() {
+                    let picker_open = sheet_menu_open.get();
+                    let toggle_sheet = sheet_popover.clone();
+                    let picker_parts = use_button_parts(ButtonPartsConfig::new(
+                        "cadio.drawing:sheet_picker",
+                        "Switch drawing sheet",
+                        move || toggle_sheet.toggle(),
+                    ));
+                    bar = bar
+                        .child(named(
+                            w,
+                            "drawing:sheet_picker".to_owned(),
+                            None,
+                            None,
+                            picker_parts.bind_trigger(
+                                view()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .h_full()
+                                    .px(px(9.))
+                                    .cursor(Cursor::Pointer)
+                                    .bg(move || {
+                                        if picker_open {
+                                            crate::theme::nsh::accent_soft()
+                                        } else {
+                                            AdaptiveColor::TRANSPARENT
+                                        }
+                                    })
+                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                    .child(
+                                        text("Quick 4-View ▾")
+                                            .text_size(px(t.text_caption))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::dim),
+                                    ),
+                            ),
+                        ))
+                        .child(vdiv());
+                }
+                let new_sheet_parts = use_button_parts(ButtonPartsConfig::new(
+                    "cadio.drawing:new_sheet",
+                    "New drawing sheet",
+                    move || {
+                        let _ = sheet_menu_open.try_set(false);
+                        let _ = view_menu_open.try_set(false);
+                        create_production_sheet(w)
+                    },
+                ));
+                bar = bar
+                    .child(named(
+                        w,
+                        "drawing:new_sheet".to_owned(),
+                        None,
+                        None,
+                        new_sheet_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h_full()
+                                .px(px(9.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("+ Sheet")
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::foreground),
+                                ),
+                        ),
+                    ))
                     .child(vdiv());
             }
             bar = bar.child(focus_bar_btn(
@@ -249,7 +456,85 @@ fn focus_drawing_bar(w: Window) -> View {
                     emphasize: false,
                 },
             ));
-            if sheet.is_none() {
+            if let Some(sheet_name) = &sheet {
+                let add_view_open = view_menu_open.get();
+                let toggle_view = view_popover.clone();
+                let add_view_parts = use_button_parts(ButtonPartsConfig::new(
+                    "cadio.drawing:add_view_trigger",
+                    "Add view",
+                    move || toggle_view.toggle(),
+                ));
+                let dim_sheet = sheet_name.clone();
+                let add_dim_parts = use_button_parts(ButtonPartsConfig::new(
+                    "cadio.drawing:add_dim",
+                    "Add dimension",
+                    move || {
+                        let _ = sheet_menu_open.try_set(false);
+                        let _ = view_menu_open.try_set(false);
+                        add_auto_dimension(w, &dim_sheet)
+                    },
+                ));
+                bar = bar
+                    .child(vdiv())
+                    .child(named(
+                        w,
+                        "drawing:add_view_trigger".to_owned(),
+                        None,
+                        None,
+                        add_view_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h_full()
+                                .px(px(8.))
+                                .cursor(Cursor::Pointer)
+                                .bg(move || {
+                                    if add_view_open {
+                                        crate::theme::nsh::accent_soft()
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("+ View")
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || {
+                                            if add_view_open {
+                                                crate::theme::nsh::accent_ink()
+                                            } else {
+                                                crate::theme::nsh::dim()
+                                            }
+                                        }),
+                                ),
+                        ),
+                    ))
+                    .child(vdiv())
+                    .child(named(
+                        w,
+                        "drawing:add_dim".to_owned(),
+                        None,
+                        None,
+                        add_dim_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h_full()
+                                .px(px(8.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("+ Dim")
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::dim),
+                                ),
+                        ),
+                    ));
+            } else {
                 bar = bar.child(vdiv()).child(focus_bar_btn(
                     w,
                     FocusBarBtn {
@@ -282,37 +567,81 @@ fn focus_drawing_bar(w: Window) -> View {
                             );
                         }
                         let out = std::path::Path::new(&base_path).with_extension(ext);
-                        bar = bar.child(focus_bar_btn(
-                            w,
-                            FocusBarBtn {
-                                name,
-                                label,
-                                icon: None,
-                                cmd: "doc.export_drawing_sheet",
-                                params: json!({"sheet": sheet_name, "path": out}),
-                                active: false,
-                                emphasize: false,
+                        let file_name = out
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(label)
+                            .to_owned();
+                        let params = json!({"sheet": sheet_name, "path": out});
+                        let run_params = params.clone();
+                        let parts = use_button_parts(ButtonPartsConfig::new(
+                            format!("cadio.{name}"),
+                            label,
+                            move || {
+                                let res = w.run("doc.export_drawing_sheet", run_params.clone());
+                                if res.is_ok() {
+                                    let notice = format!("Exported {file_name}");
+                                    w.workbench_event(|s| {
+                                        s.drawing_mut().set_export_notice(notice.clone());
+                                        s.status = notice;
+                                        Ok(())
+                                    });
+                                }
+                                res
                             },
+                        ));
+                        bar = bar.child(named(
+                            w,
+                            name.to_owned(),
+                            Some("doc.export_drawing_sheet".to_owned()),
+                            Some(params),
+                            parts.bind_trigger(
+                                view()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .h_full()
+                                    .px(px(9.))
+                                    .flex_shrink_0()
+                                    .cursor(Cursor::Pointer)
+                                    .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                    .child(
+                                        text(label)
+                                            .text_size(px(t.text_caption))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(crate::theme::nsh::dim),
+                                    ),
+                            ),
                         ));
                     }
                 } else {
-                    bar = bar.child(pane(
+                    let save_parts = use_button_parts(ButtonPartsConfig::new(
+                        "cadio.drawing:export_sheet",
+                        "Save to export",
+                        move || w.run("doc.save", json!({})),
+                    ));
+                    bar = bar.child(named(
                         w,
-                        "drawing:export_sheet",
-                        view()
-                            .px(px(8.))
-                            .accessible(true)
-                            .role(AccessibilityRole::Button)
-                            .label("Save the document to export its sheet")
-                            .accessibility_state(AccessibilityState {
-                                disabled: true,
-                                ..Default::default()
-                            })
-                            .child(
-                                text("Save to export")
-                                    .text_size(px(t.text_micro))
-                                    .text_color(crate::theme::nsh::muted_foreground),
-                            ),
+                        "drawing:export_sheet".to_owned(),
+                        Some("doc.save".to_owned()),
+                        Some(json!({})),
+                        save_parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h_full()
+                                .px(px(8.))
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text("Save to export")
+                                        .text_size(px(t.text_micro))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::accent_ink),
+                                ),
+                        ),
                     ));
                 }
             } else {
@@ -346,17 +675,46 @@ fn focus_drawing_bar(w: Window) -> View {
                                 .text_color(crate::theme::nsh::muted_foreground),
                         );
                     }
-                    bar = bar.child(focus_bar_btn(
-                        w,
-                        FocusBarBtn {
-                            name,
-                            label,
-                            icon: None,
-                            cmd,
-                            params,
-                            active: false,
-                            emphasize: false,
+                    let run_params = params.clone();
+                    let parts = use_button_parts(ButtonPartsConfig::new(
+                        format!("cadio.{name}"),
+                        label,
+                        move || {
+                            let res = w.run(cmd, run_params.clone());
+                            if res.is_ok() {
+                                let notice = format!("Exported {label}");
+                                w.workbench_event(|s| {
+                                    s.drawing_mut().set_export_notice(notice.clone());
+                                    s.status = notice;
+                                    Ok(())
+                                });
+                            }
+                            res
                         },
+                    ));
+                    bar = bar.child(named(
+                        w,
+                        name.to_owned(),
+                        Some(cmd.to_owned()),
+                        Some(params),
+                        parts.bind_trigger(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .h_full()
+                                .px(px(9.))
+                                .flex_shrink_0()
+                                .cursor(Cursor::Pointer)
+                                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                                .child(
+                                    text(label)
+                                        .text_size(px(t.text_caption))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::nsh::dim),
+                                ),
+                        ),
                     ));
                 }
             }
@@ -380,6 +738,46 @@ fn focus_drawing_bar(w: Window) -> View {
                 .gap(px(4.))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(pane(w, "drawing:toolbar", bar));
+
+            if sheet_menu_open.get() {
+                stack = stack.child(sheet_picker_popover(
+                    w,
+                    &sheets,
+                    sheet.as_deref(),
+                    sheet_menu_open,
+                    &sheet_popover,
+                ));
+            } else if view_menu_open.get()
+                && let Some(sheet_name) = &sheet
+            {
+                stack = stack.child(add_view_popover(
+                    w,
+                    sheet_name,
+                    view_menu_open,
+                    &view_popover,
+                ));
+            } else if let Some(notice) = export_notice {
+                stack = stack.child(pane(
+                    w,
+                    "drawing:export_status",
+                    view()
+                        .px(px(8.))
+                        .h(px(22.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .bg(crate::theme::nsh::card)
+                        .border(px(1.))
+                        .border_color(crate::theme::nsh::border)
+                        .pointer_events(PointerEvents::None)
+                        .child(
+                            text(notice)
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .text_color(crate::theme::nsh::ok),
+                        ),
+                ));
+            }
 
             if section && sheet.is_none() {
                 let mut sub = view()

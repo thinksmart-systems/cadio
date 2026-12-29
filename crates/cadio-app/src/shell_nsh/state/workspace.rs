@@ -84,6 +84,12 @@ impl Workbench {
         self.focus_params_tab
     }
 
+    pub(in crate::shell_nsh) fn drawing_mut(
+        &mut self,
+    ) -> &mut super::super::drawing::DrawingWorkbench {
+        &mut self.tabs[self.active].drawing
+    }
+
     /// Active on-demand right drawer in Focus Mode (`None` when idle or in Pro mode).
     pub(in crate::shell_nsh) fn active_focus_drawer(&self) -> Option<FocusDrawer> {
         if !self.workspace.focus || self.start || self.closing_tab().is_some() || self.quit_dialog {
@@ -801,7 +807,19 @@ impl Workbench {
                     self.workspace.agent_bar_expanded = false;
                     self.workspace.agent_bar_refine = false;
                     self.tabs[self.active].panels.pin_mode = false;
-                    self.focus_params_tab = FocusParamsTab::Params;
+                    let has_doc_params =
+                        !super::super::focus::collect_focus_parameters(self.session()).is_empty();
+                    let has_feature_params =
+                        super::super::focus_feature_params::target_feature_id(self, has_doc_params)
+                            .is_some();
+                    self.focus_params_tab = if !has_doc_params
+                        && !has_feature_params
+                        && !self.session().mates().is_empty()
+                    {
+                        FocusParamsTab::Mates
+                    } else {
+                        FocusParamsTab::Params
+                    };
                 }
                 self.workspace.focus = true;
                 self.workspace.focus_parameters = will_open;

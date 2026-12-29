@@ -687,7 +687,9 @@ pub(super) fn history_card(w: Window) -> View {
         w.read(|s| {
             let max_h = (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0);
             let (rollback, total, steps) = collect_history(s);
-            (rollback, total, steps, max_h)
+            let can_undo = s.control_available("edit.undo", None);
+            let can_redo = s.control_available("doc.redo", None);
+            (rollback, total, steps, max_h, can_undo, can_redo)
         })
     });
     let active_tab = computed(move || {
@@ -722,7 +724,7 @@ pub(super) fn history_card(w: Window) -> View {
                 .child(
                     text(move || match active_tab.get() {
                         FocusHistoryTab::Timeline => {
-                            let (rb, total, _, _) = snapshot.get();
+                            let (rb, total, _, _, _, _) = snapshot.get();
                             format!("{rb}/{total}")
                         }
                         FocusHistoryTab::Diff => {
@@ -762,8 +764,88 @@ pub(super) fn history_card(w: Window) -> View {
                 .max_h(move || px((snapshot.get().3 - 68.0).max(160.0)))
                 .min_h(px(0.))
                 .child(dynamic(move || {
-                    let (rollback, total, steps, _) = snapshot.get();
+                    let (rollback, total, steps, _, can_undo, can_redo) = snapshot.get();
                     let mut list = view().flex().flex_col();
+                    let vdiv = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
+                    let history_cmd_btn =
+                        |name: &'static str,
+                         label: &'static str,
+                         cmd: &'static str,
+                         enabled: bool| {
+                            let parts = use_button_parts(
+                                ButtonPartsConfig::new(format!("cadio.{name}"), label, move || {
+                                    if !enabled {
+                                        return Err("action unavailable".into());
+                                    }
+                                    w.run(cmd, json!({}))
+                                })
+                                .disabled_fn(move || !enabled),
+                            );
+                            named(
+                                w,
+                                name.into(),
+                                Some(cmd.into()),
+                                Some(json!({})),
+                                parts.bind_trigger(
+                                    view()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_1()
+                                        .h(px(24.))
+                                        .opacity(if enabled { 1.0_f32 } else { 0.45_f32 })
+                                        .cursor(if enabled {
+                                            Cursor::Pointer
+                                        } else {
+                                            Cursor::Default
+                                        })
+                                        .hover(move |v| {
+                                            if enabled {
+                                                v.bg(crate::theme::nsh::secondary)
+                                            } else {
+                                                v
+                                            }
+                                        })
+                                        .child(
+                                            text(label)
+                                                .text_size(px(t.text_micro))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || {
+                                                    if enabled {
+                                                        crate::theme::nsh::foreground()
+                                                    } else {
+                                                        crate::theme::nsh::dim()
+                                                    }
+                                                }),
+                                        ),
+                                ),
+                            )
+                        };
+                    list = list.child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .h(px(24.))
+                            .bg(crate::theme::nsh::card)
+                            .border_b(px(1.))
+                            .border_color(crate::theme::nsh::border)
+                            .child(history_cmd_btn(
+                                "focus:history:undo",
+                                "Undo",
+                                "edit.undo",
+                                can_undo,
+                            ))
+                            .child(vdiv())
+                            .child(history_cmd_btn(
+                                "focus:history:redo",
+                                "Redo",
+                                "doc.redo",
+                                can_redo,
+                            )),
+                    );
                     if steps.is_empty() {
                         return list.child(
                             view().px(px(12.)).py(px(10.)).child(
@@ -823,7 +905,6 @@ pub(super) fn history_card(w: Window) -> View {
                             )
                         };
 
-                    let vdiv = || view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border);
                     list = list.child(
                         view()
                             .flex()

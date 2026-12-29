@@ -225,7 +225,35 @@ pub(super) fn panel(w: Window) -> impl IntoElement {
                 ));
             }
         }
-        if !matches!(id, "ui.mate_wizard" | "ui.config_draft") {
+        if id == "ui.mate_wizard" {
+            let mate_err = computed(move || {
+                w.changed.get();
+                w.read(|s| {
+                    s.typed_preview_error.clone().or_else(|| {
+                        s.refusal_card()
+                            .filter(|c| {
+                                matches!(
+                                    c.command.as_str(),
+                                    "ui.mate_wizard" | "doc.mate_from_picks"
+                                )
+                            })
+                            .map(|c| c.reason.clone())
+                    })
+                })
+            });
+            rows = rows.child(dynamic(move || match mate_err.get() {
+                Some(message) => pane(
+                    w,
+                    "task:ui.mate_wizard:refusal",
+                    col().py(px(2.)).child(
+                        text(message)
+                            .text_color(crate::theme::nsh::warning)
+                            .text_size(px(t.text_caption)),
+                    ),
+                ),
+                None => view(),
+            }));
+        } else if id != "ui.config_draft" {
             let state = computed(move || {
                 w.changed.get();
                 w.read(|s| {

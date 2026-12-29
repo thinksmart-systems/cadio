@@ -234,13 +234,16 @@ fn sketch_constraint_action(key: &str, params: Value) -> Option<RailAction> {
 }
 
 /// Build the mid-left Sketch Constraint rail strictly from currently valid constraints
-/// (zero disabled gray wall; stays completely hidden when 0 sketch segments are selected).
+/// (zero disabled gray wall; stays completely hidden when idle with 0 sketch segments selected,
+/// no active dimension edit, and no constraint conflict).
 fn sketch_constraint_rail(wb: &Workbench) -> Option<RailModel> {
     let draft = wb.sketch_draft()?;
-    if draft.selection_count() == 0 {
+    let ctx = draft.context();
+    let editing_dim = draft.input_context().0.is_some();
+    let has_conflict = ctx.phase == super::state::SketchPhase::Conflict;
+    if draft.selection_count() == 0 && !editing_dim && !has_conflict {
         return None;
     }
-    let ctx = draft.context();
     let mut actions = Vec::new();
     for (key, params) in &ctx.choices {
         if wb.control_available("sketch.constrain", Some(params))
@@ -264,7 +267,9 @@ fn sketch_constraint_rail(wb: &Workbench) -> Option<RailModel> {
         }
     }
     let clear_params = json!({"clear": true});
-    if wb.control_available("sketch.select_segment", Some(&clear_params)) {
+    if draft.selection_count() > 0
+        && wb.control_available("sketch.select_segment", Some(&clear_params))
+    {
         actions.push(RailAction {
             key: "sketch_clear",
             label: "Clear Selection",
@@ -276,7 +281,7 @@ fn sketch_constraint_rail(wb: &Workbench) -> Option<RailModel> {
             divider_before: !actions.is_empty(),
         });
     }
-    if actions.is_empty() {
+    if actions.is_empty() && !editing_dim && !has_conflict && ctx.applied.is_empty() {
         return None;
     }
     Some(RailModel {
@@ -977,16 +982,25 @@ pub(super) fn rail(w: Window) -> View {
                                 .text_color(crate::theme::nsh::dim),
                         );
                     }
+                    let is_sketch = rail_model.kind == SelectionKind::Sketch;
                     let mut list = view()
                         .flex()
                         .flex_col()
-                        .w(px(138.))
+                        .w(px(if is_sketch { 172. } else { 138. }))
                         .border(px(1.))
                         .border_color(crate::theme::nsh::border)
                         .bg(crate::theme::nsh::card)
                         .pointer_events(PointerEvents::Auto)
                         .child(header);
+                    if is_sketch {
+                        list = list.child(super::focus_sketch_rail::dimension_editor(w));
+                    }
+                    let mut clear_action = None;
                     for action in rail_model.actions {
+                        if is_sketch && action.key == "sketch_clear" {
+                            clear_action = Some(action);
+                            continue;
+                        }
                         if action.divider_before {
                             list =
                                 list.child(view().w_full().h(px(1.)).bg(crate::theme::nsh::border));
@@ -1001,6 +1015,14 @@ pub(super) fn rail(w: Window) -> View {
                         } else {
                             list = list.child(rail_button(w, action));
                         }
+                    }
+                    if is_sketch {
+                        list = list.child(super::focus_sketch_rail::applied_constraints(w));
+                    }
+                    if let Some(clear) = clear_action {
+                        list = list
+                            .child(view().w_full().h(px(1.)).bg(crate::theme::nsh::border))
+                            .child(rail_button(w, clear));
                     }
                     pane(w, "focus:adaptive_rail", list)
                 })),

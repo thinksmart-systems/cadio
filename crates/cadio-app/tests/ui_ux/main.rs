@@ -65,6 +65,9 @@ mod native_focus_parity_p1;
 mod native_focus_parity_p2;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_dogfood;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_focus_slider;
 
 #[cfg(feature = "nsh-workbench")]
