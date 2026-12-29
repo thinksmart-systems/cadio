@@ -713,31 +713,7 @@ pub(super) fn extrusion_band(
 
     orient_ring(&mut low, unit);
     orient_ring(&mut high, unit);
-    if let Some(start) = low.first().copied()
-        && let Some((offset, _)) = high.iter().enumerate().min_by(|(_, one), (_, other)| {
-            let across = |p: Point3| unit.cross(p - start).length();
-            across(**one).total_cmp(&across(**other))
-        })
-    {
-        high.rotate_left(offset);
-    }
-
-    let n = low.len();
-    let m = high.len();
-    let (mut i, mut j) = (0usize, 0usize);
-    let mut triangles = Vec::with_capacity(n + m);
-    while i < n || j < m {
-        let a = low[i % n];
-        let c = high[j % m];
-        let b = if (i + 1) * m < (j + 1) * n {
-            i += 1;
-            low[i % n]
-        } else {
-            j += 1;
-            high[j % m]
-        };
-        triangles.push(Triangle { a, b, c });
-    }
+    let mut triangles = stitch_rings_by_arc_length(&mut low, &mut high, unit)?;
 
     // Orient the whole strip once against the exact analytic surface normal times `face.sense`.
     let step = (triangles.len() / 8).max(1);
@@ -759,4 +735,166 @@ pub(super) fn extrusion_band(
         }
     }
     Some(triangles)
+}
+
+/// Stitch two CCW-oriented closed planar rims around an extrusion axis by advancing the zipper
+/// along their shared normalized projected cross-section arc-length `s ∈ [0, 1]` rather than
+/// proportional vertex indices. Preserves every input rim vertex verbatim for watertight cap seams
+/// even when the two rims have heavily asymmetric sample distributions.
+fn stitch_rings_by_arc_length(
+    low: &mut [Point3],
+    high: &mut [Point3],
+    unit: Vector3,
+) -> Option<Vec<Triangle>> {
+    let n = low.len();
+    let m = high.len();
+    if n < 3 || m < 3 {
+        return None;
+    }
+
+    // Align the seam start `(best_i, best_j)` to a cross-sectionally coincident pair so both
+    // arc-length parameterizations begin at the same point on the generator.
+    let stride = (n / 64).max(1);
+    let mut best_i = 0usize;
+    let mut best_j = 0usize;
+    let mut best_dist = f64::INFINITY;
+    for i in (0..n).step_by(stride) {
+        let pi = low[i];
+        for (j, &pj) in high.iter().enumerate() {
+            let d = unit.cross(pj - pi).length();
+            if d < best_dist {
+                best_dist = d;
+                best_i = i;
+                best_j = j;
+            }
+        }
+    }
+    low.rotate_left(best_i);
+    high.rotate_left(best_j);
+
+    let normalized_arc_params = |ring: &[Point3]| -> Option<Vec<f64>> {
+        let len = ring.len();
+        let mut cum = Vec::with_capacity(len + 1);
+        cum.push(0.0_f64);
+        let mut total = 0.0_f64;
+        for idx in 0..len {
+            let delta = ring[(idx + 1) % len] - ring[idx];
+            let planar = delta - unit * delta.dot(unit);
+            total += planar.length();
+            cum.push(total);
+        }
+        if !total.is_finite() || total <= f64::MIN_POSITIVE {
+            return None;
+        }
+        for s in &mut cum {
+            *s /= total;
+        }
+        if let Some(last) = cum.last_mut() {
+            *last = 1.0;
+        }
+        Some(cum)
+    };
+
+    let s_low = normalized_arc_params(low)?;
+    let s_high = normalized_arc_params(high)?;
+
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut triangles = Vec::with_capacity(n + m);
+    while i < n || j < m {
+        let a = low[i % n];
+        let c = high[j % m];
+        let advance_low = if i == n {
+            false
+        } else if j == m {
+            true
+        } else {
+            s_low[i + 1] <= s_high[j + 1]
+        };
+        let b = if advance_low {
+            i += 1;
+            low[i % n]
+        } else {
+            j += 1;
+            high[j % m]
+        };
+        triangles.push(Triangle { a, b, c });
+    }
+    Some(triangles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stitch_rings_by_arc_length_stays_on_wall_for_asymmetric_rim_sampling() {
+        // Radius-10 extruded cylinder with 512 uniform points on the bottom rim and 512 heavily
+        // skewed points on the top rim (384 on the first semicircle, 128 on the second).
+        let r = 10.0_f64;
+        let h = 20.0_f64;
+        let unit = Vector3::new(0.0, 0.0, 1.0);
+        let mut low: Vec<Point3> = (0..512)
+            .map(|k| {
+                let a = std::f64::consts::TAU * (k as f64 / 512.0);
+                Point3::new(r * a.cos(), r * a.sin(), 0.0)
+            })
+            .collect();
+        let mut high: Vec<Point3> = Vec::with_capacity(512);
+        for k in 0..384 {
+            let a = std::f64::consts::PI * (k as f64 / 384.0);
+            high.push(Point3::new(r * a.cos(), r * a.sin(), h));
+        }
+        for k in 0..128 {
+            let a = std::f64::consts::PI + std::f64::consts::PI * (k as f64 / 128.0);
+            high.push(Point3::new(r * a.cos(), r * a.sin(), h));
+        }
+
+        let tris = stitch_rings_by_arc_length(&mut low, &mut high, unit)
+            .expect("arc-length zipper succeeds");
+        assert_eq!(tris.len(), 1024);
+
+        // Every triangle centroid must lie within 1e-2 of the radius-10 cylinder wall (index-ratio
+        // zippering previously pulled centroids > 2.5 mm inside the wall).
+        let mut max_radial_err = 0.0_f64;
+        for t in &tris {
+            let cx = (t.a.x + t.b.x + t.c.x) / 3.0;
+            let cy = (t.a.y + t.b.y + t.c.y) / 3.0;
+            let radial = cx.hypot(cy);
+            max_radial_err = max_radial_err.max((radial - r).abs());
+        }
+        assert!(
+            max_radial_err < 1e-2,
+            "expected triangle centroids on radius-10 wall (< 1e-2), got {max_radial_err}"
+        );
+
+        // Close with bottom & top fan caps sharing the exact rim vertices and verify watertightness
+        // and volume parity.
+        let mut full = tris;
+        let bot_c = Point3::new(0.0, 0.0, 0.0);
+        let top_c = Point3::new(0.0, 0.0, h);
+        for idx in 0..low.len() {
+            full.push(Triangle {
+                a: bot_c,
+                b: low[(idx + 1) % low.len()],
+                c: low[idx],
+            });
+        }
+        for idx in 0..high.len() {
+            full.push(Triangle {
+                a: top_c,
+                b: high[idx],
+                c: high[(idx + 1) % high.len()],
+            });
+        }
+        assert!(
+            crate::tessellate::is_closed(&full),
+            "asymmetric-rim stitched wall + caps must remain watertight"
+        );
+        let expected_vol = std::f64::consts::PI * r * r * h;
+        let got_vol = crate::tessellate::mesh_volume(&full).abs();
+        assert!(
+            (got_vol - expected_vol).abs() / expected_vol < 1e-3,
+            "mesh volume {got_vol} vs expected {expected_vol}"
+        );
+    }
 }

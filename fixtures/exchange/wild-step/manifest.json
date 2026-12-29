@@ -571,8 +571,8 @@
       "expected_volume_mm3": 48858.0489486,
       "expected_area_mm2": 13270.0873688,
       "description": "3-bolt circular flange exported in CENTIMETRE using AP203 schema",
-      "sha256": "5e6882f39095e400b27fc4494a490de55a1708b5204fb4aff6044fe8999d33ee",
-      "bytes": 21891
+      "sha256": "9841f5dbaba3da0418a1696033df7efffbc7eac8d50e33e9eeb96c142eef9c0b",
+      "bytes": 21872
     },
     {
       "id": "W39",
@@ -601,8 +601,8 @@
       "expected_volume_mm3": 26993.4746579,
       "expected_area_mm2": 7513.53219871,
       "description": "Cross-drilled manifold block exported in MM using AP203 schema",
-      "sha256": "9e19aca737273ba18474441bde2692729419acc882c0acf059adf2219c053e20",
-      "bytes": 142739
+      "sha256": "206e501655a8f8f3ba6a2805c97cabbeb7146feb9bf140b455dc3d46af1f2ec8",
+      "bytes": 142720
     },
     {
       "id": "W41",

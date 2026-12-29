@@ -10,8 +10,8 @@ kernel root causes.
 ## 1. Provenance, Runtime & Reproduction Commands
 
 - **Host runtime**: `linux-x64`, `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1`, `Python 3.14.10`, `Open CASCADE 7.9.3`
-- **Corpus**: [`fixtures/exchange/wild-step/`](../../fixtures/exchange/wild-step/README.md) (`50` cases across `10` industrial categories, `2.2 MiB` total, `100%` independently authored & Apache-2.0 clean provenance)
-- **Frozen manifest**: [`fixtures/exchange/wild-step/manifest.json`](../../fixtures/exchange/wild-step/manifest.json) (SHA-256: `600b563ed1a251f5c7d43e6b4087e08f665beff2b8799aa0873d3f61d5cc8098`)
+- **Corpus**: [`fixtures/exchange/wild-step/`](../../fixtures/exchange/wild-step/README.md) (`50` cases across `10` industrial categories, `1.98 MiB` total, `100%` independently authored & Apache-2.0 clean provenance)
+- **Frozen manifest**: [`fixtures/exchange/wild-step/manifest.json`](../../fixtures/exchange/wild-step/manifest.json) (SHA-256: `60e43dd25455fef1b273687ef4c76978d28d1be1a6dcfd2a6b960c4c585c0932`)
 - **Generator**: [`scripts/wild-step-gen/generate.cpp`](../../scripts/wild-step-gen/generate.cpp) (standalone C++17 tool using live OCCT 7.9.3; Cadio's Rust workspace has zero OCCT dependency). Determinism verified: `50/50` byte-identical on regeneration, `50/50` certified valid by OCCT `check-step-transfer --measure-solids`, `0` host-path leaks.
 - **Harness**: [`scripts/wild_step_bench.py`](../../scripts/wild_step_bench.py) + [`crates/cadio-exchange/examples/wild_step_bench.rs`](../../crates/cadio-exchange/examples/wild_step_bench.rs) (per-case subprocess isolation, `30s` timeout, non-panicking `catch_unwind`).
 

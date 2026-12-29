@@ -67,6 +67,7 @@
 #include <gp_Vec.hxx>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -253,10 +254,18 @@ void sanitizeStepHeader(const fs::path& file_path, const std::string& bare_name)
         }
     }
 
-    // Normalize AP203 wall-clock date/time entities for cross-machine SHA-256 determinism.
+    // Normalize AP203 wall-clock date/time and host person/organization entities for
+    // clean provenance and cross-machine SHA-256 determinism.
     auto normalizeCall = [&](const std::string& prefix, const std::string& replacement_args, bool keep_last_ref) {
         size_t p = 0;
         while ((p = text.find(prefix, p)) != std::string::npos) {
+            if (p > 0) {
+                const unsigned char prev = static_cast<unsigned char>(text[p - 1]);
+                if (std::isalnum(prev) || prev == '_') {
+                    p += prefix.size();
+                    continue;
+                }
+            }
             const size_t open = p + prefix.size();
             const size_t close = text.find(");", open);
             if (close == std::string::npos) break;
@@ -274,6 +283,8 @@ void sanitizeStepHeader(const fs::path& file_path, const std::string& bare_name)
     normalizeCall("CALENDAR_DATE(", "2026,1,1", false);
     normalizeCall("LOCAL_TIME(", "0,0,0.", true);
     normalizeCall("COORDINATED_UNIVERSAL_TIME_OFFSET(", "0,0,.AHEAD.", false);
+    normalizeCall("PERSON(", "'Cadio','','',$,$,$", false);
+    normalizeCall("ORGANIZATION(", "'Cadio','Unspecified',''", false);
 
     // Normalize line endings to LF for cross-platform SHA-256 determinism.
     text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());

@@ -262,5 +262,62 @@ mod tests {
             (vol_term - expected_vol).abs() <= 1e-4,
             "vol_term {vol_term} vs expected {expected_vol}"
         );
+
+        // Also close the multi-loop translated sphere belt with two planar end caps and verify
+        // `mass::try_volume` & `mass::try_area` dispatch through `sphere_trimmed_integrals`
+        // (matching exact spherical-segment volume including the `centre · N` shift).
+        let mut closed = body;
+        let f_lo = b.id();
+        let f_hi = b.id();
+        let p_lo = SurfaceRef(closed.surfaces.len());
+        closed.surfaces.push(SurfaceDef::Plane {
+            origin: Point3::new(2.0, -3.0, 5.0 + z_lo),
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        });
+        let p_hi = SurfaceRef(closed.surfaces.len());
+        closed.surfaces.push(SurfaceDef::Plane {
+            origin: Point3::new(2.0, -3.0, 5.0 + z_hi),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+        });
+        closed.shells[0].faces.push(Face {
+            id: f_lo,
+            surface: p_lo,
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_lo,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        });
+        closed.shells[0].faces.push(Face {
+            id: f_hi,
+            surface: p_hi,
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(vec![Coedge {
+                edge: e_hi,
+                sense: Sense::Reversed,
+                pcurve: None,
+            }])],
+            domain: None,
+            tolerance: tol,
+        });
+        closed.kind = BodyKind::Solid;
+
+        let expected_solid_vol = std::f64::consts::PI
+            * ((r * r * z_hi - z_hi.powi(3) / 3.0) - (r * r * z_lo - z_lo.powi(3) / 3.0));
+        let expected_solid_area =
+            expected_area + std::f64::consts::PI * (r_lo * r_lo + r_hi * r_hi);
+        let got_vol = crate::mass::try_volume(&closed).expect("multi-loop sphere try_volume");
+        let got_area = crate::mass::try_area(&closed).expect("multi-loop sphere try_area");
+        assert!(
+            (got_vol - expected_solid_vol).abs() <= 1e-2,
+            "multi-loop translated sphere try_volume {got_vol} vs expected {expected_solid_vol}"
+        );
+        assert!(
+            (got_area - expected_solid_area).abs() <= 1e-2,
+            "multi-loop translated sphere try_area {got_area} vs expected {expected_solid_area}"
+        );
     }
 }

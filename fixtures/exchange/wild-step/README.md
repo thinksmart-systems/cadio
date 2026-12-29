@@ -6,7 +6,7 @@ generated via live Open CASCADE 7.9.3 using [`scripts/wild-step-gen/generate.cpp
 
 - **Suite ID**: `wild-step-50-v1` (`50` cases across `10` industrial categories, `1.98 MiB` total)
 - **Generator**: [`scripts/wild-step-gen/`](../../../scripts/wild-step-gen/CMakeLists.txt) (Open CASCADE 7.9.3 `STEPControl_Writer` & `STEPCAFControl_Writer`)
-- **Determinism**: Normalized STEP headers (`FILE_NAME`, AP203 `CALENDAR_DATE`/`LOCAL_TIME`) yield `50/50` byte-identical SHA-256 digests on regeneration.
+- **Determinism**: Normalized STEP headers (`FILE_NAME`, AP203 `CALENDAR_DATE`/`LOCAL_TIME`/`PERSON`/`ORGANIZATION`) yield `50/50` byte-identical SHA-256 digests on regeneration.
 - **Independent Oracle Self-Check**: All `50/50` inputs pass `check-step-transfer --measure-solids` (`BRepCheck_Analyzer::IsValid()`, exact solid count & physical volume in mm³).
 
 ## Verification & Regeneration
@@ -64,9 +64,9 @@ cmake -S scripts/wild-step-gen -B /tmp/wild-step-gen-build && cmake --build /tmp
 | `W35` | `35_cone_oblique_cut.step` | `intersections_seams` | `AP214IS / MM` | 1 | 3 | 5284.119 | 1856.883 | `606adf1dbd0c` | Pointed cone trimmed by an oblique plane producing an elliptical section |
 | `W36` | `36_inch_bracket_ap214.step` | `units_schemas` | `AP214IS / IN` | 1 | 15 | 23675.648 | 6689.119 | `4f78cf155c3f` | L-bracket with bore exported in INCH (CONVERSION_BASED_UNIT, AP214) |
 | `W37` | `37_metre_beam_ap214.step` | `units_schemas` | `AP214IS / M` | 1 | 14 | 1600000.000 | 202800.000 | `6dbfbd8b0aac` | Structural I-beam extrusion exported in METRE (SI_UNIT, AP214) |
-| `W38` | `38_cm_flange_ap203.step` | `units_schemas` | `AP203 / CM` | 1 | 7 | 48858.049 | 13270.087 | `5e6882f39095` | 3-bolt circular flange exported in CENTIMETRE using AP203 schema |
+| `W38` | `38_cm_flange_ap203.step` | `units_schemas` | `AP203 / CM` | 1 | 7 | 48858.049 | 13270.087 | `9841f5dbaba3` | 3-bolt circular flange exported in CENTIMETRE using AP203 schema |
 | `W39` | `39_inch_filleted_block_ap242.step` | `units_schemas` | `AP242DIS / IN` | 1 | 11 | 33798.320 | 7487.852 | `baa9ab645266` | Filleted block with bore exported in INCH using AP242DIS schema |
-| `W40` | `40_mm_manifold_ap203.step` | `units_schemas` | `AP203 / MM` | 1 | 11 | 26993.475 | 7513.532 | `9e19aca73727` | Cross-drilled manifold block exported in MM using AP203 schema |
+| `W40` | `40_mm_manifold_ap203.step` | `units_schemas` | `AP203 / MM` | 1 | 11 | 26993.475 | 7513.532 | `206e501655a8` | Cross-drilled manifold block exported in MM using AP203 schema |
 | `W41` | `41_asm_two_plates_offset.step` | `assemblies` | `AP214IS / MM` | 2 | 12 | 4032.000 | 2256.000 | `8d7a607bfadf` | XCAF assembly placing two instances of a plate with translation + 30-deg Z rotation |
 | `W42` | `42_asm_shaft_and_collar.step` | `assemblies` | `AP214IS / MM` | 2 | 7 | 7840.159 | 3540.952 | `2a09646dd43a` | XCAF 2-part coaxial assembly of cylindrical shaft and slip-on collar |
 | `W43` | `43_asm_flange_bolt_pair.step` | `assemblies` | `AP214IS / MM` | 3 | 18 | 10140.131 | 4758.002 | `faa9681b0820` | XCAF 3-instance assembly: 2-hole flange plate plus 2 instanced shoulder bolts |

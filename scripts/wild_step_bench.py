@@ -59,15 +59,29 @@ def build_rust_runner(cargo_target_dir: pathlib.Path) -> pathlib.Path:
         "--locked",
         "--profile",
         "ci",
+        "--message-format=json",
         "-p",
         "cadio-exchange",
         "--example",
         "wild_step_bench",
     ]
-    subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True)
-    bin_path = pathlib.Path(env["CARGO_TARGET_DIR"]) / "ci" / "examples" / "wild_step_bench"
-    if not bin_path.exists() and bin_path.with_suffix(".exe").exists():
-        bin_path = bin_path.with_suffix(".exe")
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True, capture_output=True, text=True)
+    bin_path: pathlib.Path | None = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if (
+            msg.get("reason") == "compiler-artifact"
+            and msg.get("target", {}).get("name") == "wild_step_bench"
+            and msg.get("executable")
+        ):
+            bin_path = pathlib.Path(msg["executable"])
+    if bin_path is None:
+        bin_path = pathlib.Path(env["CARGO_TARGET_DIR"]) / "ci" / "examples" / "wild_step_bench"
+        if not bin_path.exists() and bin_path.with_suffix(".exe").exists():
+            bin_path = bin_path.with_suffix(".exe")
     if not bin_path.exists():
         raise SystemExit(f"error: compiled runner not found at {bin_path}")
     return bin_path

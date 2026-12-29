@@ -476,6 +476,8 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, Ke
         {
             if let Some((_, term)) = sphere_belt_terms(body, face, *centre, *radius) {
                 term
+            } else if let Some((_, term)) = sphere_trimmed_integrals(body, face, *centre, *radius) {
+                term
             } else {
                 (2.0 / 3.0)
                     * std::f64::consts::PI
