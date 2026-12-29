@@ -142,6 +142,10 @@ pub struct ReviewSheetResult {
     /// Pairwise clash details when `clash_count > 0` (omitted when clean for token hygiene).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clashes: Vec<ClashPair>,
+    /// Explicit rendering notes when an optimized path (such as instanced streaming) omits
+    /// optional studio passes; omitted from JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Build the studio [`crate::session::CaptureStyle`] shared by `view.capture` and `observe.review_sheet`.
@@ -174,6 +178,90 @@ pub(super) fn build_capture_style(
             .unwrap_or_else(|| view.render_mode()),
         spp: spp.unwrap_or(16).clamp(1, 512),
     }
+}
+
+/// Whether `style` is faithfully supported by the instanced streaming GPU capture pipeline.
+///
+/// Excludes `StudioRt`, `DisplayStyle::SeeThrough` (ghost translucency), active section-cap
+/// planes, per-entity material overrides, and custom global PBR overrides so those styles never
+/// silently lose visual fidelity.
+pub(super) fn supports_instanced_streaming_capture(style: &crate::session::CaptureStyle) -> bool {
+    let section_active =
+        style.section_plane[0].abs() + style.section_plane[1].abs() + style.section_plane[2].abs()
+            > 1e-6;
+    style.render_mode == cadio_viewer::RenderMode::Interactive
+        && !style.display.see_through()
+        && !section_active
+        && style.entity_materials.is_empty()
+        && style.material_override.is_none()
+}
+
+/// Render a single viewport frame for `ctx.session`, routing large assemblies (`>= 1,000`
+/// occurrences) through [`crate::session::streaming_cache::StreamingSessionCache`] + instanced
+/// GPU capture without eagerly expanding per-occurrence [`SceneEntity`] buffers.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_capture_frame(
+    ctx: &CallCtx<'_>,
+    camera: &CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    requested_view: CaptureView,
+    style: crate::session::CaptureStyle,
+    backend: CaptureBackend,
+) -> Result<(crate::session::Capture, &'static str, Vec<String>), CommandError> {
+    if ctx.session.large_assembly_streaming_active()
+        && requested_view != CaptureView::Quad
+        && supports_instanced_streaming_capture(&style)
+        && backend != CaptureBackend::Software
+        && let Some(render_instanced) = ctx.ui.capture_instanced
+    {
+        let viewport = Viewport::new(width as f32, height as f32);
+        let streamed = ctx
+            .session
+            .stream_frame(
+                camera,
+                viewport,
+                cadio_viewer::streaming::LodPolicy::default(),
+            )
+            .map_err(|err| CommandError::Refused(format!("streaming cache failed: {err}")))?;
+        if streamed.proxy_definition_count > 0 || streamed.deferred_definition_count > 0 {
+            return Err(CommandError::Refused(format!(
+                "streaming cache budget cannot fit exact geometry for capture ({} proxied, {} deferred definitions); increase streaming budget or narrow the view",
+                streamed.proxy_definition_count, streamed.deferred_definition_count
+            )));
+        }
+        if let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
+            render_instanced(&streamed.scene, camera, width, height, background)
+        }) {
+            let mut notes = Vec::new();
+            if style.ground_shadow {
+                notes.push(
+                    "instanced streaming capture omits shadow-map, ground-shadow, and crevice-AO passes"
+                        .to_owned(),
+                );
+            }
+            return Ok((gpu_cap, "gpu", notes));
+        }
+        if backend == CaptureBackend::Gpu {
+            return Err(CommandError::Refused(format!(
+                "no GPU adapter here can render {width} by {height}; try `backend: \"software\"`"
+            )));
+        }
+    }
+    let scene = ctx.session.scene();
+    let (capture, label) = render_capture_frame(
+        &scene,
+        camera,
+        width,
+        height,
+        background,
+        requested_view,
+        style,
+        backend,
+        ctx.ui.capture,
+    )?;
+    Ok((capture, label, Vec::new()))
 }
 
 /// Render a single viewport frame through the shared offscreen GPU or deterministic software path.
@@ -467,11 +555,18 @@ fn divider_pixel(bg: [u8; 3]) -> image::Rgba<u8> {
     }
 }
 
+struct ContactSheetRender {
+    png: Vec<u8>,
+    backend: CaptureBackend,
+    backend_label: &'static str,
+    notes: Vec<String>,
+}
+
 fn render_contact_sheet(
     ctx: &CallCtx<'_>,
-    scene: &[SceneEntity],
+    scene: Option<&[SceneEntity]>,
     spec: &SheetRenderSpec,
-) -> Result<(Vec<u8>, CaptureBackend, &'static str), CommandError> {
+) -> Result<ContactSheetRender, CommandError> {
     let width = spec.width;
     let height = spec.height;
     let background = spec.background;
@@ -524,22 +619,42 @@ fn render_contact_sheet(
 
     let mut active_backend = requested_backend;
     let mut used_label = "software";
+    let mut notes: Vec<String> = Vec::new();
 
     for (index, (named, projection, ox, oy, tw, th)) in tiles.into_iter().enumerate() {
         let tile_w = tw.min(width.saturating_sub(ox));
         let tile_h = th.min(height.saturating_sub(oy));
         let camera = fitted_named_camera(base_camera, named, projection, bounds, tile_w, tile_h);
-        let (capture, label) = render_capture_frame(
-            scene,
-            &camera,
-            tile_w,
-            tile_h,
-            background,
-            CaptureView::Current,
-            style.clone(),
-            active_backend,
-            ctx.ui.capture,
-        )?;
+        let (capture, label, tile_notes) = if let Some(scene) = scene {
+            let (cap, lbl) = render_capture_frame(
+                scene,
+                &camera,
+                tile_w,
+                tile_h,
+                background,
+                CaptureView::Current,
+                style.clone(),
+                active_backend,
+                ctx.ui.capture,
+            )?;
+            (cap, lbl, Vec::new())
+        } else {
+            render_session_capture_frame(
+                ctx,
+                &camera,
+                tile_w,
+                tile_h,
+                background,
+                CaptureView::Current,
+                style.clone(),
+                active_backend,
+            )?
+        };
+        for note in tile_notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         if index == 0 {
             used_label = label;
             active_backend = if label == "gpu" {
@@ -580,7 +695,12 @@ fn render_contact_sheet(
         .map_err(|err| {
             CommandError::Refused(format!("failed to encode 2x2 review sheet PNG: {err}"))
         })?;
-    Ok((png, active_backend, used_label))
+    Ok(ContactSheetRender {
+        png,
+        backend: active_backend,
+        backend_label: used_label,
+        notes,
+    })
 }
 
 struct EngineeringSummary {
@@ -755,7 +875,18 @@ fn run_review_sheet(
     let background = params.background.unwrap_or(DEFAULT_BACKGROUND);
     let requested_backend = params.backend.unwrap_or(CaptureBackend::Auto);
 
-    let scene = ctx.session.scene();
+    let base_style = build_capture_style(
+        ctx,
+        [0.0; 4],
+        false,
+        Some(RenderModeName::Interactive),
+        None,
+    );
+    let streaming_gpu = ctx.session.large_assembly_streaming_active()
+        && requested_backend != CaptureBackend::Software
+        && ctx.ui.capture_instanced.is_some()
+        && supports_instanced_streaming_capture(&base_style);
+    let eager_scene = (!streaming_gpu).then(|| ctx.session.scene());
     let bounds = ctx.session.scene_bounds();
     let mut base_camera = CameraState::default();
     base_camera.set_z_up(ctx.session.view().camera().z_up());
@@ -769,8 +900,12 @@ fn run_review_sheet(
         background,
         requested_backend,
     };
-    let (sheet_png, locked_backend, backend_label) =
-        render_contact_sheet(ctx, &scene, &render_spec)?;
+    let ContactSheetRender {
+        png: sheet_png,
+        backend: locked_backend,
+        backend_label,
+        mut notes,
+    } = render_contact_sheet(ctx, eager_scene.as_deref(), &render_spec)?;
 
     // 3. Render optional section cutaway using the same backend and scene snapshot.
     let section_rendered = if let Some(sec) = validated_section {
@@ -799,17 +934,36 @@ fn run_review_sheet(
             width,
             height,
         );
-        let (capture, _) = render_capture_frame(
-            &scene,
-            &section_camera,
-            width,
-            height,
-            background,
-            CaptureView::Current,
-            section_style,
-            locked_backend,
-            ctx.ui.capture,
-        )?;
+        let (capture, _, sec_notes) = if let Some(scene) = eager_scene.as_deref() {
+            let (cap, lbl) = render_capture_frame(
+                scene,
+                &section_camera,
+                width,
+                height,
+                background,
+                CaptureView::Current,
+                section_style,
+                locked_backend,
+                ctx.ui.capture,
+            )?;
+            (cap, lbl, Vec::new())
+        } else {
+            render_session_capture_frame(
+                ctx,
+                &section_camera,
+                width,
+                height,
+                background,
+                CaptureView::Current,
+                section_style,
+                locked_backend,
+            )?
+        };
+        for note in sec_notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         Some((sec.axis, offset, sec.flip, capture))
     } else {
         None
@@ -871,5 +1025,6 @@ fn run_review_sheet(
         refusals: summary.refusals,
         clean,
         clashes: summary.clashes,
+        notes,
     })
 }

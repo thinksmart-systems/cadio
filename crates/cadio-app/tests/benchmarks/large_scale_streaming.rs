@@ -612,3 +612,270 @@ fn streaming_cache_refines_fine_lod_on_zoom_in_without_stale_cache_poisoning() {
         "disk cache reload must preserve the refined Fine tessellation bit-for-bit"
     );
 }
+
+#[test]
+fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_and_undo_parity() {
+    let registry = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let doc = build_10k_assembly_document();
+    let mut session = program::replay(&registry, &doc).expect("replay 10k assembly");
+    session.set_recording(true);
+
+    // 1. Live Session detects >= 1,000 occurrences and activates streaming automatically.
+    assert_eq!(session.active_occurrence_count(), TOTAL_OCCURRENCES);
+    assert!(
+        session.large_assembly_streaming_active(),
+        "10k assembly must activate live StreamingSessionCache"
+    );
+
+    // Configure an explicit tight 512 KiB budget on the live Session's streaming cache.
+    let cache_dir = TempStreamDir::new("live_session_10k");
+    let tight_budget_bytes = 512 * 1024;
+    session
+        .configure_streaming_cache(&cache_dir.0, tight_budget_bytes)
+        .expect("configure live session streaming cache");
+
+    // 2. Live `scene_bounds()` uses StreamingSessionCache with exact global world-AABB parity
+    //    (matching `InstancedScene::world_bounds()` bit-for-bit without eager SceneEntity expansion).
+    let live_bounds = session.scene_bounds().expect("live 10k world bounds");
+    let viewport = Viewport::new(640.0, 360.0);
+    let mut cam = CameraState::new(Vec3::new(120.0, 120.0, 50.0), 320.0);
+    cam.set_z_up(true);
+    cam.set_orbit(0.55, 0.38);
+    let expected_bounds = session
+        .instanced_scene(&cam, viewport)
+        .world_bounds()
+        .expect("instanced world bounds");
+    assert_eq!(
+        live_bounds, expected_bounds,
+        "live Session::scene_bounds() must match 10k world AABB bit-for-bit"
+    );
+
+    // 3. Live `view.capture` (and `observe.bom`) via Registry routes through StreamingSessionCache
+    //    + instanced GPU capture while keeping resident cache strictly within `tight_budget_bytes`.
+    let ui = cadio_app::session::UiSnapshot {
+        capture: Some(cadio_app::gpu::capture),
+        capture_instanced: Some(cadio_app::gpu::capture_instanced),
+        ..cadio_app::session::UiSnapshot::default()
+    };
+
+    let bom_out = registry
+        .call("observe.bom", json!({}), &mut session, &ui)
+        .expect("observe.bom on live 10k session");
+    let bom_rows = bom_out.result.as_array().expect("observe.bom rows array");
+    assert_eq!(bom_rows.len(), UNIQUE_DEFS);
+    let bom_total: i64 = bom_rows
+        .iter()
+        .map(|row| row["quantity"].as_i64().unwrap_or(0))
+        .sum();
+    assert_eq!(bom_total, TOTAL_OCCURRENCES as i64);
+
+    // Stream a live frame directly and verify strict resident cache budget + ratio.
+    let live_frame = session
+        .stream_frame(&cam, viewport, LodPolicy::default())
+        .expect("live session stream_frame");
+    assert_eq!(live_frame.total_occurrences, TOTAL_OCCURRENCES);
+    assert!(
+        live_frame.peak_total_retained_bytes <= tight_budget_bytes,
+        "live Session streaming cache exceeded budget: {} > {}",
+        live_frame.peak_total_retained_bytes,
+        tight_budget_bytes
+    );
+    assert!(
+        live_frame.peak_resident_ratio <= 0.25,
+        "live Session streaming RAM ratio {:.4}% exceeded 25%",
+        live_frame.peak_resident_ratio * 100.0
+    );
+
+    // If a GPU adapter is available in this environment, verify `view.capture` renders cleanly
+    // through the live streaming instanced path without blowing the resident budget (use a 2 MiB
+    // budget — ~1.3% of the 151 MiB eager baseline — so all 40 definitions fit as exact meshes in
+    // the full-assembly iso overview with zero proxied/deferred definitions).
+    if Renderer::new_culling(64, 64).is_some() {
+        let capture_budget_bytes = 2 * 1024 * 1024;
+        let capture_dir = TempStreamDir::new("live_session_10k_capture");
+        session
+            .configure_streaming_cache(&capture_dir.0, capture_budget_bytes)
+            .expect("configure 2 MiB streaming cache for full-assembly iso capture");
+        let cap = registry
+            .call(
+                "view.capture",
+                json!({ "width": 320, "height": 200, "view": "iso", "backend": "gpu" }),
+                &mut session,
+                &ui,
+            )
+            .expect("live view.capture on 10k assembly");
+        assert_eq!(cap.result["mime"], json!("image/png"));
+        assert!(
+            cap.result["data"].as_str().is_some_and(|s| s.len() > 100),
+            "live 10k view.capture must return non-empty PNG payload"
+        );
+        let notes = cap.result["notes"]
+            .as_array()
+            .expect("10k instanced capture must report explicit omitted-pass notes");
+        assert!(
+            notes.iter().any(|n| n.as_str().is_some_and(|s| {
+                s.contains("shadow-map") && s.contains("ground-shadow") && s.contains("crevice-AO")
+            })),
+            "expected explicit omitted studio shadow/AO note, got: {notes:?}"
+        );
+        let snap = session
+            .streaming_cache_snapshot()
+            .expect("live streaming snapshot after view.capture");
+        assert_eq!(snap.total_occurrences, TOTAL_OCCURRENCES);
+        assert!(
+            snap.peak_total_retained_bytes <= capture_budget_bytes,
+            "live view.capture exceeded streaming budget: {} > {}",
+            snap.peak_total_retained_bytes,
+            capture_budget_bytes
+        );
+    }
+
+    // 4. Verify live occurrence picking & entity bounds parity and `doc.undo`/`doc.redo` sync.
+    let sample_occ_id = session
+        .computed_features()
+        .iter()
+        .find(|f| f.occurrence().is_some() && !f.hidden && !f.suppressed)
+        .expect("first visible occurrence")
+        .id
+        .clone();
+    assert!(
+        session.pick_entity(&sample_occ_id).is_some(),
+        "live streaming pick_entity must resolve visible occurrence `{sample_occ_id}`"
+    );
+    let orig_occ_bounds = session
+        .entity_bounds(&sample_occ_id)
+        .expect("original occurrence bounds");
+
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": sample_occ_id, "x": 5000.0, "y": 0.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("doc.place on 10k occurrence");
+    let moved_occ_bounds = session
+        .entity_bounds(&sample_occ_id)
+        .expect("moved occurrence bounds");
+    assert!(
+        moved_occ_bounds.max.x > orig_occ_bounds.max.x + 1000.0,
+        "streaming entity_bounds must reflect live doc.place mutation"
+    );
+    let moved_world_bounds = session.scene_bounds().expect("moved world bounds");
+    assert!(
+        moved_world_bounds.max.x >= moved_occ_bounds.max.x - 1e-3,
+        "streaming world bounds must expand after doc.place"
+    );
+
+    registry
+        .call("doc.undo", json!({}), &mut session, &ui)
+        .expect("doc.undo on 10k session");
+    assert_eq!(
+        session.entity_bounds(&sample_occ_id),
+        Some(orig_occ_bounds),
+        "doc.undo must restore streaming occurrence bounds bit-for-bit"
+    );
+    assert_eq!(
+        session.scene_bounds(),
+        Some(live_bounds),
+        "doc.undo must restore streaming world AABB bit-for-bit"
+    );
+
+    registry
+        .call("doc.redo", json!({}), &mut session, &ui)
+        .expect("doc.redo on 10k session");
+    assert_eq!(
+        session.entity_bounds(&sample_occ_id),
+        Some(moved_occ_bounds),
+        "doc.redo must re-apply streaming occurrence bounds bit-for-bit"
+    );
+
+    // 5. Verify streaming capture contract: microscopic budget that forces proxies or deferred
+    //    definitions MUST explicitly refuse rather than silently emitting proxies/missing parts,
+    //    and unsupported styles (SeeThrough / entity_materials / material_override) must bypass
+    //    instanced capture cleanly.
+    let tiny_dir = TempStreamDir::new("live_session_10k_tiny_budget");
+    session
+        .configure_streaming_cache(&tiny_dir.0, 4 * 1024)
+        .expect("configure microscopic 4 KiB budget");
+    let refused = registry
+        .call(
+            "view.capture",
+            json!({ "width": 320, "height": 200, "view": "iso", "backend": "gpu" }),
+            &mut session,
+            &ui,
+        )
+        .expect_err("microscopic budget forcing proxies/deferrals must be explicitly refused");
+    assert!(
+        refused.to_string().contains("proxied") || refused.to_string().contains("deferred"),
+        "refusal must explicitly report proxied/deferred geometry, got: {refused}"
+    );
+
+    let see_through_style = cadio_app::session::CaptureStyle {
+        display: cadio_app::session::DisplayStyle::SeeThrough,
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            see_through_style
+        )
+        .is_none(),
+        "DisplayStyle::SeeThrough must bypass instanced capture so ghost translucency is preserved"
+    );
+
+    let mut entity_mat_style = cadio_app::session::CaptureStyle::default();
+    entity_mat_style
+        .entity_materials
+        .insert(sample_occ_id.clone(), "aluminum".to_owned());
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            entity_mat_style
+        )
+        .is_none(),
+        "per-entity material overrides must bypass instanced capture"
+    );
+
+    let custom_override_style = cadio_app::session::CaptureStyle {
+        material_override: Some("custom_pack".to_owned()),
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            custom_override_style
+        )
+        .is_none(),
+        "custom global PBR material_override must bypass instanced capture"
+    );
+
+    let section_style = cadio_app::session::CaptureStyle {
+        section_plane: [0.0, 0.0, 1.0, -25.0],
+        ..cadio_app::session::CaptureStyle::default()
+    };
+    assert!(
+        cadio_app::gpu::capture_instanced_styled(
+            &live_frame.scene,
+            &cam,
+            64,
+            64,
+            [18, 18, 20],
+            section_style
+        )
+        .is_none(),
+        "active section planes must bypass instanced capture so section caps render solid"
+    );
+}

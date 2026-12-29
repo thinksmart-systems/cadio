@@ -787,3 +787,83 @@ fn indexed_5axis_large_extent_gcode_export_preserves_angular_precision_and_verif
     );
     assert!(g69_idx + 1 < face_idx);
 }
+
+#[test]
+fn export_gcode_facing_op_has_zero_duplicate_consecutive_g00_lines() {
+    let reg = Registry::new(builtin()).with_mode(ParamCheck::Strict);
+    let mut session = Session::new();
+    let ui = UiSnapshot::default();
+
+    let created = reg
+        .call(
+            "doc.create_body",
+            json!({ "name": "plate", "width": 40.0, "height": 30.0, "above": 10.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create plate");
+    let body_id = created.result["id"].as_str().unwrap().to_owned();
+
+    reg.call(
+        "doc.generate_toolpath",
+        json!({
+            "body_id": body_id,
+            "name": "Top Facing",
+            "tool": {
+                "tool_number": 1,
+                "kind": "flat_end_mill",
+                "diameter_mm": 6.0,
+                "flute_length_mm": 20.0,
+                "spindle_rpm": 8000.0,
+                "feed_mm_min": 600.0,
+                "plunge_mm_min": 180.0
+            },
+            "operation": {
+                "kind": "facing",
+                "stock_z_top_mm": 11.0,
+                "target_z_mm": 10.0,
+                "stepover_mm": 4.0,
+                "axial_depth_mm": 1.0
+            }
+        }),
+        &mut session,
+        &ui,
+    )
+    .expect("generate facing toolpath");
+
+    let dir = TempGcodeDir::new("facing_dedup_g00");
+    let out1 = dir.0.join("part_1.nc");
+    let out2 = dir.0.join("part_2.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out1.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export part_1.nc");
+    reg.call(
+        "doc.export_gcode",
+        json!({ "path": out2.display().to_string(), "program_number": 1 }),
+        &mut session,
+        &ui,
+    )
+    .expect("export part_2.nc");
+
+    let text1 = fs::read_to_string(&out1).expect("read part_1.nc");
+    let text2 = fs::read_to_string(&out2).expect("read part_2.nc");
+    assert_eq!(text1, text2, "facing G-code export must be byte-identical");
+
+    let lines: Vec<&str> = text1.lines().collect();
+    for pair in lines.windows(2) {
+        assert!(
+            !(pair[0].starts_with("G00 ") && pair[0] == pair[1]),
+            "doc.export_gcode emitted duplicate consecutive G00 line `{}`:\n{text1}",
+            pair[0]
+        );
+    }
+    let g00_count = lines.iter().filter(|l| l.starts_with("G00 ")).count();
+    assert!(
+        g00_count >= 2,
+        "facing op must retain both opening rapid and safe clearance retract (got {g00_count}):\n{text1}"
+    );
+}

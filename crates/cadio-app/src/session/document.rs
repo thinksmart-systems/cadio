@@ -51,6 +51,7 @@ impl Session {
             stop_requested: false,
             agent_requested: None,
             scene_cache: std::cell::RefCell::new(None),
+            streaming_cache: std::cell::RefCell::new(None),
             mass_cache: mass::BodyMassCache::default(),
             clash_cache: std::cell::RefCell::new(None),
             clash_eval: None,
@@ -230,6 +231,7 @@ impl Session {
         self.brep_scope = brep_scope;
         self.prune_stale_view_refs();
         *self.scene_cache.borrow_mut() = None;
+        self.invalidate_streaming_cache();
         self.mass_cache.prune();
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
@@ -339,6 +341,7 @@ impl Session {
         self.dirty = false;
         self.view = ViewState::default();
         *self.scene_cache.borrow_mut() = None;
+        *self.streaming_cache.borrow_mut() = None;
         self.mass_cache.prune();
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
@@ -487,22 +490,34 @@ impl Session {
         if !self.document.mates.is_empty() {
             self.resolve_mates();
         }
+        self.invalidate_streaming_cache();
         // A pick of a hidden body addresses geometry that is no longer there.
-        let shown: Vec<cadio_viewer::EntityId> = self
-            .scene()
-            .iter()
-            .map(|entity| entity.id.clone())
-            .collect();
-        let stale: Vec<cadio_viewer::EntityId> = self
-            .view
-            .selection()
-            .picks()
-            .iter()
-            .map(|pick| pick.entity.clone())
-            .filter(|entity| !shown.contains(entity))
-            .collect();
-        for entity in stale {
-            self.view.selection_mut().forget(&entity);
+        if !self.view.selection().picks().is_empty() {
+            let stale: Vec<cadio_viewer::EntityId> = if self.large_assembly_streaming_active() {
+                self.view
+                    .selection()
+                    .picks()
+                    .iter()
+                    .map(|pick| pick.entity.clone())
+                    .filter(|entity| !self.streaming_has_entity(entity.as_str()))
+                    .collect()
+            } else {
+                let shown: Vec<cadio_viewer::EntityId> = self
+                    .scene()
+                    .iter()
+                    .map(|entity| entity.id.clone())
+                    .collect();
+                self.view
+                    .selection()
+                    .picks()
+                    .iter()
+                    .map(|pick| pick.entity.clone())
+                    .filter(|entity| !shown.contains(entity))
+                    .collect()
+            };
+            for entity in stale {
+                self.view.selection_mut().forget(&entity);
+            }
         }
         true
     }
@@ -572,6 +587,7 @@ impl Session {
         if let Some(cache) = self.scene_cache.borrow_mut().as_mut() {
             cache.mark_stale();
         }
+        self.invalidate_streaming_cache();
         *self.clash_cache.borrow_mut() = None;
     }
 
@@ -579,6 +595,7 @@ impl Session {
         if let Some(cache) = self.scene_cache.borrow_mut().as_mut() {
             cache.mark_stale();
         }
+        self.invalidate_streaming_cache();
         *self.clash_cache.borrow_mut() = None;
         self.clash_eval = None;
     }

@@ -420,24 +420,30 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
 
         let mut in_drill_cycle = false;
         let mut tilted_plane_active = false;
+        let mut last_rapid_line: Option<String> = None;
 
         for mv in &tp.moves {
             let is_drill = matches!(mv, ToolpathMove::Drill { .. });
             if in_drill_cycle && !is_drill {
                 let _ = writeln!(out, "G80");
                 in_drill_cycle = false;
+                last_rapid_line = None;
             }
             match mv {
                 ToolpathMove::Rapid { to } => {
-                    let _ = writeln!(
-                        out,
+                    let line = format!(
                         "G00 X{} Y{} Z{}",
                         fmt_coord(to[0] * scale, decimals),
                         fmt_coord(to[1] * scale, decimals),
                         fmt_coord(to[2] * scale, decimals),
                     );
+                    if last_rapid_line.as_deref() != Some(line.as_str()) {
+                        let _ = writeln!(out, "{line}");
+                        last_rapid_line = Some(line);
+                    }
                 }
                 ToolpathMove::Linear { to, feed_mm_min } => {
+                    last_rapid_line = None;
                     let _ = writeln!(
                         out,
                         "G01 X{} Y{} Z{} F{}",
@@ -453,6 +459,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     clockwise,
                     feed_mm_min,
                 } => {
+                    last_rapid_line = None;
                     let code = if *clockwise { "G02" } else { "G03" };
                     let _ = writeln!(
                         out,
@@ -472,6 +479,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     peck_depth_mm,
                     feed_mm_min,
                 } => {
+                    last_rapid_line = None;
                     in_drill_cycle = true;
                     if let Some(peck) = peck_depth_mm {
                         let _ = writeln!(
@@ -501,6 +509,7 @@ pub fn rs274_text(toolpaths: &[&Toolpath], options: GcodeOptions) -> Result<Stri
                     origin,
                     euler_deg,
                 } => {
+                    last_rapid_line = None;
                     if tilted_plane_active {
                         let _ = writeln!(out, "G69");
                     }

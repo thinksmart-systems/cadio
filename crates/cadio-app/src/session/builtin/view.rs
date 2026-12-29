@@ -128,6 +128,10 @@ pub struct CaptureInfo {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+    /// Explicit rendering notes when an optimized path (such as instanced streaming) omits
+    /// optional studio passes; omitted from JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Marquee selection mode: full containment (`window`) or intersect (`crossing`).
@@ -1340,7 +1344,6 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                 let backend = params.backend.unwrap_or(CaptureBackend::Auto);
                 let requested_view = params.view.unwrap_or(CaptureView::Current);
 
-                let scene = ctx.session.scene();
                 let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
                 let mut camera = *ctx.session.view().camera();
                 match requested_view {
@@ -1391,8 +1394,8 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     params.render_mode,
                     params.spp,
                 );
-                let (capture, _) = super::review_sheet::render_capture_frame(
-                    &scene,
+                let (capture, _, notes) = super::review_sheet::render_session_capture_frame(
+                    ctx,
                     &camera,
                     width,
                     height,
@@ -1400,13 +1403,13 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     requested_view,
                     style,
                     backend,
-                    ctx.ui.capture,
                 )?;
                 Ok(CaptureInfo {
                     data: crate::session::base64(&capture.png),
                     mime: "image/png".to_owned(),
                     width: capture.width,
                     height: capture.height,
+                    notes,
                 })
             },
         )

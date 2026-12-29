@@ -101,6 +101,15 @@ pub type CaptureFn = fn(
     [u8; 3],
 ) -> Option<Capture>;
 
+/// How a process renders one frustum-culled, shared-definition instanced frame.
+pub type InstancedCaptureFn = fn(
+    &cadio_viewer::InstancedScene,
+    &cadio_viewer::CameraState,
+    u32,
+    u32,
+    [u8; 3],
+) -> Option<Capture>;
+
 /// Render a deterministic zero-GPU software preview frame and encode it as PNG.
 pub fn software_capture(
     scene: &[cadio_viewer::SceneEntity],
@@ -229,6 +238,8 @@ pub struct UiSnapshot {
     /// so the snapshot stays `Clone`, `Debug` and `PartialEq` and a headless host can point at the
     /// same renderer a window does.
     pub capture: Option<CaptureFn>,
+    /// Instanced capture hook used for large-assembly [`crate::session::streaming_cache::StreamingSessionCache`] frames.
+    pub capture_instanced: Option<InstancedCaptureFn>,
     /// Active or latest background document rebuild progress reported by `observe.ui`.
     pub rebuild: Option<RebuildProgress>,
     /// Whether viewport Pin-to-Agent annotation mode is active.
