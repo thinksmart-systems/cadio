@@ -54,12 +54,13 @@ impl SurfaceDiagnosticsSnapshot {
         };
         let pmi_key = |o: &Option<Arc<gpu::Pmi3DOverlay>>| {
             o.as_ref()
-                .map(|p| (p.document_revision, p.indicators.len()))
+                .map(|p| (p.document_revision, p.content_hash, p.indicators.len()))
         };
         let cam_key = |o: &Option<Arc<gpu::CamToolpathOverlay>>| {
             o.as_ref().map(|c| {
                 (
                     c.document_revision,
+                    c.content_hash,
                     c.segments.len(),
                     c.workplane_origins.len(),
                 )

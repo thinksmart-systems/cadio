@@ -80,6 +80,7 @@ pub struct Pmi3DIndicator {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pmi3DOverlay {
     pub document_revision: u64,
+    pub content_hash: u64,
     pub indicators: Vec<Pmi3DIndicator>,
 }
 
@@ -95,6 +96,7 @@ pub struct CamToolpathSegment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CamToolpathOverlay {
     pub document_revision: u64,
+    pub content_hash: u64,
     pub segments: Vec<CamToolpathSegment>,
     pub workplane_origins: Vec<[f32; 3]>,
 }
@@ -228,8 +230,11 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
     if indicators.is_empty() {
         return None;
     }
+    let document_revision = session.revision();
+    let content_hash = hash_pmi_indicators(document_revision, &indicators);
     Some(Pmi3DOverlay {
-        document_revision: session.revision(),
+        document_revision,
+        content_hash,
         indicators,
     })
 }
@@ -242,14 +247,6 @@ pub fn build_cam_toolpath_overlay(session: &Session) -> Option<CamToolpathOverla
     }
 
     let inv_mm = 1.0 / session.unit().millimetres_per_unit().max(1e-9);
-    let to_doc = |p: [f64; 3]| -> [f32; 3] {
-        [
-            (p[0] * inv_mm) as f32,
-            (p[1] * inv_mm) as f32,
-            (p[2] * inv_mm) as f32,
-        ]
-    };
-
     let mut segments = Vec::new();
     let mut workplane_origins = Vec::new();
 
@@ -260,96 +257,149 @@ pub fn build_cam_toolpath_overlay(session: &Session) -> Option<CamToolpathOverla
         let Some(tp) = toolpaths.get(&feature.id) else {
             continue;
         };
-        let mut current: Option<[f64; 3]> = None;
-        for mv in &tp.moves {
-            match mv {
-                ToolpathMove::Rapid { to } => {
-                    if let Some(prev) = current {
-                        segments.push(CamToolpathSegment {
-                            start: to_doc(prev),
-                            end: to_doc(*to),
-                            rapid: true,
-                        });
-                    }
-                    current = Some(*to);
-                }
-                ToolpathMove::Linear { to, .. } => {
-                    if let Some(prev) = current {
-                        segments.push(CamToolpathSegment {
-                            start: to_doc(prev),
-                            end: to_doc(*to),
-                            rapid: false,
-                        });
-                    }
-                    current = Some(*to);
-                }
-                ToolpathMove::Arc {
-                    to,
-                    center_offset_ij,
-                    clockwise,
-                    ..
-                } => {
-                    if let Some(prev) = current {
-                        push_arc_segments(
-                            prev,
-                            *to,
-                            *center_offset_ij,
-                            *clockwise,
-                            inv_mm,
-                            &mut segments,
-                        );
-                    }
-                    current = Some(*to);
-                }
-                ToolpathMove::Drill {
-                    xy,
-                    z_bottom,
-                    r_plane,
-                    ..
-                } => {
-                    let top = [xy[0], xy[1], tp.safe_z_mm];
-                    let r_pt = [xy[0], xy[1], *r_plane];
-                    let bot = [xy[0], xy[1], *z_bottom];
-                    if let Some(prev) = current {
-                        segments.push(CamToolpathSegment {
-                            start: to_doc(prev),
-                            end: to_doc(top),
-                            rapid: true,
-                        });
-                    }
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(top),
-                        end: to_doc(r_pt),
-                        rapid: true,
-                    });
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(r_pt),
-                        end: to_doc(bot),
-                        rapid: false,
-                    });
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(bot),
-                        end: to_doc(top),
-                        rapid: true,
-                    });
-                    current = Some(top);
-                }
-                ToolpathMove::IndexWorkPlane { origin, .. } => {
-                    workplane_origins.push(to_doc(*origin));
-                    current = Some(*origin);
-                }
-            }
-        }
+        append_toolpath_moves(
+            &tp.moves,
+            tp.safe_z_mm,
+            inv_mm,
+            &mut segments,
+            &mut workplane_origins,
+        );
     }
 
     if segments.is_empty() && workplane_origins.is_empty() {
         return None;
     }
+    let document_revision = session.revision();
+    let content_hash = hash_cam_overlay(document_revision, &segments, &workplane_origins);
     Some(CamToolpathOverlay {
-        document_revision: session.revision(),
+        document_revision,
+        content_hash,
         segments,
         workplane_origins,
     })
+}
+
+fn append_toolpath_moves(
+    moves: &[ToolpathMove],
+    safe_z_mm: f64,
+    inv_mm: f64,
+    segments: &mut Vec<CamToolpathSegment>,
+    workplane_origins: &mut Vec<[f32; 3]>,
+) {
+    let to_doc = |p: [f64; 3]| -> [f32; 3] {
+        [
+            (p[0] * inv_mm) as f32,
+            (p[1] * inv_mm) as f32,
+            (p[2] * inv_mm) as f32,
+        ]
+    };
+    let mut active_plane: Option<cadio_model::Plane> = None;
+    let mut current: Option<[f64; 3]> = None;
+
+    for mv in moves {
+        match mv {
+            ToolpathMove::Rapid { to } => {
+                if let Some(prev) = current {
+                    segments.push(CamToolpathSegment {
+                        start: to_doc(local_to_world(active_plane, prev)),
+                        end: to_doc(local_to_world(active_plane, *to)),
+                        rapid: true,
+                    });
+                }
+                current = Some(*to);
+            }
+            ToolpathMove::Linear { to, .. } => {
+                if let Some(prev) = current {
+                    segments.push(CamToolpathSegment {
+                        start: to_doc(local_to_world(active_plane, prev)),
+                        end: to_doc(local_to_world(active_plane, *to)),
+                        rapid: false,
+                    });
+                }
+                current = Some(*to);
+            }
+            ToolpathMove::Arc {
+                to,
+                center_offset_ij,
+                clockwise,
+                ..
+            } => {
+                if let Some(prev) = current {
+                    push_arc_segments(
+                        prev,
+                        *to,
+                        *center_offset_ij,
+                        *clockwise,
+                        active_plane,
+                        inv_mm,
+                        segments,
+                    );
+                }
+                current = Some(*to);
+            }
+            ToolpathMove::Drill {
+                xy,
+                z_bottom,
+                r_plane,
+                ..
+            } => {
+                let top = [xy[0], xy[1], safe_z_mm];
+                let r_pt = [xy[0], xy[1], *r_plane];
+                let bot = [xy[0], xy[1], *z_bottom];
+                let top_w = to_doc(local_to_world(active_plane, top));
+                let r_w = to_doc(local_to_world(active_plane, r_pt));
+                let bot_w = to_doc(local_to_world(active_plane, bot));
+                if let Some(prev) = current {
+                    segments.push(CamToolpathSegment {
+                        start: to_doc(local_to_world(active_plane, prev)),
+                        end: top_w,
+                        rapid: true,
+                    });
+                }
+                segments.push(CamToolpathSegment {
+                    start: top_w,
+                    end: r_w,
+                    rapid: true,
+                });
+                segments.push(CamToolpathSegment {
+                    start: r_w,
+                    end: bot_w,
+                    rapid: false,
+                });
+                segments.push(CamToolpathSegment {
+                    start: bot_w,
+                    end: top_w,
+                    rapid: true,
+                });
+                current = Some(top);
+            }
+            ToolpathMove::IndexWorkPlane {
+                origin, euler_deg, ..
+            } => {
+                active_plane = Some(cadio_kernel::cam::indexed5::plane_from_zxz_euler(
+                    *origin, *euler_deg,
+                ));
+                workplane_origins.push(to_doc(*origin));
+                current = None;
+            }
+        }
+    }
+}
+
+fn local_to_world(plane: Option<cadio_model::Plane>, p: [f64; 3]) -> [f64; 3] {
+    match plane {
+        None => p,
+        Some(pl) => {
+            let x = pl.x_axis;
+            let y = pl.y_axis();
+            let z = pl.normal;
+            [
+                pl.origin.x + x.x * p[0] + y.x * p[1] + z.x * p[2],
+                pl.origin.y + x.y * p[0] + y.y * p[1] + z.y * p[2],
+                pl.origin.z + x.z * p[0] + y.z * p[1] + z.z * p[2],
+            ]
+        }
+    }
 }
 
 fn push_arc_segments(
@@ -357,6 +407,7 @@ fn push_arc_segments(
     end: [f64; 3],
     center_offset_ij: [f64; 2],
     clockwise: bool,
+    active_plane: Option<cadio_model::Plane>,
     inv_mm: f64,
     out: &mut Vec<CamToolpathSegment>,
 ) {
@@ -374,10 +425,10 @@ fn push_arc_segments(
         sweep += std::f64::consts::TAU;
     }
     let steps = 16usize;
-    let mut prev = start;
+    let mut prev = local_to_world(active_plane, start);
     for step in 1..=steps {
         let t = step as f64 / steps as f64;
-        let next = if step == steps {
+        let next_local = if step == steps {
             end
         } else {
             let ang = a0 + sweep * t;
@@ -387,6 +438,7 @@ fn push_arc_segments(
                 start[2] + (end[2] - start[2]) * t,
             ]
         };
+        let next = local_to_world(active_plane, next_local);
         out.push(CamToolpathSegment {
             start: [
                 (prev[0] * inv_mm) as f32,
@@ -402,6 +454,58 @@ fn push_arc_segments(
         });
         prev = next;
     }
+}
+
+fn fnv1a_mix(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
+}
+
+fn hash_pmi_indicators(rev: u64, indicators: &[Pmi3DIndicator]) -> u64 {
+    let mut h = fnv1a_mix(0xcbf2_9ce4_8422_2325, &rev.to_le_bytes());
+    for ind in indicators {
+        match ind.kind {
+            Pmi3DIndicatorKind::Datum { label } => {
+                h = fnv1a_mix(h, &[1, label as u8]);
+            }
+            Pmi3DIndicatorKind::Fcf { compartments } => {
+                h = fnv1a_mix(h, &[2, compartments]);
+            }
+        }
+        for v in ind
+            .anchor
+            .iter()
+            .chain(ind.normal.iter())
+            .chain(ind.tangent.iter())
+        {
+            h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
+        }
+        h = fnv1a_mix(h, &ind.scale.to_bits().to_le_bytes());
+    }
+    h
+}
+
+fn hash_cam_overlay(
+    rev: u64,
+    segments: &[CamToolpathSegment],
+    workplane_origins: &[[f32; 3]],
+) -> u64 {
+    let mut h = fnv1a_mix(0xcbf2_9ce4_8422_2325, &rev.to_le_bytes());
+    for seg in segments {
+        for v in seg.start.iter().chain(seg.end.iter()) {
+            h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
+        }
+        h = fnv1a_mix(h, &[u8::from(seg.rapid)]);
+    }
+    for origin in workplane_origins {
+        for v in origin {
+            h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
+        }
+    }
+    h
 }
 
 struct FaceFrame {
@@ -567,7 +671,7 @@ fn ortho_vec(n: Vector3) -> Vector3 {
 
 #[derive(Default)]
 pub(super) struct OverlayLineBuffers {
-    pub(super) key: Option<(u64, usize, bool)>,
+    pub(super) key: Option<(u64, u64, bool)>,
     pub(super) vertex_buffer: Option<wgpu::Buffer>,
     pub(super) vertex_count: u32,
 }
@@ -752,18 +856,10 @@ fn build_pmi_vertices(overlay: &Pmi3DOverlay, dark_theme: bool) -> Vec<GizmoVert
     verts
 }
 
-/// Draw a simple deterministic 3D stroke glyph inside a datum flag square (`[-0.5..0.5] x [0..1]`).
-fn draw_letter_glyph(
-    verts: &mut Vec<GizmoVertex>,
-    ch: char,
-    bottom_center: [f32; 3],
-    u: [f32; 3],
-    v: [f32; 3],
-    size: f32,
-    col: [f32; 4],
-) {
-    let pt = |x: f32, y: f32| add3(add3(bottom_center, u, x * size), v, y * size);
-    let strokes: &[([f32; 2], [f32; 2])] = match ch.to_ascii_uppercase() {
+/// Vector stroke segments for all accepted datum labels (`'A'..='Z'`) in normalized box space
+/// (`[-0.5..0.5] x [0..1]`).
+fn letter_strokes(ch: char) -> &'static [([f32; 2], [f32; 2])] {
+    match ch.to_ascii_uppercase() {
         'A' => &[
             ([-0.4, 0.0], [0.0, 1.0]),
             ([0.0, 1.0], [0.4, 0.0]),
@@ -792,9 +888,137 @@ fn draw_letter_glyph(
             ([0.35, 0.5], [0.2, 0.15]),
             ([0.2, 0.15], [-0.35, 0.0]),
         ],
-        _ => &[([-0.3, 0.2], [0.3, 0.8]), ([-0.3, 0.8], [0.3, 0.2])],
-    };
-    for &(a, b) in strokes {
+        'E' => &[
+            ([0.35, 1.0], [-0.35, 1.0]),
+            ([-0.35, 1.0], [-0.35, 0.0]),
+            ([-0.35, 0.0], [0.35, 0.0]),
+            ([-0.35, 0.5], [0.2, 0.5]),
+        ],
+        'F' => &[
+            ([0.35, 1.0], [-0.35, 1.0]),
+            ([-0.35, 1.0], [-0.35, 0.0]),
+            ([-0.35, 0.5], [0.2, 0.5]),
+        ],
+        'G' => &[
+            ([0.35, 0.85], [-0.2, 1.0]),
+            ([-0.2, 1.0], [-0.35, 0.5]),
+            ([-0.35, 0.5], [-0.2, 0.0]),
+            ([-0.2, 0.0], [0.35, 0.0]),
+            ([0.35, 0.0], [0.35, 0.45]),
+            ([0.35, 0.45], [0.0, 0.45]),
+        ],
+        'H' => &[
+            ([-0.35, 0.0], [-0.35, 1.0]),
+            ([0.35, 0.0], [0.35, 1.0]),
+            ([-0.35, 0.5], [0.35, 0.5]),
+        ],
+        'I' => &[
+            ([-0.2, 1.0], [0.2, 1.0]),
+            ([0.0, 1.0], [0.0, 0.0]),
+            ([-0.2, 0.0], [0.2, 0.0]),
+        ],
+        'J' => &[
+            ([0.3, 1.0], [0.3, 0.25]),
+            ([0.3, 0.25], [0.0, 0.0]),
+            ([0.0, 0.0], [-0.3, 0.25]),
+        ],
+        'K' => &[
+            ([-0.35, 0.0], [-0.35, 1.0]),
+            ([0.35, 1.0], [-0.35, 0.45]),
+            ([-0.1, 0.6], [0.35, 0.0]),
+        ],
+        'L' => &[([-0.35, 1.0], [-0.35, 0.0]), ([-0.35, 0.0], [0.35, 0.0])],
+        'M' => &[
+            ([-0.38, 0.0], [-0.38, 1.0]),
+            ([-0.38, 1.0], [0.0, 0.45]),
+            ([0.0, 0.45], [0.38, 1.0]),
+            ([0.38, 1.0], [0.38, 0.0]),
+        ],
+        'N' => &[
+            ([-0.35, 0.0], [-0.35, 1.0]),
+            ([-0.35, 1.0], [0.35, 0.0]),
+            ([0.35, 0.0], [0.35, 1.0]),
+        ],
+        'O' => &[
+            ([-0.2, 1.0], [0.2, 1.0]),
+            ([0.2, 1.0], [0.35, 0.5]),
+            ([0.35, 0.5], [0.2, 0.0]),
+            ([0.2, 0.0], [-0.2, 0.0]),
+            ([-0.2, 0.0], [-0.35, 0.5]),
+            ([-0.35, 0.5], [-0.2, 1.0]),
+        ],
+        'P' => &[
+            ([-0.35, 0.0], [-0.35, 1.0]),
+            ([-0.35, 1.0], [0.25, 1.0]),
+            ([0.25, 1.0], [0.35, 0.75]),
+            ([0.35, 0.75], [0.25, 0.5]),
+            ([0.25, 0.5], [-0.35, 0.5]),
+        ],
+        'Q' => &[
+            ([-0.2, 1.0], [0.2, 1.0]),
+            ([0.2, 1.0], [0.35, 0.5]),
+            ([0.35, 0.5], [0.2, 0.0]),
+            ([0.2, 0.0], [-0.2, 0.0]),
+            ([-0.2, 0.0], [-0.35, 0.5]),
+            ([-0.35, 0.5], [-0.2, 1.0]),
+            ([0.05, 0.25], [0.38, -0.05]),
+        ],
+        'R' => &[
+            ([-0.35, 0.0], [-0.35, 1.0]),
+            ([-0.35, 1.0], [0.25, 1.0]),
+            ([0.25, 1.0], [0.35, 0.75]),
+            ([0.35, 0.75], [0.25, 0.5]),
+            ([0.25, 0.5], [-0.35, 0.5]),
+            ([0.0, 0.5], [0.35, 0.0]),
+        ],
+        'S' => &[
+            ([0.32, 0.88], [-0.15, 1.0]),
+            ([-0.15, 1.0], [-0.32, 0.72]),
+            ([-0.32, 0.72], [0.32, 0.28]),
+            ([0.32, 0.28], [0.15, 0.0]),
+            ([0.15, 0.0], [-0.32, 0.12]),
+        ],
+        'T' => &[([-0.38, 1.0], [0.38, 1.0]), ([0.0, 1.0], [0.0, 0.0])],
+        'U' => &[
+            ([-0.35, 1.0], [-0.35, 0.2]),
+            ([-0.35, 0.2], [0.0, 0.0]),
+            ([0.0, 0.0], [0.35, 0.2]),
+            ([0.35, 0.2], [0.35, 1.0]),
+        ],
+        'V' => &[([-0.38, 1.0], [0.0, 0.0]), ([0.0, 0.0], [0.38, 1.0])],
+        'W' => &[
+            ([-0.4, 1.0], [-0.2, 0.0]),
+            ([-0.2, 0.0], [0.0, 0.55]),
+            ([0.0, 0.55], [0.2, 0.0]),
+            ([0.2, 0.0], [0.4, 1.0]),
+        ],
+        'X' => &[([-0.35, 0.0], [0.35, 1.0]), ([-0.35, 1.0], [0.35, 0.0])],
+        'Y' => &[
+            ([-0.35, 1.0], [0.0, 0.5]),
+            ([0.35, 1.0], [0.0, 0.5]),
+            ([0.0, 0.5], [0.0, 0.0]),
+        ],
+        'Z' => &[
+            ([-0.35, 1.0], [0.35, 1.0]),
+            ([0.35, 1.0], [-0.35, 0.0]),
+            ([-0.35, 0.0], [0.35, 0.0]),
+        ],
+        _ => &[([-0.3, 0.5], [0.3, 0.5])],
+    }
+}
+
+/// Draw a simple deterministic 3D stroke glyph inside a datum flag square (`[-0.5..0.5] x [0..1]`).
+fn draw_letter_glyph(
+    verts: &mut Vec<GizmoVertex>,
+    ch: char,
+    bottom_center: [f32; 3],
+    u: [f32; 3],
+    v: [f32; 3],
+    size: f32,
+    col: [f32; 4],
+) {
+    let pt = |x: f32, y: f32| add3(add3(bottom_center, u, x * size), v, y * size);
+    for &(a, b) in letter_strokes(ch) {
         push_seg(verts, pt(a[0], a[1]), pt(b[0], b[1]), col);
     }
 }
@@ -860,7 +1084,7 @@ impl Renderer {
             return;
         };
         let dark = self.dark_theme.get();
-        let key = (overlay.document_revision, overlay.indicators.len(), dark);
+        let key = (overlay.document_revision, overlay.content_hash, dark);
         if state.key == Some(key) {
             return;
         }
@@ -892,7 +1116,7 @@ impl Renderer {
             return;
         };
         let dark = self.dark_theme.get();
-        let key = (overlay.document_revision, overlay.segments.len(), dark);
+        let key = (overlay.document_revision, overlay.content_hash, dark);
         if state.key == Some(key) {
             return;
         }
@@ -948,6 +1172,180 @@ impl Renderer {
         {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..cam.vertex_count, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::RotaryAngles;
+
+    #[test]
+    fn indexed_5axis_workplane_transforms_local_moves_to_world_without_origin_spur() {
+        // Rotate workplane by +90 deg about X: local +Z -> world -Y, local +Y -> world +Z, local +X -> world +X.
+        let origin = [10.0, 20.0, 30.0];
+        let euler_deg = [0.0, 90.0, 0.0];
+        let moves = vec![
+            ToolpathMove::IndexWorkPlane {
+                rotary: RotaryAngles {
+                    a_deg: Some(90.0),
+                    b_deg: Some(0.0),
+                    c_deg: None,
+                },
+                origin,
+                euler_deg,
+            },
+            ToolpathMove::Rapid {
+                to: [0.0, 0.0, 5.0],
+            },
+            ToolpathMove::Linear {
+                to: [4.0, 2.0, 5.0],
+                feed_mm_min: 600.0,
+            },
+            ToolpathMove::Drill {
+                xy: [4.0, 2.0],
+                z_bottom: -3.0,
+                r_plane: 1.0,
+                peck_depth_mm: None,
+                feed_mm_min: 200.0,
+            },
+        ];
+
+        let mut segments = Vec::new();
+        let mut origins = Vec::new();
+        append_toolpath_moves(&moves, 5.0, 1.0, &mut segments, &mut origins);
+
+        assert_eq!(origins, vec![[10.0, 20.0, 30.0]]);
+        // First segment must be Rapid([0,0,5]) -> Linear([4,2,5]), NOT origin([0,0,0]) -> Rapid([0,0,5]).
+        assert_eq!(segments.len(), 5);
+        assert!(!segments[0].rapid);
+        let approx = |a: [f32; 3], b: [f32; 3]| {
+            (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4 && (a[2] - b[2]).abs() < 1e-4
+        };
+        // Local (0,0,5) -> world (10, 20 - 5, 30) = (10, 15, 30)
+        assert!(
+            approx(segments[0].start, [10.0, 15.0, 30.0]),
+            "got {:?}",
+            segments[0].start
+        );
+        // Local (4,2,5) -> world (14, 15, 32)
+        assert!(
+            approx(segments[0].end, [14.0, 15.0, 32.0]),
+            "got {:?}",
+            segments[0].end
+        );
+        // Cutting drill plunge from local r_plane=1 -> z_bottom=-3: world (14, 19, 32) -> (14, 23, 32)
+        assert!(!segments[3].rapid);
+        assert!(
+            approx(segments[3].start, [14.0, 19.0, 32.0]),
+            "got {:?}",
+            segments[3].start
+        );
+        assert!(
+            approx(segments[3].end, [14.0, 23.0, 32.0]),
+            "got {:?}",
+            segments[3].end
+        );
+    }
+
+    #[test]
+    fn overlay_cache_invalidates_across_tabs_with_same_revision_and_count() {
+        let ind_a = vec![Pmi3DIndicator {
+            kind: Pmi3DIndicatorKind::Datum { label: 'A' },
+            anchor: [0.0, 0.0, 5.0],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            scale: 4.0,
+        }];
+        let ind_b = vec![Pmi3DIndicator {
+            kind: Pmi3DIndicatorKind::Datum { label: 'M' },
+            anchor: [10.0, 0.0, 5.0],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            scale: 4.0,
+        }];
+        let pmi_tab1 = Pmi3DOverlay {
+            document_revision: 3,
+            content_hash: hash_pmi_indicators(3, &ind_a),
+            indicators: ind_a,
+        };
+        let pmi_tab2 = Pmi3DOverlay {
+            document_revision: 3,
+            content_hash: hash_pmi_indicators(3, &ind_b),
+            indicators: ind_b,
+        };
+        assert_ne!(pmi_tab1.content_hash, pmi_tab2.content_hash);
+
+        let seg_a = vec![CamToolpathSegment {
+            start: [0.0, 0.0, 5.0],
+            end: [10.0, 0.0, 5.0],
+            rapid: false,
+        }];
+        let seg_b = vec![CamToolpathSegment {
+            start: [0.0, 0.0, 5.0],
+            end: [20.0, 10.0, 5.0],
+            rapid: true,
+        }];
+        let cam_tab1 = CamToolpathOverlay {
+            document_revision: 3,
+            content_hash: hash_cam_overlay(3, &seg_a, &[]),
+            segments: seg_a,
+            workplane_origins: Vec::new(),
+        };
+        let cam_tab2 = CamToolpathOverlay {
+            document_revision: 3,
+            content_hash: hash_cam_overlay(3, &seg_b, &[[5.0, 5.0, 5.0]]),
+            segments: seg_b,
+            workplane_origins: vec![[5.0, 5.0, 5.0]],
+        };
+        assert_ne!(cam_tab1.content_hash, cam_tab2.content_hash);
+
+        if let Some(renderer) = Renderer::new(64, 64) {
+            renderer.set_pmi_overlay(Some(&pmi_tab1));
+            let key_p1 = renderer.pmi_overlay_buf.borrow().key;
+            let count_p1 = renderer.pmi_overlay_vertex_count();
+            renderer.set_pmi_overlay(Some(&pmi_tab2));
+            let key_p2 = renderer.pmi_overlay_buf.borrow().key;
+            let count_p2 = renderer.pmi_overlay_vertex_count();
+            assert_ne!(key_p1, key_p2);
+            assert_ne!(count_p1, count_p2);
+
+            renderer.set_cam_overlay(Some(&cam_tab1));
+            let key_c1 = renderer.cam_overlay_buf.borrow().key;
+            let count_c1 = renderer.cam_overlay_vertex_count();
+            renderer.set_cam_overlay(Some(&cam_tab2));
+            let key_c2 = renderer.cam_overlay_buf.borrow().key;
+            let count_c2 = renderer.cam_overlay_vertex_count();
+            assert_ne!(key_c1, key_c2);
+            assert_ne!(count_c1, count_c2);
+        }
+    }
+
+    #[test]
+    fn all_datum_labels_a_through_z_have_unique_vector_glyphs() {
+        let mut seen = std::collections::BTreeSet::new();
+        for ch in 'A'..='Z' {
+            let strokes = letter_strokes(ch);
+            assert!(
+                !strokes.is_empty(),
+                "datum label `{ch}` must have vector strokes"
+            );
+            let sig: Vec<(u32, u32, u32, u32)> = strokes
+                .iter()
+                .map(|&(a, b)| {
+                    (
+                        a[0].to_bits(),
+                        a[1].to_bits(),
+                        b[0].to_bits(),
+                        b[1].to_bits(),
+                    )
+                })
+                .collect();
+            assert!(
+                seen.insert(sig),
+                "datum label `{ch}` shares duplicate vector strokes with another letter"
+            );
         }
     }
 }
