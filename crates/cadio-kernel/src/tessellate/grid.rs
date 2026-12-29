@@ -12,8 +12,10 @@ pub(super) struct ChordalPatchSampler {
     max_depth: usize,
 }
 
-/// Hard cap on intervals per parameter direction.
+/// Budget for ordinary midpoint refinement.
 const MAX_PATCH_STEPS: usize = 64;
+/// Keep the tensor grid bounded even for imported surfaces with many knot spans.
+const MAX_SPAN_STEPS: usize = 1024;
 
 /// Deepest per-span midpoint recursion. A curved span that would need more than this falls back
 /// to the bounded uniform sampling below rather than growing without limit.
@@ -71,10 +73,10 @@ impl ChordalPatchSampler {
         } else {
             (v0, v1, u0, u1)
         };
-        let (knots, degree) = if along_u {
-            (&surface.knots_u, surface.degree_u)
+        let (knots, degree, across) = if along_u {
+            (&surface.knots_u, surface.degree_u, &surface.knots_v)
         } else {
-            (&surface.knots_v, surface.degree_v)
+            (&surface.knots_v, surface.degree_v, &surface.knots_u)
         };
         let closed = crate::nurbs_intersect::closes_along(surface, along_u);
         let mut breaks = vec![t0];
@@ -120,27 +122,55 @@ impl ChordalPatchSampler {
         }
 
         let mut positions = if overflow {
-            let count = if closed {
-                MAX_PATCH_STEPS
-            } else {
-                MAX_PATCH_STEPS + 1
-            };
-            let span = t1 - t0;
-            (0..count)
-                .map(|step| t0 + span * step as f64 / MAX_PATCH_STEPS as f64)
-                .collect::<Vec<_>>()
+            uniform_positions([t0, t1], MAX_PATCH_STEPS)
         } else {
-            let mut positions = breaks.clone();
-            positions.extend(split_positions);
-            positions.sort_by(f64::total_cmp);
-            positions.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (t1 - t0).abs().max(1.0));
-            if closed {
-                positions.retain(|t| (t1 - *t).abs() > 1e-12 * (t1 - t0).abs().max(1.0));
-            }
-            positions
+            split_positions
         };
 
+        // A uniform grid can miss a complete turn between consecutive rows.
+        // Keep rows inside curved spans. Extra knots on a straight generator
+        // must not split just one side of a shared edge.
+        if knots.len() > MAX_PATCH_STEPS / 2 {
+            let spans = crate::nurbs::spans(knots, t0, t1);
+            let steps = 2 * spans.len();
+            if steps > MAX_PATCH_STEPS
+                && fixed_samples.iter().any(|&fixed| {
+                    let point = |t| {
+                        let (u, v) = if along_u { (t, fixed) } else { (fixed, t) };
+                        crate::nurbs::evaluate(surface, u, v).0
+                    };
+                    let (a, b) = (point(t0), point(t1));
+                    spans
+                        .iter()
+                        .any(|&(t, _)| point_to_segment_distance(point(t), a, b) > self.linear_tol)
+                })
+            {
+                // A long strip can afford a midpoint in every span when
+                // the other direction fits the ordinary patch budget.
+                // Two dense directions still share the same grid bound.
+                let limit = if across.len() <= MAX_PATCH_STEPS {
+                    2 * MAX_SPAN_STEPS
+                } else {
+                    MAX_SPAN_STEPS
+                };
+                // A knot cluster can leave a long curved span. Its midpoint
+                // supplements the chordal samples, which still bound its error.
+                if steps <= limit {
+                    positions.extend(spans.iter().flat_map(|&(a, b)| [a, (a + b) * 0.5]));
+                } else {
+                    positions.extend(uniform_positions([t0, t1], limit));
+                }
+            }
+        }
+
+        // A knot can be the vertex between two coedges. The adjacent
+        // strip keeps that vertex even when we exhaust the sampling budget.
+        positions.extend(breaks);
+        positions.sort_by(f64::total_cmp);
+        let eps = 1e-12 * (t1 - t0).abs().max(1.);
+        positions.dedup_by(|a, b| (*a - *b).abs() <= eps);
         if closed {
+            positions.retain(|t| t1 - *t > eps);
             if positions.len() < 2 {
                 positions = uniform_positions([t0, t1], 4);
             }
@@ -532,9 +562,11 @@ pub(super) fn patch_grid_with_ring(
     surface: &cadio_model::NurbsSurface,
     sense: Sense,
     tolerance: Tolerance,
-    outer_ring: Option<&[Point3]>,
+    boundary: Option<&[Point3]>,
+    conforming: bool,
     corner_tolerance: f64,
 ) -> Vec<Triangle> {
+    let outer_ring = boundary.filter(|_| conforming);
     let (domain_u, domain_v) = surface.domain();
     let closed_u = crate::nurbs_intersect::closes_along(surface, true);
     let closed_v = crate::nurbs_intersect::closes_along(surface, false);
@@ -628,6 +660,12 @@ pub(super) fn patch_grid_with_ring(
         }
     }
     if let Some(pole) = pole {
+        // Adjacent fans share a topological apex. The two collapsed
+        // control rows can approach that point from different directions.
+        let pole = boundary
+            .and_then(|ring| ring.iter().find(|p| p.distance(pole) <= 1e-9))
+            .copied()
+            .unwrap_or(pole);
         let v0 = vs[rows - 2];
         let v1 = domain_v[1];
         for i in 0..last_i {

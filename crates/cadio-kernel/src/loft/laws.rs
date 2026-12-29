@@ -53,6 +53,7 @@ pub(super) struct ArcLengthMap {
     total_length: f64,
     samples_t: Vec<f64>,
     cum_s: Vec<f64>,
+    breaks_s: Vec<f64>,
 }
 
 impl ArcLengthMap {
@@ -69,6 +70,7 @@ impl ArcLengthMap {
                     total_length: *length,
                     samples_t: Vec::new(),
                     cum_s: Vec::new(),
+                    breaks_s: Vec::new(),
                 });
             }
             CurveDef::Circle { radius, span, .. } => {
@@ -83,6 +85,7 @@ impl ArcLengthMap {
                     total_length: total,
                     samples_t: Vec::new(),
                     cum_s: Vec::new(),
+                    breaks_s: Vec::new(),
                 });
             }
             _ => {}
@@ -95,16 +98,32 @@ impl ArcLengthMap {
         cum.push(0.0);
         let mut prev = spine.point_at(0.0);
         let mut total = 0.0;
-        for i in 1..=N_ARC {
-            let t = i as f64 / N_ARC as f64;
-            // Two-step midpoint accumulation keeps curved spline arc length accurate to <1e-6.
-            let t_mid = (i as f64 - 0.5) / N_ARC as f64;
-            let p_mid = spine.point_at(t_mid);
-            let p = spine.point_at(t);
-            total += prev.distance(p_mid) + p_mid.distance(p);
-            samples_t.push(t);
-            cum.push(total);
-            prev = p;
+        // A full turn can fit between two uniform probes. Integrate each
+        // knot span separately and retain its end in the law's arc-length frame.
+        let spans = match spine {
+            CurveDef::Nurbs(curve) => {
+                let [lo, hi] = curve.domain();
+                crate::nurbs::spans(&curve.knots, lo, hi)
+                    .into_iter()
+                    .map(|(a, b)| ((a - lo) / (hi - lo), (b - lo) / (hi - lo)))
+                    .collect()
+            }
+            _ => vec![(0., 1.)],
+        };
+        let mut breaks_s = Vec::with_capacity(spans.len());
+        for (a, b) in spans {
+            let steps = ((b - a) * N_ARC as f64).ceil().max(4.) as usize;
+            for i in 1..=steps {
+                let t = a + (b - a) * (i as f64 / steps as f64);
+                let mid = a + (b - a) * ((i as f64 - 0.5) / steps as f64);
+                let p_mid = spine.point_at(mid);
+                let p = spine.point_at(t);
+                total += prev.distance(p_mid) + p_mid.distance(p);
+                samples_t.push(t);
+                cum.push(total);
+                prev = p;
+            }
+            breaks_s.push(total);
         }
         if !total.is_finite() || total <= 0.0 {
             return Err(KernelError::Degenerate {
@@ -117,6 +136,7 @@ impl ArcLengthMap {
             total_length: total,
             samples_t,
             cum_s,
+            breaks_s: breaks_s.into_iter().map(|l| l / total).collect(),
         })
     }
 
@@ -303,7 +323,7 @@ fn adaptive_station_s(
     closed: bool,
     twist: &CompiledLaw,
     scale: &CompiledLaw,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, KernelError> {
     let needs_refinement = |pts: &[f64]| -> bool {
         pts.windows(2).any(|w| {
             let (sa, sb) = (w[0], w[1]);
@@ -367,8 +387,11 @@ fn adaptive_station_s(
             spans = (spans * 2).min(max_spans);
             pts = build_uniform(0.0, 1.0, spans);
         }
+        if !arc_map.breaks_s.is_empty() {
+            pts = spline_stations(spine, arc_map, false, spans)?;
+        }
         insert_c0_knots(&mut pts, 0.0, 1.0);
-        return pts;
+        return Ok(pts);
     }
 
     let mut half_spans = STATIONS - 1;
@@ -380,8 +403,69 @@ fn adaptive_station_s(
         first = build_uniform(0.0, 0.5, half_spans);
         second = build_uniform(0.5, 1.0, half_spans);
     }
+    if !arc_map.breaks_s.is_empty() {
+        return spline_stations(spine, arc_map, true, half_spans * 2);
+    }
     first.extend_from_slice(&second[1..]);
-    first
+    Ok(first)
+}
+
+/// A global grid can miss complete turns. Keep the law's maximum step,
+/// but double uniformly within each knot span so the cubic wall is not
+/// fitted through alternating tiny and large steps near a knot.
+fn spline_stations(
+    spine: &CurveDef,
+    arc_map: &ArcLengthMap,
+    closed: bool,
+    min_spans: usize,
+) -> Result<Vec<f64>, KernelError> {
+    let tangent = |s| tangent_at(spine, arc_map.t_for_s(s));
+    let turns = |a, b| {
+        let (start, end) = (tangent(a), tangent(b));
+        // The midpoint tangent also detects an S-bend with zero net turn.
+        start.dot(end) < 0.30_f64.cos()
+            || (start + end)
+                .normalized()
+                .is_none_or(|average| tangent(0.5 * (a + b)).dot(average) < 0.002_f64.cos())
+    };
+    // Mirror the refinement to keep both closed panels joined at half length.
+    let mut breaks = vec![0., if closed { 0.5 } else { 1. }];
+    for &s in &arc_map.breaks_s {
+        breaks.push(if closed { s.min(1. - s) } else { s });
+    }
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    let mut stations = vec![0.];
+    for w in breaks.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut count = 1;
+        loop {
+            // Each wall panel uses a dense interpolation matrix.
+            if stations.len() + count > 1025 {
+                return Err(KernelError::unsupported(
+                    Capability::Sweep,
+                    "the sweep cannot resolve the spine within the section limit",
+                ));
+            }
+            let at = |i: usize| a + (b - a) * (i as f64 / count as f64);
+            if (b - a) * min_spans as f64 <= count as f64 + 1e-9
+                && (0..count).all(|i| {
+                    let (lo, hi) = (at(i), at(i + 1));
+                    !turns(lo, hi) && (!closed || !turns(1. - hi, 1. - lo))
+                })
+            {
+                stations.extend((1..=count).map(at));
+                break;
+            }
+            count *= 2;
+        }
+    }
+    if closed {
+        for index in (0..stations.len() - 1).rev() {
+            stations.push(1. - stations[index]);
+        }
+    }
+    Ok(stations)
 }
 
 /// Compute rotation-minimizing frames at arbitrary curve parameters `t_params` in `[0, 1]`.
@@ -449,7 +533,7 @@ pub(super) fn build_law_stations(
         });
     }
 
-    let s_params = adaptive_station_s(spine, &arc_map, closed, &twist, &scale);
+    let s_params = adaptive_station_s(spine, &arc_map, closed, &twist, &scale)?;
     check_curvature_foldback(max_profile_radius, spine, &arc_map, &scale, &s_params)?;
 
     let t_params: Vec<f64> = s_params.iter().map(|&s| arc_map.t_for_s(s)).collect();

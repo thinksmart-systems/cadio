@@ -401,10 +401,10 @@ fn extrude_sketch_sweep_and_loft_match_closed_forms() {
     );
 
     // 3b. Circular profile swept along a 3D curved NURBS spine: a bent pipe.
-    let pipe_r = 1.5_f64;
-    let pipe_d = pipe_r * FRAC_1_SQRT_2;
-    let pipe_src = format!(
-        r#"
+    for pipe_r in [1.0, 1.5] {
+        let pipe_d = pipe_r * FRAC_1_SQRT_2;
+        let pipe_src = format!(
+            r#"
 use cadio_design::{{Part, Plane, Sketch, SweepCurve}};
 pub fn bent_pipe() -> Part {{
     Part::new("bent_pipe")
@@ -439,14 +439,15 @@ pub fn bent_pipe() -> Part {{
         )
 }}
 "#
-    );
-    let pipe_eval = eval_rust_dsl(&pipe_src).expect("curved pipe DSL evaluates");
-    let pipe = pipe_eval.parts[0].body().expect("curved pipe builds");
-    validate(&pipe).expect("curved pipe validates");
-    assert_complete_pcurves(&pipe, "curved_pipe");
-    let pipe_mesh = tessellate(&pipe, pipe.tolerance).expect("tessellate curved pipe");
-    assert!(is_closed(&pipe_mesh), "curved pipe mesh is watertight");
-    assert!(volume(&pipe) > 0.0, "curved pipe encloses a solid");
+        );
+        let pipe_eval = eval_rust_dsl(&pipe_src).expect("curved pipe DSL evaluates");
+        let pipe = pipe_eval.parts[0].body().expect("curved pipe builds");
+        validate(&pipe).expect("curved pipe validates");
+        assert_complete_pcurves(&pipe, "curved_pipe");
+        let pipe_mesh = tessellate(&pipe, pipe.tolerance).expect("tessellate curved pipe");
+        assert!(is_closed(&pipe_mesh), "curved pipe mesh is watertight");
+        assert!(volume(&pipe) > 0.0, "curved pipe encloses a solid");
+    }
 
     // 4. `Loft` across two square sections (frustum)
     let loft_h = 12.0;

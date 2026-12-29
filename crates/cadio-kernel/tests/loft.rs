@@ -1180,3 +1180,82 @@ fn a_hollow_straight_and_tapered_and_closed_tube_validate_and_reject_invalid_rad
         );
     }
 }
+
+// Cubic Hermite spans of a helical spine with pitch 6 and radius 10.
+fn spring(n: usize) -> CurveDef {
+    let step = TAU / 16.;
+    let mut points = vec![];
+    let mut knots = vec![0.; 4];
+    for i in 0..=16 * n {
+        let t = i as f64 * step;
+        let (s, c) = t.sin_cos();
+        let p = Point3::new(10. * c, 10. * s, 6. * t / TAU);
+        let d = Vector3::new(-10. * s, 10. * c, 6. / TAU) * (step / 3.);
+        if i > 0 {
+            points.push(p + d * (-1.));
+            knots.extend([i as f64; 3]);
+        }
+        points.push(p);
+        if i < 16 * n {
+            points.push(p + d);
+        }
+    }
+    knots.push((16 * n) as f64);
+    let weights = vec![1.; points.len()];
+    CurveDef::Nurbs(NurbsCurve::new(3, points, weights, knots).expect("a cubic helical spine"))
+}
+
+#[test]
+fn a_round_sweep_follows_every_turn_of_a_spatial_spline() {
+    // At twelve turns, a sampler taking twelve uniform steps sees
+    // only one azimuth. Even a closed mesh can then miss the entire coil.
+    check_round_sweep(12);
+}
+
+#[test]
+fn a_long_coil_keeps_its_volume_in_the_mesh_at_the_section_limit() {
+    check_round_sweep(32);
+}
+
+fn check_round_sweep(turns: usize) {
+    let spine = spring(turns);
+    let tolerance = Tolerance::for_scale(6. * turns as f64);
+    let body = sweep_along_curve(
+        &Profile::circle(1.),
+        &spine,
+        SweepOptions::default(),
+        tolerance,
+    )
+    .expect("sweep the helical spine");
+    validate(&body).expect("validate the swept body");
+    // The volume of a tube with centred cross section is area times
+    // arclength. Integrate the actual cubic path independently by chords.
+    let mut previous = spine.point_at(0.);
+    let mut length = 0.;
+    for i in 1..=24576 {
+        let next = spine.point_at(i as f64 / 24576.);
+        length += previous.distance(next);
+        previous = next;
+    }
+    let expected = PI * length;
+    let measured = mass::volume(&body);
+    assert!(
+        relative(measured, expected) < 1e-4,
+        "expected {expected}, got {measured}"
+    );
+    let mesh = tessellate(&body, tolerance).expect("tessellate the coil");
+    assert!(is_closed(&mesh));
+    assert!(relative(cadio_kernel::tessellate::mesh_volume(&mesh), expected) < 0.005);
+}
+
+#[test]
+fn an_unresolved_spine_is_refused_before_fitting_the_wall() {
+    let err = sweep_along_curve(
+        &Profile::circle(1.),
+        &spring(36),
+        SweepOptions::default(),
+        Tolerance::for_scale(216.),
+    )
+    .expect_err("a section budget cannot erase unresolved turns");
+    assert!(err.to_string().contains("section limit"), "{err}");
+}

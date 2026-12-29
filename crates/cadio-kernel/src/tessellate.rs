@@ -496,12 +496,13 @@ fn face_triangles(
                      build",
                 ));
             }
-            let outer_ring = (rings.len() == 1 && conforming).then(|| rings[0].as_slice());
+            let outer_ring = (rings.len() == 1).then(|| rings[0].as_slice());
             triangles.extend(patch_grid_with_ring(
                 surface,
                 face.sense,
                 tolerance,
                 outer_ring,
+                conforming,
                 face.tolerance.linear().max(body.tolerance.linear()),
             ));
         }
@@ -626,6 +627,47 @@ mod tests {
     use crate::capability::Limit;
     use crate::extrude;
     use cadio_model::{Profile, Tolerance};
+
+    #[test]
+    fn knot_insertion_cannot_coarsen_a_curved_strip() {
+        use crate::nurbs_ops::insert_surface_knot_u;
+        use cadio_model::{NurbsSurface, Sense};
+
+        // S(u,v) = (u,u²,v). Simple knots change only its representation.
+        let control = [(0., 0.), (0.5, 0.), (1., 1.)]
+            .into_iter()
+            .map(|(x, y)| vec![Point3::new(x, y, 0.), Point3::new(x, y, 1.)])
+            .collect();
+        let mut strip = NurbsSurface::new(
+            2,
+            1,
+            control,
+            vec![vec![1.; 2]; 3],
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+        )
+        .expect("quadratic strip");
+        let tolerance = Tolerance::for_scale(1000.);
+        for count in [0, 32] {
+            for i in 1..=count {
+                strip = insert_surface_knot_u(&strip, i as f64 / 1000., 1)
+                    .expect("insert a simple knot");
+            }
+            let mesh = patch_grid_with_ring(&strip, Sense::Forward, tolerance, None, false, 0.);
+            assert!(!mesh.is_empty());
+            for triangle in mesh {
+                let [a, b, c] = [triangle.a, triangle.b, triangle.c];
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let x = (p.x + q.x) * 0.5;
+                    let error = ((p.y + q.y) * 0.5 - x * x).abs();
+                    assert!(
+                        error <= tolerance.linear(),
+                        "{count} knots: chord error {error} at {x}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_cylinder_band_is_two_rings() {
