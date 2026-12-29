@@ -258,3 +258,33 @@ fn svg_pdf_dxf_pmi_sheet_stays_within_a3_uses_dynamic_scale_and_vector_total_run
         "re-imported DXF sheet extents must stay strictly within A3 (420x297 mm), got [{min_x:.2}, {min_y:.2}]..[{max_x:.2}, {max_y:.2}]"
     );
 }
+
+#[test]
+fn pipe_containing_drawing_title_is_preserved_not_discarded_as_metadata() {
+    let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="100mm" viewBox="0 0 200 100">
+  <g id="visible" stroke="#000000" stroke-width="0.5" fill="none">
+    <line x1="10" y1="10" x2="90" y2="10"/>
+  </g>
+  <g id="title-block">
+    <rect x="110" y="70" width="85" height="25" fill="#FFFFFF" stroke="#000000" stroke-width="0.4"/>
+    <text x="115" y="80" font-size="4">Pump | Assembly</text>
+    <text x="115" y="90" font-size="3">PN-42</text>
+    <text x="155" y="90" font-size="3">REV B | mm | 1:2</text>
+  </g>
+</svg>
+"##;
+    let (sheet, _) =
+        import_svg_drawing_str(svg, Unit::Millimetre, None).expect("import SVG with pipe title");
+    let tb = &sheet.imported.as_ref().unwrap().title_block;
+    assert_eq!(tb.title.as_deref(), Some("Pump | Assembly"));
+    assert_eq!(tb.drawing_number.as_deref(), Some("PN-42"));
+    assert_eq!(tb.revision.as_deref(), Some("B"));
+    assert_eq!(tb.unit.as_deref(), Some("mm"));
+    assert_eq!(tb.scale.as_deref(), Some("1:2"));
+    assert!(
+        tb.extra_fields.is_empty(),
+        "unexpected extra_fields: {:?}",
+        tb.extra_fields
+    );
+}

@@ -677,9 +677,6 @@ impl Session {
                     .filter(|f| point_in_detail_crop(map_parent(f.anchor_2d), *crop))
                     .map(|f| f.frame_id.clone())
                     .collect();
-                if kept_datum_ids.is_empty() && kept_frame_ids.is_empty() {
-                    continue;
-                }
                 let center = crop.center_mm();
                 let parent_proj = parent_proj.unwrap_or_else(|| {
                     cadio_kernel::hlr::project_scene(&body_refs, proj_view, tol)

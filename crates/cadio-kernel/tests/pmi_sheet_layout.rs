@@ -351,3 +351,112 @@ fn resolved_sheet_title_block_derives_dynamic_primary_view_scale() {
     .expect("resolve 1:2 sheet");
     assert_eq!(resolved_reduced.title_block.scale_label, "1:2");
 }
+
+#[test]
+fn unannotated_detail_view_remains_sheet_obstacle_for_neighboring_pmi() {
+    let (plate, bottom_face, top_face, _, bore_face) = plate_with_bore();
+    let bodies: Vec<(&str, &Body)> = vec![("plate", &plate)];
+    let datums = vec![DatumFeature {
+        id: "datum_a".to_owned(),
+        label: 'A',
+        anchor: PmiAnchor::face("plate", bottom_face),
+        datum_kind: DatumGeometryKind::Plane,
+    }];
+    let frames = vec![
+        SemanticFeatureControlFrame {
+            id: "fcf_par".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Parallelism,
+            diameter_zone: false,
+            tolerance_mm: 0.04,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("plate", top_face),
+        },
+        SemanticFeatureControlFrame {
+            id: "fcf_runout".to_owned(),
+            standard: PmiStandard::Iso1101,
+            characteristic: SemanticGdtKind::Runout { total: true },
+            diameter_zone: false,
+            tolerance_mm: 0.03,
+            material_condition: MaterialCondition::Rfs,
+            datum_frame: vec![DatumRefEntry::new('A')],
+            target: PmiAnchor::face("plate", bore_face),
+        },
+    ];
+
+    let sheet_size = DrawingSheet::new(SheetSize::A3).size_mm();
+    let proj = project_scene(&bodies, ProjectionView::Front, Tolerance::default());
+    let front_origin = [80.0, 120.0];
+    let front_bounds = (
+        front_origin,
+        [
+            front_origin[0] + (proj.bounds_max[0] - proj.bounds_min[0]),
+            front_origin[1] + (proj.bounds_max[1] - proj.bounds_min[1]),
+        ],
+    );
+    // Place an unannotated detail view immediately to the right of `front` where FCFs would
+    // otherwise be placed.
+    let detail_bounds = (
+        [front_bounds.1[0] + 5.0, front_bounds.0[1] - 10.0],
+        [front_bounds.1[0] + 55.0, front_bounds.1[1] + 20.0],
+    );
+    let detail_rect = [
+        detail_bounds.0[0],
+        detail_bounds.0[1],
+        detail_bounds.1[0],
+        detail_bounds.1[1],
+    ];
+    let inputs = vec![
+        SheetViewPmiInput {
+            view_name: "front",
+            view: ProjectionView::Front,
+            is_detail: false,
+            eligible_datum_ids: None,
+            eligible_frame_ids: None,
+            sheet_view_bounds: front_bounds,
+            transform: ViewSheetTransform {
+                sheet_origin_mm: front_origin,
+                view_bounds_min: proj.bounds_min,
+                scale: 1.0,
+            },
+            break_map: None,
+        },
+        SheetViewPmiInput {
+            view_name: "detail_empty",
+            view: ProjectionView::Front,
+            is_detail: true,
+            eligible_datum_ids: Some(BTreeSet::new()),
+            eligible_frame_ids: Some(BTreeSet::new()),
+            sheet_view_bounds: detail_bounds,
+            transform: ViewSheetTransform {
+                sheet_origin_mm: detail_bounds.0,
+                view_bounds_min: [0.0, 0.0],
+                scale: 2.0,
+            },
+            break_map: None,
+        },
+    ];
+
+    let projected = project_pmi_to_sheet(sheet_size, &inputs, &bodies, &datums, &frames);
+    assert!(
+        projected.iter().all(|v| v.view_name != "detail_empty"),
+        "unannotated detail view must not receive PMI annotations"
+    );
+    for v in &projected {
+        for d in &v.datums {
+            assert!(
+                !rects_overlap(d.box_bounds(), detail_rect),
+                "datum `{}` collided with unannotated detail view",
+                d.datum_id
+            );
+        }
+        for f in &v.frames {
+            assert!(
+                !rects_overlap(f.box_bounds(), detail_rect),
+                "FCF `{}` collided with unannotated detail view",
+                f.frame_id
+            );
+        }
+    }
+}

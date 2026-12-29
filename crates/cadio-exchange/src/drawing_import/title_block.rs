@@ -16,10 +16,21 @@ pub(crate) fn parse_title_block_text_line(text: &str, tb: &mut ImportedTitleBloc
         return;
     }
     if trimmed.contains('|') {
-        for raw_seg in trimmed.split('|') {
-            parse_composite_segment(raw_seg.trim(), tb);
+        let segments: Vec<&str> = trimmed
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !segments.is_empty()
+            && segments
+                .iter()
+                .all(|seg| is_composite_metadata_segment(seg))
+        {
+            for seg in segments {
+                parse_composite_segment(seg, tb);
+            }
+            return;
         }
-        return;
     }
     if is_scale_ratio(trimmed) {
         tb.scale = Some(trimmed.to_owned());
@@ -34,6 +45,20 @@ pub(crate) fn parse_title_block_text_line(text: &str, tb: &mut ImportedTitleBloc
     } else if tb.drawing_number.is_none() {
         tb.drawing_number = Some(trimmed.to_owned());
     }
+}
+
+fn is_composite_metadata_segment(seg: &str) -> bool {
+    if is_scale_ratio(seg) || split_key_value_colon(seg).is_some() || is_known_unit_token(seg) {
+        return true;
+    }
+    let upper = seg.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("REV ")
+        && !rest.trim().is_empty()
+    {
+        return true;
+    }
+    let parts: Vec<&str> = seg.split_whitespace().collect();
+    parts.len() == 2 && is_known_unit_token(parts[1])
 }
 
 fn parse_composite_segment(seg: &str, tb: &mut ImportedTitleBlock) {
