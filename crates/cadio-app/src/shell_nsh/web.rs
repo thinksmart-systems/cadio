@@ -726,9 +726,29 @@ pub fn export_session_download_with_options(
                     || (visible_bodies[0].placement == crate::session::Placement::default()
                         && visible_bodies[0].feature.occurrence().is_none()))
             {
-                cadio_exchange::step_text(visible_bodies[0].body.as_ref(), unit)
+                let target = &visible_bodies[0];
+                let pmi = session.pmi_model_for_body(&target.feature.id);
+                if pmi.is_empty() {
+                    cadio_exchange::step_text(target.body.as_ref(), unit)
+                        .map_err(|err| err.to_string())?
+                } else {
+                    cadio_exchange::step_text_with_semantic_pmi_for_body(
+                        target.body.as_ref(),
+                        &target.feature.id,
+                        unit,
+                        cadio_model::Unit::Millimetre,
+                        &pmi,
+                    )
                     .map_err(|err| err.to_string())?
+                }
             } else {
+                if !session.pmi_model().is_empty() {
+                    return Err(
+                        "assembly STEP export does not yet preserve semantic MBD/PMI annotations; \
+                         pass `id` to export a single annotated part with STEP AP242 PMI"
+                            .to_owned(),
+                    );
+                }
                 let parts: Vec<cadio_exchange::StepPartSpec> = visible_bodies
                     .iter()
                     .map(|placed| cadio_exchange::StepPartSpec {

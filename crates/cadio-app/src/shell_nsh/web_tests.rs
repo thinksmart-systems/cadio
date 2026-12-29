@@ -545,3 +545,76 @@ fn browser_svg_dxf_and_pdf_exports_preserve_weld_annotations() {
         "annotated browser PDF drawing must preserve weld callout annotations"
     );
 }
+
+#[test]
+fn browser_step_export_preserves_semantic_pmi_on_parts_and_refuses_annotated_assemblies() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 50.0, "height": 30.0, "above": 5.0, "below": 5.0, "name": "DatumPlate" }),
+    )
+    .expect("create DatumPlate");
+    let body_id = wb.session().features()[0].id.clone();
+    let face_id = wb.session().computed_features()[0]
+        .body
+        .as_ref()
+        .expect("plate body")
+        .shells[0]
+        .faces[0]
+        .id
+        .value();
+
+    wb.call(
+        "doc.add_datum_feature",
+        json!({
+            "id": "datum_a",
+            "label": "A",
+            "body_id": body_id,
+            "face_id": face_id,
+            "datum_kind": "plane"
+        }),
+    )
+    .expect("add datum feature");
+    wb.call(
+        "doc.add_fcf",
+        json!({
+            "id": "fcf_flat",
+            "characteristic": { "kind": "flatness" },
+            "tolerance_mm": 0.05,
+            "body_id": body_id,
+            "face_id": face_id
+        }),
+    )
+    .expect("add flatness FCF");
+
+    // 1. Single-part browser STEP download preserves semantic AP242 PMI and round-trips in memory.
+    let step_dl = export_session_download(wb.session(), WebExportFormat::Step)
+        .expect("single-part annotated STEP export");
+    assert!(step_dl.data.contains("DATUM_FEATURE"));
+    assert!(step_dl.data.contains("FLATNESS_TOLERANCE"));
+
+    let mut reloaded = Workbench::at_start();
+    open_in_memory_text(&mut reloaded, "datum_plate.step", &step_dl.data)
+        .expect("re-import annotated STEP from memory");
+    assert!(
+        !reloaded.session().pmi_model().is_empty(),
+        "re-imported browser STEP part must restore semantic PMI annotations"
+    );
+
+    // 2. Multi-body assembly STEP export refuses rather than silently dropping PMI, while
+    //    targeting the annotated part with `id` still succeeds with PMI intact.
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 15.0, "height": 15.0, "above": 4.0, "below": 4.0, "name": "SecondPart" }),
+    )
+    .expect("create SecondPart");
+    let asm_err = export_session_download(wb.session(), WebExportFormat::Step)
+        .expect_err("annotated assembly STEP export must refuse rather than drop PMI");
+    assert!(asm_err.contains("semantic MBD/PMI"));
+
+    let scoped_step = try_web_export_command(&mut wb, "doc.export_step", &json!({ "id": body_id }))
+        .expect("route scoped doc.export_step")
+        .expect("scoped single-part STEP export with PMI");
+    assert!(scoped_step.data.contains("DATUM_FEATURE"));
+    assert!(scoped_step.data.contains("FLATNESS_TOLERANCE"));
+}
