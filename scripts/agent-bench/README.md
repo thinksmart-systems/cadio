@@ -26,7 +26,7 @@ Each entry in `tasks.json` declares:
   - Nominal tasks: `expected_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` (`[dx, dy, dz]`), optional `expected_bores` and `expected_bosses` (`diameter`, `center`, `axis`), `require_lint_clean`, `require_reopen_survival`, `require_step_readback`
   - Negative controls: `expected_refusal_kinds`, `preserve_volume`, `volume_tolerance`, `expected_bodies`, `expected_extents` of the original stock including any tool already placed before refusal, `require_lint_clean`
 
-Every negative control requires an `assembly` oracle, including single-body stock and any positioned tools. It specifies each body's world bounds and the required fits as `[role, role, gap_mm]` pairs. An empty `fits` list requires placement checks alone. The tolerance in millimetres applies to each bound and gap. Both full STEP readers must match every placement uniquely in each supplied STEP and each fresh export of a reopened native file.
+Every task requires an `assembly` oracle, including single parts and any positioned tools. A centered bore must stay centered on the stock. Translating only the stock can preserve its size, volume and bore axis while changing the edge distances. It specifies each body's world bounds and the required fits as `[role, role, gap_mm]` pairs. An empty `fits` list requires placement checks alone. The tolerance in millimetres applies to each bound and gap. Both full STEP readers must match every placement uniquely in each supplied STEP and each fresh export of a reopened native file.
 
 For declared fits, Cadio checks actual contact distances against the frozen pairs in live and reopened documents. For each disposable STEP import only, it records raw lint, reapplies the frozen fits and measures the pairs again. Unrelated warnings, missing pairs and lower bounds cannot certify a fit. The source documents remain untouched.
 
@@ -44,6 +44,11 @@ requested geometry, placements, required contacts and both readbacks succeed.
 Every stage still needs a lint result. A dirty stage excludes the trial from
 Pass@1 and Pass@3. A missing result or an incorrect edit earns neither outcome.
 The same rules apply to original sessions, reopened files and submitted STEP.
+
+The comparison checks `observe.lint` on every reopened Cadio document before
+export, including single parts. A union can consume the two bodies of a
+declared fit. The exported STEP can be valid while the native document still
+reports an unverified fit. A missing native lint result earns no reopen credit.
 
 The flange and bracket layouts have known overlaps. Editing both correctly
 can leave two draft edits in the 30-task denominator. In this case the

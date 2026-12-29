@@ -144,9 +144,7 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         else:
             if type(oracle.get("require_lint_clean")) is not bool or (expect_refusal and not oracle["require_lint_clean"]):
                 errors.append(f"{tid}: declare the lint requirement and require clean stock for refusals")
-            if (expect_refusal or "assembly" in oracle) and not _valid_assembly(
-                oracle.get("assembly"), oracle.get("expected_bodies")
-            ):
+            if not _valid_assembly(oracle.get("assembly"), oracle.get("expected_bodies")):
                 errors.append(f"{tid}: invalid assembly placements or fit requirements")
             for key in ("expected_bores", "expected_bosses"):
                 if key in oracle:
