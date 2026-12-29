@@ -709,6 +709,15 @@ fn live_session_10k_assembly_routes_through_streaming_cache_with_bom_aabb_pick_a
             cap.result["data"].as_str().is_some_and(|s| s.len() > 100),
             "live 10k view.capture must return non-empty PNG payload"
         );
+        let notes = cap.result["notes"]
+            .as_array()
+            .expect("10k instanced capture must report explicit omitted-pass notes");
+        assert!(
+            notes.iter().any(|n| n.as_str().is_some_and(|s| {
+                s.contains("shadow-map") && s.contains("ground-shadow") && s.contains("crevice-AO")
+            })),
+            "expected explicit omitted studio shadow/AO note, got: {notes:?}"
+        );
         let snap = session
             .streaming_cache_snapshot()
             .expect("live streaming snapshot after view.capture");

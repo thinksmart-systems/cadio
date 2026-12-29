@@ -142,6 +142,10 @@ pub struct ReviewSheetResult {
     /// Pairwise clash details when `clash_count > 0` (omitted when clean for token hygiene).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clashes: Vec<ClashPair>,
+    /// Explicit rendering notes when an optimized path (such as instanced streaming) omits
+    /// optional studio passes; omitted from JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Build the studio [`crate::session::CaptureStyle`] shared by `view.capture` and `observe.review_sheet`.
@@ -205,7 +209,7 @@ pub(super) fn render_session_capture_frame(
     requested_view: CaptureView,
     style: crate::session::CaptureStyle,
     backend: CaptureBackend,
-) -> Result<(crate::session::Capture, &'static str), CommandError> {
+) -> Result<(crate::session::Capture, &'static str, Vec<String>), CommandError> {
     if ctx.session.large_assembly_streaming_active()
         && requested_view != CaptureView::Quad
         && supports_instanced_streaming_capture(&style)
@@ -230,7 +234,14 @@ pub(super) fn render_session_capture_frame(
         if let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
             render_instanced(&streamed.scene, camera, width, height, background)
         }) {
-            return Ok((gpu_cap, "gpu"));
+            let mut notes = Vec::new();
+            if style.ground_shadow {
+                notes.push(
+                    "instanced streaming capture omits shadow-map, ground-shadow, and crevice-AO passes"
+                        .to_owned(),
+                );
+            }
+            return Ok((gpu_cap, "gpu", notes));
         }
         if backend == CaptureBackend::Gpu {
             return Err(CommandError::Refused(format!(
@@ -239,7 +250,7 @@ pub(super) fn render_session_capture_frame(
         }
     }
     let scene = ctx.session.scene();
-    render_capture_frame(
+    let (capture, label) = render_capture_frame(
         &scene,
         camera,
         width,
@@ -249,7 +260,8 @@ pub(super) fn render_session_capture_frame(
         style,
         backend,
         ctx.ui.capture,
-    )
+    )?;
+    Ok((capture, label, Vec::new()))
 }
 
 /// Render a single viewport frame through the shared offscreen GPU or deterministic software path.
@@ -543,11 +555,18 @@ fn divider_pixel(bg: [u8; 3]) -> image::Rgba<u8> {
     }
 }
 
+struct ContactSheetRender {
+    png: Vec<u8>,
+    backend: CaptureBackend,
+    backend_label: &'static str,
+    notes: Vec<String>,
+}
+
 fn render_contact_sheet(
     ctx: &CallCtx<'_>,
     scene: Option<&[SceneEntity]>,
     spec: &SheetRenderSpec,
-) -> Result<(Vec<u8>, CaptureBackend, &'static str), CommandError> {
+) -> Result<ContactSheetRender, CommandError> {
     let width = spec.width;
     let height = spec.height;
     let background = spec.background;
@@ -600,13 +619,14 @@ fn render_contact_sheet(
 
     let mut active_backend = requested_backend;
     let mut used_label = "software";
+    let mut notes: Vec<String> = Vec::new();
 
     for (index, (named, projection, ox, oy, tw, th)) in tiles.into_iter().enumerate() {
         let tile_w = tw.min(width.saturating_sub(ox));
         let tile_h = th.min(height.saturating_sub(oy));
         let camera = fitted_named_camera(base_camera, named, projection, bounds, tile_w, tile_h);
-        let (capture, label) = if let Some(scene) = scene {
-            render_capture_frame(
+        let (capture, label, tile_notes) = if let Some(scene) = scene {
+            let (cap, lbl) = render_capture_frame(
                 scene,
                 &camera,
                 tile_w,
@@ -616,7 +636,8 @@ fn render_contact_sheet(
                 style.clone(),
                 active_backend,
                 ctx.ui.capture,
-            )?
+            )?;
+            (cap, lbl, Vec::new())
         } else {
             render_session_capture_frame(
                 ctx,
@@ -629,6 +650,11 @@ fn render_contact_sheet(
                 active_backend,
             )?
         };
+        for note in tile_notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         if index == 0 {
             used_label = label;
             active_backend = if label == "gpu" {
@@ -669,7 +695,12 @@ fn render_contact_sheet(
         .map_err(|err| {
             CommandError::Refused(format!("failed to encode 2x2 review sheet PNG: {err}"))
         })?;
-    Ok((png, active_backend, used_label))
+    Ok(ContactSheetRender {
+        png,
+        backend: active_backend,
+        backend_label: used_label,
+        notes,
+    })
 }
 
 struct EngineeringSummary {
@@ -869,8 +900,12 @@ fn run_review_sheet(
         background,
         requested_backend,
     };
-    let (sheet_png, locked_backend, backend_label) =
-        render_contact_sheet(ctx, eager_scene.as_deref(), &render_spec)?;
+    let ContactSheetRender {
+        png: sheet_png,
+        backend: locked_backend,
+        backend_label,
+        mut notes,
+    } = render_contact_sheet(ctx, eager_scene.as_deref(), &render_spec)?;
 
     // 3. Render optional section cutaway using the same backend and scene snapshot.
     let section_rendered = if let Some(sec) = validated_section {
@@ -899,8 +934,8 @@ fn run_review_sheet(
             width,
             height,
         );
-        let (capture, _) = if let Some(scene) = eager_scene.as_deref() {
-            render_capture_frame(
+        let (capture, _, sec_notes) = if let Some(scene) = eager_scene.as_deref() {
+            let (cap, lbl) = render_capture_frame(
                 scene,
                 &section_camera,
                 width,
@@ -910,7 +945,8 @@ fn run_review_sheet(
                 section_style,
                 locked_backend,
                 ctx.ui.capture,
-            )?
+            )?;
+            (cap, lbl, Vec::new())
         } else {
             render_session_capture_frame(
                 ctx,
@@ -923,6 +959,11 @@ fn run_review_sheet(
                 locked_backend,
             )?
         };
+        for note in sec_notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         Some((sec.axis, offset, sec.flip, capture))
     } else {
         None
@@ -984,5 +1025,6 @@ fn run_review_sheet(
         refusals: summary.refusals,
         clean,
         clashes: summary.clashes,
+        notes,
     })
 }

@@ -128,6 +128,10 @@ pub struct CaptureInfo {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+    /// Explicit rendering notes when an optimized path (such as instanced streaming) omits
+    /// optional studio passes; omitted from JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Marquee selection mode: full containment (`window`) or intersect (`crossing`).
@@ -1390,7 +1394,7 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     params.render_mode,
                     params.spp,
                 );
-                let (capture, _) = super::review_sheet::render_session_capture_frame(
+                let (capture, _, notes) = super::review_sheet::render_session_capture_frame(
                     ctx,
                     &camera,
                     width,
@@ -1405,6 +1409,7 @@ pub(super) fn capture(commands: &mut Vec<Command>) {
                     mime: "image/png".to_owned(),
                     width: capture.width,
                     height: capture.height,
+                    notes,
                 })
             },
         )
