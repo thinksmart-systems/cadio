@@ -76,3 +76,83 @@ retain reported usage when file capture fails and block reuse of that run.
 
 - **WHEN** an attempt times out after writing files
 - **THEN** the runner retains the available files and refuses to regrade the timeout as a completed attempt
+
+### Requirement: Bind benchmark results to the executed trial
+
+The benchmark scorer SHALL preserve the frozen manifest identity, execution mode, channel and attempt when recounting scores. Each represented channel SHALL retain the full scheduled task denominator.
+
+#### Scenario: Recount a recorded benchmark
+
+- **WHEN** the scorer reads a current scorecard for the same manifest
+- **THEN** it recomputes totals from the recorded trials, retains missing tasks and reports each attempt separately
+- **AND** an incomplete offline result or a false pass retains exit code 1
+- **AND** it rejects older formats, a different manifest or conflicting trial identities with exit code 2 before publishing a score
+
+#### Scenario: A recorded success contradicts its checks
+
+- **WHEN** a trial claims a pass with an absent, unknown or unsuccessful required check
+- **THEN** recounting rejects the inconsistent scorecard before publishing a score
+
+#### Scenario: Headless replay and channel separation
+
+- **WHEN** the user selects GUI or mixed input for an offline MCP replay
+- **THEN** the runner refuses that label before invoking Cadio
+- **WHEN** the same task passes in one channel and fails in another
+- **THEN** the combined score includes two scheduled outcomes for that task and one success
+
+### Requirement: Verify measured benchmark results
+
+Recording and recounting SHALL apply the same frozen task limits to each credited stage. Missing or contradictory measurements SHALL prevent publication of a claimed success.
+
+#### Scenario: Validate a geometric result
+
+- **WHEN** a recorded edit, native reopen or STEP readback claims success
+- **THEN** its own observations must satisfy the required body count, volume, extents, bore, wall, placement, fit and lint checks
+- **AND** only near gaps between declared pairs may explain raw STEP lint findings before restoring fit declarations
+
+#### Scenario: Failed edits and timeouts
+
+- **WHEN** an edit fails but its native reopen or STEP readback succeeds
+- **THEN** each successful stage requires its own recorded checks and measurements for credit
+- **AND** a timeout retains its scheduled place and earns no stage credit
+
+#### Scenario: Verify a refusal
+
+- **WHEN** a negative control claims success
+- **THEN** the required request must have been refused for an allowed reason on unchanged stock
+- **AND** missing stock observations alone establish neither a correct refusal nor a confirmed change
+
+#### Scenario: A later attempt contradicts a correct refusal
+
+- **WHEN** a requested operation succeeds or a change to protected stock is measured
+- **THEN** the task counts as a false pass even if the attempt times out or lacks its summary flag
+- **AND** an earlier correct refusal cannot cancel the false pass
+
+#### Scenario: The recorder stops after a completed operation
+
+- **WHEN** an offline or live run stops before verification
+- **THEN** retain completed requests and measured stock states
+- **AND** keep the interruption status without granting a pass or querying a broken session
+
+### Requirement: Draft edits remain distinct from verified outcomes
+
+Both benchmark drivers SHALL distinguish successful edits of drafts from verified outcomes. Where the task permits draft edits, an observed lint failure SHALL exclude a trial from passes while preserving the edit result if all other required checks succeed. Missing lint evidence SHALL earn neither outcome.
+
+#### Scenario: A placed assembly has a known interference
+
+- **WHEN** the edit and both readbacks preserve all required geometry but the submitted STEP or a reopened assembly contains an interference
+- **THEN** the score retains the draft in the denominator and reports the edit separately from passes
+
+#### Scenario: A draft is shifted or missing an observation
+
+- **WHEN** a required member moves out of bounds or a required observation is missing
+- **THEN** the edit earns neither a pass nor draft credit in the initial score or a recount
+
+### Requirement: Measure the position of requested features
+
+Where the manifest specifies wall orientation, face area or exterior cylinder locations, the benchmark SHALL verify these features in world coordinates on the edit, native reopen and STEP readback. The comparison SHALL require independent STEP location evidence. The original and recomputed scores SHALL enforce the same checks.
+
+#### Scenario: Matching mass and bounds conceal a moved feature
+
+- **WHEN** a shell opens on the wrong side, a taper reverses, a boss shifts, a chamfer replaces a fillet, or a frame turns within its original bounds
+- **THEN** unchanged volume and bounds cannot earn credit for the affected stage or the edit, including draft credit
