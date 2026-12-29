@@ -20,6 +20,7 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 pub mod bvh;
+mod cam_overlay;
 mod curvature_comb;
 mod environment;
 mod geometry;
@@ -38,6 +39,7 @@ pub mod pbr;
 mod pbr_presets;
 mod pbr_table;
 mod pipeline;
+mod pmi_glyphs;
 mod presentation;
 mod render;
 mod sketch3d_overlay;
@@ -46,6 +48,7 @@ mod stress_heatmap;
 mod studio;
 mod transmission;
 mod upload;
+pub mod viewport_overlays;
 mod zebra;
 
 use crate::session::Capture;
@@ -55,6 +58,11 @@ pub use pathtrace::render_studio_rt;
 pub use pbr::{MaterialPreset, PbrPackManifest, PbrTexturePack, load_pbr_pack_from_dir};
 use presentation::{Presentation, SCENE_FORMAT, Targets};
 pub use render::ScenePicker;
+pub use viewport_overlays::{
+    CamToolpathOverlay, CamToolpathSegment, CaptureOverlays, Pmi3DIndicator, Pmi3DIndicatorKind,
+    Pmi3DOverlay, active_capture_overlays, build_cam_toolpath_overlay, build_capture_overlays,
+    build_pmi_3d_overlay, with_capture_overlays,
+};
 use wgpu::util::DeviceExt as _;
 
 /// Maximum number of simultaneous highlights uploaded to the GPU uniform table.
@@ -336,6 +344,7 @@ pub struct Renderer {
     stress_heatmap: std::cell::OnceCell<wgpu::RenderPipeline>,
     curvature_comb: std::cell::OnceCell<wgpu::RenderPipeline>,
     sketch3d_overlay: std::cell::OnceCell<wgpu::RenderPipeline>,
+    viewport_overlay: std::cell::OnceCell<wgpu::RenderPipeline>,
     zebra: zebra::ZebraPass,
     highlight_faces: std::cell::OnceCell<wgpu::RenderPipeline>,
     highlight_lines: std::cell::OnceCell<wgpu::RenderPipeline>,
@@ -370,6 +379,8 @@ pub struct Renderer {
     stress_heatmap_buf: std::cell::RefCell<stress_heatmap::StressHeatmapBuffers>,
     curvature_comb_buf: std::cell::RefCell<curvature_comb::CurvatureCombBuffers>,
     sketch3d_overlay_buf: std::cell::RefCell<sketch3d_overlay::Sketch3DOverlayBuffers>,
+    pmi_overlay_buf: std::cell::RefCell<viewport_overlays::OverlayLineBuffers>,
+    cam_overlay_buf: std::cell::RefCell<viewport_overlays::OverlayLineBuffers>,
     section_cap_buffer: wgpu::Buffer,
     pick_cache: std::cell::RefCell<Option<PickCache>>,
     pick_readback: std::cell::RefCell<Option<wgpu::Buffer>>,
@@ -419,13 +430,46 @@ pub fn capture_styled(
     background: [u8; 3],
     style: crate::session::CaptureStyle,
 ) -> Option<Capture> {
-    if style.render_mode == cadio_viewer::RenderMode::StudioRt {
+    let overlays = viewport_overlays::active_capture_overlays().unwrap_or_default();
+    if style.render_mode == cadio_viewer::RenderMode::StudioRt && !overlays.blocks_studio_rt() {
         return pathtrace::render_studio_rt(
             scene, camera, width, height, background, &style, style.spp,
         );
     }
     let renderer = configure_capture_renderer(width, height, background, &style, camera)?;
     renderer.apply_entity_materials(scene, &style.entity_materials);
+    if !overlays.is_empty() {
+        let tokens = crate::theme::tokens(renderer.dark_theme.get());
+        renderer.set_zebra(overlays.zebra);
+        renderer.set_curvature_comb(overlays.curvature_comb.as_deref());
+        renderer.set_sketch3d_overlay(overlays.sketch3d_overlay.as_deref());
+        renderer.set_pmi_overlay(overlays.pmi_overlay.as_deref());
+        renderer.set_cam_overlay(overlays.cam_overlay.as_deref());
+        if !overlays.clash_entities.is_empty() {
+            let clash_set: std::collections::BTreeSet<&str> =
+                overlays.clash_entities.iter().map(String::as_str).collect();
+            let clash_rgba = linear(tokens.axis_x.r, tokens.axis_x.g, tokens.axis_x.b, 0.50);
+            let mut highlights = Vec::new();
+            let mut drawn_index = 0u32;
+            for entity in scene {
+                if !drawn(entity) {
+                    continue;
+                }
+                if clash_set.contains(entity.id.to_string().as_str()) {
+                    highlights.push(Highlight {
+                        kind: HighlightKind::Entity,
+                        entity: drawn_index,
+                        index: 0,
+                        rgba: clash_rgba,
+                    });
+                }
+                drawn_index += 1;
+            }
+            if !highlights.is_empty() {
+                renderer.set_highlights(&highlights);
+            }
+        }
+    }
     let viewport = cadio_viewer::Viewport::new(width as f32, height as f32);
     let matrix = camera.view_projection(viewport)?;
     let mesh = renderer.upload(scene, camera, viewport);
@@ -467,6 +511,7 @@ pub fn capture_instanced_styled(
     background: [u8; 3],
     style: crate::session::CaptureStyle,
 ) -> Option<Capture> {
+    let overlays = viewport_overlays::active_capture_overlays().unwrap_or_default();
     let section_active =
         style.section_plane[0].abs() + style.section_plane[1].abs() + style.section_plane[2].abs()
             > 1e-6;
@@ -475,6 +520,7 @@ pub fn capture_instanced_styled(
         || section_active
         || !style.entity_materials.is_empty()
         || style.material_override.is_some()
+        || !overlays.is_empty()
     {
         return None;
     }
