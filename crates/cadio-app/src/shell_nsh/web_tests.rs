@@ -698,3 +698,123 @@ fn browser_3mf_export_carries_assigned_entity_and_view_colors() {
         "Copper and Brass bodies must emit distinct sRGB colors in 3MF"
     );
 }
+
+#[test]
+fn browser_step_export_applies_standalone_body_placement() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0, "name": "Shifted" }),
+    )
+    .expect("create Shifted");
+    let body_id = wb.session().features()[0].id.clone();
+    wb.call("doc.place", json!({ "id": body_id, "x": 50.0 }))
+        .expect("translate standalone body to x=50");
+
+    let step_dl = export_session_download(wb.session(), WebExportFormat::Step)
+        .expect("export shifted standalone STEP");
+    let (body, _) = cadio_exchange::step::parse_step_with_report(&step_dl.data)
+        .expect("parse shifted standalone STEP");
+    let min_x = body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = body
+        .vertices
+        .iter()
+        .map(|v| v.point.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (min_x - 40.0).abs() < 1e-3 && (max_x - 60.0).abs() < 1e-3,
+        "standalone STEP export must apply doc.place transform (expected [40, 60], got [{min_x}, {max_x}])"
+    );
+}
+
+#[test]
+fn browser_drawing_sheet_export_serializes_authored_production_sheet_without_disk() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 60.0, "height": 30.0, "above": 5.0, "below": 5.0, "name": "Bracket" }),
+    )
+    .expect("create Bracket");
+    let body_id = wb.session().features()[0].id.clone();
+    let edge_id = wb.session().computed_features()[0]
+        .body
+        .as_ref()
+        .expect("body")
+        .edges[0]
+        .id
+        .value();
+
+    wb.call(
+        "doc.create_drawing_sheet",
+        json!({ "name": "prod_sheet", "size": "a3" }),
+    )
+    .expect("create production sheet");
+    wb.call(
+        "doc.add_drawing_view",
+        json!({
+            "sheet": "prod_sheet",
+            "view": "front",
+            "kind": "orthographic",
+            "direction": "front",
+            "origin_mm": [80.0, 120.0]
+        }),
+    )
+    .expect("add front view");
+    wb.call(
+        "doc.add_drawing_annotation",
+        json!({
+            "sheet": "prod_sheet",
+            "view": "front",
+            "kind": "linear",
+            "body": body_id,
+            "entity_id": edge_id,
+            "start_mm": [-30.0, 0.0],
+            "end_mm": [30.0, 0.0],
+            "tolerance": "symmetric",
+            "plus_minus": 0.05,
+            "datums": ["A"]
+        }),
+    )
+    .expect("add annotated dimension to production sheet");
+    assert!(
+        wb.session().path().is_none(),
+        "unsaved browser document has no disk path"
+    );
+
+    let svg = try_web_export_command(
+        &mut wb,
+        "doc.export_drawing_sheet",
+        &json!({ "sheet": "prod_sheet", "path": "prod_sheet.svg" }),
+    )
+    .expect("route doc.export_drawing_sheet svg")
+    .expect("export authored sheet svg");
+    assert_eq!(svg.filename, "prod_sheet.svg");
+    assert!(svg.data.contains("<svg"));
+    assert!(svg.data.contains("0.05"));
+
+    let pdf = try_web_export_command(
+        &mut wb,
+        "doc.export_drawing_sheet",
+        &json!({ "sheet": "prod_sheet", "path": "prod_sheet.pdf" }),
+    )
+    .expect("route doc.export_drawing_sheet pdf")
+    .expect("export authored sheet pdf");
+    assert_eq!(pdf.filename, "prod_sheet.pdf");
+    let pdf_bytes = crate::agent::decode_base64(&pdf.data).expect("decode sheet pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&pdf_bytes).contains("0.05"));
+
+    let dxf = try_web_export_command(
+        &mut wb,
+        "doc.export_drawing_sheet",
+        &json!({ "sheet": "prod_sheet", "path": "prod_sheet.dxf" }),
+    )
+    .expect("route doc.export_drawing_sheet dxf")
+    .expect("export authored sheet dxf");
+    assert_eq!(dxf.filename, "prod_sheet.dxf");
+    assert!(dxf.data.contains("SECTION"));
+}

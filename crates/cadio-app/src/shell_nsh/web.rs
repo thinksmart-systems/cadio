@@ -796,12 +796,16 @@ pub fn export_session_download_with_options(
                         .iter()
                         .find(|d| d.id == part.definition)
                         .ok_or_else(|| format!("missing body `{}`", part.definition))?;
-                    serialize_step_part_with_pmi(
-                        session,
-                        &part.definition,
-                        def.body.as_ref(),
-                        unit,
-                    )?
+                    let placement = crate::session::Placement::from_degrees(
+                        part.placement.x,
+                        part.placement.y,
+                        part.placement.z,
+                        part.placement.spin,
+                        part.placement.tilt,
+                        part.placement.roll,
+                    );
+                    let placed = placement.apply_body(def.body.as_ref());
+                    serialize_step_part_with_pmi(session, &part.definition, placed.as_ref(), unit)?
                 } else {
                     if !session.pmi_model().is_empty() {
                         return Err(
@@ -1095,9 +1099,64 @@ pub fn export_session_download_with_options(
     }
 }
 
+/// Serialize an authored production drawing sheet (`doc.export_drawing_sheet`) into an in-memory
+/// browser [`DownloadPayload`] (`dxf`, `svg`, or `pdf`) without requiring a local filesystem path.
+pub fn export_drawing_sheet_download(
+    session: &Session,
+    sheet_name: &str,
+    path_or_format: &str,
+    laid_out: bool,
+) -> Result<DownloadPayload, crate::session::CommandError> {
+    let trimmed_sheet = sheet_name.trim();
+    let trimmed_target = path_or_format.trim();
+    let target_path = std::path::Path::new(trimmed_target);
+    let ext = target_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| trimmed_target.to_ascii_lowercase());
+    let (bytes, _) = session.serialize_drawing_sheet_bytes(trimmed_sheet, &ext, laid_out)?;
+    let stem = target_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| {
+            !s.is_empty() && !matches!(s.to_ascii_lowercase().as_str(), "dxf" | "svg" | "pdf")
+        })
+        .map(sanitize_filename_stem)
+        .unwrap_or_else(|| sanitize_filename_stem(trimmed_sheet));
+    let byte_len = bytes.len();
+    match ext.as_str() {
+        "dxf" => Ok(DownloadPayload {
+            filename: format!("{stem}.dxf"),
+            mime: WebExportFormat::Dxf.mime().to_owned(),
+            encoding: "utf8",
+            data: String::from_utf8_lossy(&bytes).into_owned(),
+            byte_len,
+        }),
+        "svg" => Ok(DownloadPayload {
+            filename: format!("{stem}.svg"),
+            mime: WebExportFormat::Svg.mime().to_owned(),
+            encoding: "utf8",
+            data: String::from_utf8_lossy(&bytes).into_owned(),
+            byte_len,
+        }),
+        "pdf" => Ok(DownloadPayload {
+            filename: format!("{stem}.pdf"),
+            mime: WebExportFormat::Pdf.mime().to_owned(),
+            encoding: "base64",
+            data: encode_base64(&bytes),
+            byte_len,
+        }),
+        other => Err(crate::session::CommandError::Refused(format!(
+            "`{other}` is not a drawing format this writes: name a `.dxf`, `.svg` or `.pdf` file"
+        ))),
+    }
+}
+
 /// Route a visible UI export command (`doc.export_step`, `doc.export_stl`, `doc.export_3mf`,
-/// `doc.export_gltf`, `doc.export_dxf`, `doc.export_svg`, `doc.export_pdf`) to in-memory
-/// browser download serialization instead of attempting filesystem writes on `wasm32`.
+/// `doc.export_gltf`, `doc.export_dxf`, `doc.export_svg`, `doc.export_pdf`,
+/// `doc.export_drawing_sheet`) to in-memory browser download serialization instead of attempting
+/// filesystem writes on `wasm32`.
 ///
 /// Returns `None` for non-export commands so normal command dispatch continues unchanged.
 pub fn try_web_export_command(
@@ -1105,6 +1164,42 @@ pub fn try_web_export_command(
     command_id: &str,
     params: &Value,
 ) -> Option<Result<DownloadPayload, crate::session::CommandError>> {
+    if command_id == cadio_model::commands::EXPORT_DRAWING_SHEET {
+        let sheet = match params.get("sheet").and_then(Value::as_str) {
+            Some(name) if !name.trim().is_empty() => name,
+            _ => {
+                let message =
+                    "doc.export_drawing_sheet requires a non-empty `sheet` name".to_owned();
+                workbench.status = message.clone();
+                return Some(Err(crate::session::CommandError::Refused(message)));
+            }
+        };
+        let path_or_fmt = params
+            .get("path")
+            .and_then(Value::as_str)
+            .or_else(|| params.get("format").and_then(Value::as_str))
+            .unwrap_or("pdf");
+        let laid_out = params
+            .get("laid_out")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match export_drawing_sheet_download(
+            workbench.session(),
+            sheet,
+            path_or_fmt,
+            laid_out,
+        ) {
+            Ok(payload) => {
+                workbench.status =
+                    format!("Exported {} ({} B)", payload.filename, payload.byte_len);
+                Some(Ok(payload))
+            }
+            Err(error) => {
+                workbench.status = error.to_string();
+                Some(Err(error))
+            }
+        };
+    }
     let format = WebExportFormat::from_command(command_id)?;
     let options = match WebExportOptions::from_params(params) {
         Ok(options) => options,

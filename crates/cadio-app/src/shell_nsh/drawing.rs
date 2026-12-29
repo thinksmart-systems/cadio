@@ -629,7 +629,11 @@ fn focus_drawing_bar(w: Window) -> View {
             }
             bar = bar.child(vdiv());
             if let Some(sheet_name) = &sheet {
-                if let Some(base_path) = path {
+                #[cfg(target_arch = "wasm32")]
+                let export_base = path.or_else(|| Some(format!("{sheet_name}.cadio")));
+                #[cfg(not(target_arch = "wasm32"))]
+                let export_base = path;
+                if let Some(base_path) = export_base {
                     for (idx, (name, label, ext)) in [
                         ("drawing:export_sheet", "PDF", "pdf"),
                         ("drawing:export_sheet_svg", "SVG", "svg"),

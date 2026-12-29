@@ -661,6 +661,42 @@ impl Session {
     }
 
     /// Write one resolved production sheet out as DXF, SVG or PDF, by its path's extension.
+    /// Serialize an authored production drawing sheet directly to in-memory bytes (`dxf`, `svg`, or
+    /// `pdf`) with full resolved views, annotations, weld callouts, and projected PMI.
+    pub fn serialize_drawing_sheet_bytes(
+        &self,
+        name: &str,
+        format: &str,
+        laid_out: bool,
+    ) -> Result<(Vec<u8>, ResolvedSheetOutput), CommandError> {
+        let resolved = self.resolve_drawing_sheet(name, laid_out)?;
+        let extension = format.trim().to_ascii_lowercase();
+        let pmi = self.projected_pmi_for_resolved_sheet(name, &resolved.sheet);
+        let payload = match extension.as_str() {
+            "dxf" => cadio_exchange::dxf_resolved_sheet_text_with_pmi(&resolved.sheet, &pmi)
+                .map_err(|error| CommandError::Refused(error.to_string()))?
+                .into_bytes(),
+            "svg" => {
+                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
+                cadio_exchange::svg_resolved_sheet_with_pmi(&resolved.sheet, &welds, &pmi)
+                    .map_err(|error| CommandError::Refused(error.to_string()))?
+                    .into_bytes()
+            }
+            "pdf" => {
+                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
+                cadio_exchange::pdf_resolved_sheet_bytes_with_pmi(&resolved.sheet, &welds, &pmi)
+                    .map_err(|error| CommandError::Refused(error.to_string()))?
+            }
+            other => {
+                return Err(CommandError::Refused(format!(
+                    "`{other}` is not a drawing format this writes: name a `.dxf`, `.svg` or \
+                     `.pdf` file"
+                )));
+            }
+        };
+        Ok((payload, resolved))
+    }
+
     pub fn export_drawing_sheet(
         &self,
         name: &str,
@@ -674,55 +710,15 @@ impl Session {
                     .to_owned(),
             ));
         }
-        let resolved = self.resolve_drawing_sheet(name, laid_out)?;
         let target = std::path::Path::new(path);
         let extension = target
             .extension()
             .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let pmi = self.projected_pmi_for_resolved_sheet(name, &resolved.sheet);
-        let bytes = match extension.as_str() {
-            "dxf" => {
-                let text = cadio_exchange::dxf_resolved_sheet_text_with_pmi(&resolved.sheet, &pmi)
-                    .map_err(|error| CommandError::Refused(error.to_string()))?;
-                let bytes = text.len();
-                std::fs::write(target, text).map_err(|error| {
-                    CommandError::Refused(format!("{}: {error}", target.display()))
-                })?;
-                bytes
-            }
-            "svg" => {
-                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
-                let text =
-                    cadio_exchange::svg_resolved_sheet_with_pmi(&resolved.sheet, &welds, &pmi)
-                        .map_err(|error| CommandError::Refused(error.to_string()))?;
-                let bytes = text.len();
-                std::fs::write(target, text).map_err(|error| {
-                    CommandError::Refused(format!("{}: {error}", target.display()))
-                })?;
-                bytes
-            }
-            "pdf" => {
-                let welds = self.placed_weld_symbols_for_resolved_sheet(name, &resolved.sheet);
-                let document = cadio_exchange::pdf_resolved_sheet_bytes_with_pmi(
-                    &resolved.sheet,
-                    &welds,
-                    &pmi,
-                )
-                .map_err(|error| CommandError::Refused(error.to_string()))?;
-                let bytes = document.len();
-                std::fs::write(target, document).map_err(|error| {
-                    CommandError::Refused(format!("{}: {error}", target.display()))
-                })?;
-                bytes
-            }
-            other => {
-                return Err(CommandError::Refused(format!(
-                    "`{other}` is not a drawing format this writes: name a `.dxf`, `.svg` or \
-                     `.pdf` file"
-                )));
-            }
-        };
+        let (payload, resolved) = self.serialize_drawing_sheet_bytes(name, &extension, laid_out)?;
+        let bytes = payload.len();
+        std::fs::write(target, payload)
+            .map_err(|error| CommandError::Refused(format!("{}: {error}", target.display())))?;
         Ok(ExportDrawingSheet {
             path: path.to_owned(),
             format: extension,
