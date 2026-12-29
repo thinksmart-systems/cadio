@@ -20,7 +20,9 @@ macro_rules! color {
 }
 
 mod adaptive_rail;
+#[cfg(not(target_arch = "wasm32"))]
 mod agent;
+#[cfg(not(target_arch = "wasm32"))]
 pub use agent::request_agent_startup;
 pub mod agent_bar;
 mod alan_bar;
@@ -66,6 +68,7 @@ pub mod state;
 mod stress_heatmap;
 mod updates;
 mod viewport;
+pub mod web;
 #[cfg(all(feature = "nsh", target_os = "windows"))]
 mod windows;
 
@@ -110,6 +113,7 @@ pub fn native_workbench(
         }
     });
     let agent_core = Rc::new(RefCell::new(crate::agent::AgentCore::new()));
+    #[cfg(not(target_arch = "wasm32"))]
     agent::mount(
         state.clone(),
         agent_core.clone(),
@@ -117,6 +121,8 @@ pub fn native_workbench(
         presence.clone(),
         changed,
     );
+    #[cfg(target_arch = "wasm32")]
+    let _ = sdk_bridge;
     alan_bar::mount(state.clone(), agent_core, changed);
     let camera_rev = signal(0_u64);
     let focus_dock_width = signal(None::<f32>);

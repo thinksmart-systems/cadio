@@ -1,0 +1,737 @@
+//! Browser WebAssembly host powered by `nsh-platform-web = "=0.11.0"`.
+//!
+//! Mounts Cadio's real Focus UI (`native_workbench`) and `wgpu` 3D viewport (`ModelRenderer` via
+//! `nsh-gpu`) inside a browser page without touching any core CAD crate (`cadio-model`,
+//! `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`).
+//!
+//! Browser-specific capabilities:
+//! - Embedded built-in example documents (`Motor plate`, `Two plates`, `L-Bracket`, `Bolted flange`,
+//!   `NEMA 17 mount`, `Hinge assembly`, `Heatsink housing`, `Stepped shaft`) loaded directly from
+//!   memory with zero local filesystem reads.
+//! - In-memory file import over NSH host events (`cadio.open_text` for `.cadio`, `.rs`, `.step`/`.stp`).
+//! - In-memory artifact export (`cadio`, `step`, `stl`, `3mf`, `glb`, `svg`) dispatched as browser
+//!   downloads over `host_post("cadio.download", ...)`.
+
+use std::{cell::RefCell, rc::Rc};
+
+use nsh_core::prelude::*;
+use serde_json::{Value, json};
+
+use super::state;
+use crate::session::Session;
+
+/// Kind of embedded example document bundled into the WebAssembly host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebExampleFormat {
+    /// Parametric `.cadio` document program loaded via `doc.load_text`.
+    Cadio,
+    /// STEP AP214/AP242 solid or multi-part assembly loaded in memory.
+    Step,
+}
+
+impl WebExampleFormat {
+    /// Short badge label shown in the Start screen example list.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Cadio => "CADIO",
+            Self::Step => "STEP",
+        }
+    }
+}
+
+/// One built-in example document embedded for zero-filesystem browser launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WebExample {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub filename: &'static str,
+    pub format: WebExampleFormat,
+    pub source: &'static str,
+}
+
+/// Built-in example documents available directly in the browser workbench.
+pub const WEB_EXAMPLES: &[WebExample] = &[
+    WebExample {
+        id: "motor_plate",
+        title: "Motor plate",
+        filename: "motor_plate.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/motor_plate.cadio"),
+    },
+    WebExample {
+        id: "two_plates",
+        title: "Two plates",
+        filename: "assembly-two-plates.step",
+        format: WebExampleFormat::Step,
+        source: include_str!("../../../../fixtures/exchange/assembly-two-plates.step"),
+    },
+    WebExample {
+        id: "l_bracket",
+        title: "L-Bracket",
+        filename: "l_bracket.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/l_bracket.cadio"),
+    },
+    WebExample {
+        id: "bolted_flange",
+        title: "Bolted flange",
+        filename: "bolted_flange.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/bolted_flange.cadio"),
+    },
+    WebExample {
+        id: "nema17_mount",
+        title: "NEMA 17 mount",
+        filename: "nema17_mount.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/nema17_mount.cadio"),
+    },
+    WebExample {
+        id: "hinge_assembly",
+        title: "Hinge assembly",
+        filename: "hinge_assembly.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/hinge_assembly.cadio"),
+    },
+    WebExample {
+        id: "heatsink_housing",
+        title: "Heatsink housing",
+        filename: "heatsink_housing.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/heatsink_housing.cadio"),
+    },
+    WebExample {
+        id: "stepped_shaft",
+        title: "Stepped shaft",
+        filename: "stepped_shaft.cadio",
+        format: WebExampleFormat::Cadio,
+        source: include_str!("../../../../examples/gallery/stepped_shaft.cadio"),
+    },
+];
+
+/// Look up an embedded example by stable identifier (`motor_plate`, `two_plates`, etc.).
+pub fn find_example(id: &str) -> Option<&'static WebExample> {
+    let trimmed = id.trim();
+    WEB_EXAMPLES.iter().find(|example| example.id == trimmed)
+}
+
+/// Supported in-browser export/download formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebExportFormat {
+    Cadio,
+    Step,
+    Stl,
+    ThreeMf,
+    Glb,
+    Svg,
+}
+
+impl WebExportFormat {
+    /// Parse a format string from a browser host event (`"cadio"`, `"step"`, `"stl"`, `"3mf"`,
+    /// `"glb"`, `"svg"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cadio" | "rs" | "source" => Some(Self::Cadio),
+            "step" | "stp" => Some(Self::Step),
+            "stl" => Some(Self::Stl),
+            "3mf" => Some(Self::ThreeMf),
+            "glb" | "gltf" => Some(Self::Glb),
+            "svg" => Some(Self::Svg),
+            _ => None,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Cadio => "cadio",
+            Self::Step => "step",
+            Self::Stl => "stl",
+            Self::ThreeMf => "3mf",
+            Self::Glb => "glb",
+            Self::Svg => "svg",
+        }
+    }
+
+    pub const fn mime(self) -> &'static str {
+        match self {
+            Self::Cadio => "text/plain;charset=utf-8",
+            Self::Step => "application/step",
+            Self::Stl => "model/stl",
+            Self::ThreeMf => "model/3mf",
+            Self::Glb => "model/gltf-binary",
+            Self::Svg => "image/svg+xml;charset=utf-8",
+        }
+    }
+}
+
+/// Serialized payload dispatched to the browser host (`cadio.download`) to trigger a file download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadPayload {
+    pub filename: String,
+    pub mime: String,
+    pub encoding: &'static str,
+    pub data: String,
+    pub byte_len: usize,
+}
+
+impl DownloadPayload {
+    /// Convert into the JSON envelope posted over `nsh_core::prelude::host_post("cadio.download", ...)`.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "filename": self.filename,
+            "mime": self.mime,
+            "encoding": self.encoding,
+            "data": self.data,
+            "bytes": self.byte_len,
+        })
+    }
+}
+
+/// Post a browser download event over the NSH host channel.
+pub fn emit_download(payload: &DownloadPayload) {
+    host_post("cadio.download", payload.to_json());
+}
+
+/// Request the embedding browser page to open its native file picker for `.cadio`, `.step`, `.stp`,
+/// or `.rs` sources (the page replies via `player.hostEvent("cadio.open_text", ...)`).
+pub fn request_browser_open() {
+    host_post(
+        "cadio.request_open",
+        json!({ "accept": ".cadio,.step,.stp,.rs" }),
+    );
+}
+
+/// Open an embedded built-in example document inside `workbench` without filesystem I/O.
+pub fn open_embedded_example(workbench: &mut state::Workbench, id: &str) -> Result<String, String> {
+    let example = find_example(id).ok_or_else(|| format!("unknown built-in web example `{id}`"))?;
+    match example.format {
+        WebExampleFormat::Cadio => {
+            workbench
+                .call("doc.load_text", json!({ "text": example.source }))
+                .map_err(|err| err.to_string())?;
+            workbench.status = format!("Opened {} example", example.title);
+            Ok(example.title.to_owned())
+        }
+        WebExampleFormat::Step => {
+            workbench
+                .open_step_text(example.filename, example.source)
+                .map_err(|err| err.to_string())?;
+            workbench.status = format!("Opened {} example (STEP)", example.title);
+            Ok(example.title.to_owned())
+        }
+    }
+}
+
+/// Open a user-supplied text file (`.cadio`, `.rs`, `.step`, `.stp`) directly from memory.
+pub fn open_in_memory_text(
+    workbench: &mut state::Workbench,
+    filename: &str,
+    text: &str,
+) -> Result<String, String> {
+    let trimmed_name = filename.trim();
+    let lower = trimmed_name.to_ascii_lowercase();
+    if lower.ends_with(".step") || lower.ends_with(".stp") {
+        let label = if trimmed_name.is_empty() {
+            "imported.step"
+        } else {
+            trimmed_name
+        };
+        workbench
+            .open_step_text(label, text)
+            .map_err(|err| err.to_string())?;
+        workbench.status = format!("Imported {label}");
+        return Ok(label.to_owned());
+    }
+    if lower.ends_with(".rs") {
+        workbench
+            .call("doc.apply_rust_dsl", json!({ "source": text }))
+            .map_err(|err| err.to_string())?;
+        let label = if trimmed_name.is_empty() {
+            "design.rs"
+        } else {
+            trimmed_name
+        };
+        workbench.status = format!("Evaluated {label}");
+        return Ok(label.to_owned());
+    }
+    workbench
+        .call("doc.load_text", json!({ "text": text }))
+        .map_err(|err| err.to_string())?;
+    let label = if trimmed_name.is_empty() {
+        "document.cadio"
+    } else {
+        trimmed_name
+    };
+    workbench.status = format!("Opened {label}");
+    Ok(label.to_owned())
+}
+
+fn sanitize_filename_stem(raw: &str) -> String {
+    let stem: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches('_');
+    if stem.is_empty() {
+        "cadio_model".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
+
+/// Pure safe RFC 4648 standard base64 encoder for binary browser downloads (`.3mf`, `.glb`).
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let b2 = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Serialize the active session in memory into a browser [`DownloadPayload`].
+pub fn export_session_download(
+    session: &Session,
+    format: WebExportFormat,
+) -> Result<DownloadPayload, String> {
+    let stem = sanitize_filename_stem(session.name());
+    let unit = session.unit();
+    let tol = cadio_model::Tolerance::default();
+
+    let visible_bodies: Vec<(&crate::session::Feature, &cadio_model::Body)> = session
+        .computed_features()
+        .iter()
+        .filter(|feature| !feature.suppressed && !feature.hidden)
+        .filter_map(|feature| Some((feature, feature.body.as_deref()?)))
+        .collect();
+
+    match format {
+        WebExportFormat::Cadio => {
+            if let Some(rust_source) = session.authored_rust_source() {
+                let data = rust_source.to_owned();
+                let byte_len = data.len();
+                return Ok(DownloadPayload {
+                    filename: format!("{stem}.rs"),
+                    mime: "text/plain;charset=utf-8".to_owned(),
+                    encoding: "utf8",
+                    data,
+                    byte_len,
+                });
+            }
+            let data = crate::session::program::save(session).to_text();
+            let byte_len = data.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "utf8",
+                data,
+                byte_len,
+            })
+        }
+        WebExportFormat::Step => {
+            if visible_bodies.is_empty() {
+                return Err("there is no visible body to export as STEP".to_owned());
+            }
+            let step_text = if visible_bodies.len() == 1
+                && visible_bodies[0].0.placement == crate::session::Placement::default()
+            {
+                cadio_exchange::step_text(visible_bodies[0].1, unit)
+                    .map_err(|err| err.to_string())?
+            } else {
+                let parts: Vec<cadio_exchange::StepPartSpec> = visible_bodies
+                    .iter()
+                    .map(|(feature, body)| cadio_exchange::StepPartSpec {
+                        name: feature.name.clone(),
+                        body: (*body).clone(),
+                        color_rgb: None,
+                        placements: vec![feature.placement.to_occurrence_placement()],
+                    })
+                    .collect();
+                let assembly = cadio_exchange::StepExportAssembly {
+                    name: session.name().to_owned(),
+                    unit,
+                    parts,
+                };
+                cadio_exchange::step_assembly_text(&assembly).map_err(|err| err.to_string())?
+            };
+            let byte_len = step_text.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "utf8",
+                data: step_text,
+                byte_len,
+            })
+        }
+        WebExportFormat::Stl => {
+            if visible_bodies.is_empty() {
+                return Err("there is no visible body to export as STL".to_owned());
+            }
+            let mut triangles = Vec::new();
+            for (feature, body) in &visible_bodies {
+                let placed_body = feature.placement.apply_body(body);
+                let mut mesh = cadio_kernel::tessellate(placed_body.as_ref(), tol)
+                    .map_err(|err| err.to_string())?;
+                triangles.append(&mut mesh);
+            }
+            let stl_text = cadio_exchange::stl::write_triangles(&triangles, unit.as_str());
+            let byte_len = stl_text.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "utf8",
+                data: stl_text,
+                byte_len,
+            })
+        }
+        WebExportFormat::ThreeMf => {
+            if visible_bodies.is_empty() {
+                return Err("there is no visible body to export as 3MF".to_owned());
+            }
+            let mut meshes = Vec::with_capacity(visible_bodies.len());
+            for (_, body) in &visible_bodies {
+                let mesh = cadio_kernel::tessellate(body, tol).map_err(|err| err.to_string())?;
+                meshes.push(mesh);
+            }
+            let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = visible_bodies
+                .iter()
+                .zip(meshes)
+                .map(|((feature, body), mesh)| cadio_exchange::ThreeMfObject {
+                    id: feature.id.clone(),
+                    body,
+                    color_srgb: None,
+                    mesh: Some(mesh),
+                })
+                .collect();
+            let items: Vec<cadio_exchange::ThreeMfItem> = visible_bodies
+                .iter()
+                .enumerate()
+                .map(|(object_index, (feature, _))| cadio_exchange::ThreeMfItem {
+                    object_index,
+                    placement: feature.placement.to_occurrence_placement(),
+                })
+                .collect();
+            let bytes = cadio_exchange::write_3mf_bytes(&objects, &items, unit, tol)
+                .map_err(|err| err.to_string())?;
+            let byte_len = bytes.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "base64",
+                data: encode_base64(&bytes),
+                byte_len,
+            })
+        }
+        WebExportFormat::Glb => {
+            if visible_bodies.is_empty() {
+                return Err("there is no visible body to export as GLB".to_owned());
+            }
+            let mut mesh_objects = Vec::with_capacity(visible_bodies.len());
+            let mut nodes = Vec::with_capacity(visible_bodies.len());
+            for (index, (feature, body)) in visible_bodies.iter().enumerate() {
+                let triangles =
+                    cadio_kernel::tessellate(body, tol).map_err(|err| err.to_string())?;
+                mesh_objects.push(cadio_exchange::GltfMeshObject {
+                    name: feature.id.clone(),
+                    triangles,
+                    material: 0,
+                });
+                nodes.push(cadio_exchange::GltfNode {
+                    name: feature.name.clone(),
+                    mesh: index,
+                    placement: feature.placement.to_occurrence_placement(),
+                });
+            }
+            let materials = [cadio_exchange::GltfMaterial::default()];
+            let bytes = cadio_exchange::write_glb_bytes(&mesh_objects, &nodes, &materials, unit)
+                .map_err(|err| err.to_string())?;
+            let byte_len = bytes.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "base64",
+                data: encode_base64(&bytes),
+                byte_len,
+            })
+        }
+        WebExportFormat::Svg => {
+            if visible_bodies.is_empty() {
+                return Err("there is no visible body to export as SVG".to_owned());
+            }
+            let mut drawing_view = crate::drawing::DrawingViewState::new();
+            let drawing = drawing_view.drawing_for_session(session);
+            let svg = cadio_exchange::svg_engineering_drawing(drawing, unit);
+            let byte_len = svg.len();
+            Ok(DownloadPayload {
+                filename: format!("{stem}.{}", format.extension()),
+                mime: format.mime().to_owned(),
+                encoding: "utf8",
+                data: svg,
+                byte_len,
+            })
+        }
+    }
+}
+
+/// Apply an inbound host event from the browser page (`cadio.open_example`, `cadio.open_text`,
+/// `cadio.export`, `cadio.theme`) to `workbench`. Returns an optional download payload to emit.
+pub fn handle_web_host_event(
+    workbench: &mut state::Workbench,
+    event: &str,
+    payload: &Value,
+) -> Result<Option<DownloadPayload>, String> {
+    match event {
+        "cadio.open_example" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("motor_plate");
+            open_embedded_example(workbench, id)?;
+            Ok(None)
+        }
+        "cadio.open_text" => {
+            let filename = payload
+                .get("filename")
+                .and_then(Value::as_str)
+                .unwrap_or("document.cadio");
+            let text = payload.get("text").and_then(Value::as_str).ok_or_else(|| {
+                "cadio.open_text payload requires a string `text` field".to_owned()
+            })?;
+            open_in_memory_text(workbench, filename, text)?;
+            Ok(None)
+        }
+        "cadio.export" => {
+            let raw = payload
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("cadio");
+            let format = WebExportFormat::parse(raw)
+                .ok_or_else(|| format!("unsupported web export format `{raw}`"))?;
+            let download = export_session_download(workbench.session(), format)?;
+            workbench.status = format!("Exported {} ({} B)", download.filename, download.byte_len);
+            Ok(Some(download))
+        }
+        "cadio.theme" => {
+            if let Some(dark) = payload.get("dark").and_then(Value::as_bool) {
+                workbench.follow_system = false;
+                workbench.dark = dark;
+            }
+            Ok(None)
+        }
+        other => Err(format!("unrecognized web host event `{other}`")),
+    }
+}
+
+/// Root NSH component mounted by `nsh-platform-web` in the browser.
+#[component]
+pub fn WebWorkbenchRoot(_props: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+    nsh_ui_sdk::provide_layer_stack();
+    let bridge = nsh_ui_sdk::use_live_agent_bridge().with_actor(super::cadio_agent_actor());
+    let mut workbench = state::Workbench::at_start();
+    workbench.attach_sdk_bridge(bridge);
+    workbench.follow_system = true;
+    workbench.system_dark = nsh_core::element::dark();
+    workbench.dark = workbench.system_dark;
+
+    let state = Rc::new(RefCell::new(workbench));
+    let changed = signal(0_u64);
+
+    for event_name in [
+        "cadio.open_example",
+        "cadio.open_text",
+        "cadio.export",
+        "cadio.theme",
+    ] {
+        let state = state.clone();
+        on_host_event(event_name, move |payload| {
+            let outcome = {
+                let mut wb = state.borrow_mut();
+                handle_web_host_event(&mut wb, event_name, payload)
+            };
+            match outcome {
+                Ok(Some(download)) => emit_download(&download),
+                Ok(None) => {}
+                Err(error) => {
+                    state.borrow_mut().status = error;
+                }
+            }
+            changed.update(|v| *v = v.wrapping_add(1));
+        });
+    }
+
+    host_post(
+        "cadio.ready",
+        json!({
+            "examples": WEB_EXAMPLES.iter().map(|e| json!({
+                "id": e.id,
+                "title": e.title,
+                "format": e.format.badge(),
+            })).collect::<Vec<_>>(),
+        }),
+    );
+
+    super::native_workbench(state, changed)
+}
+
+/// Build the NSH `Root` descriptor for Cadio's browser WebAssembly host.
+pub fn web_root() -> nsh_core::element::Root {
+    nsh_core::element::Root::new::<WebWorkbenchRoot>(|| ())
+        .tokens(crate::theme::nsh::default_tokens())
+        .app_id("systems.thinksmart.cadio")
+        .capabilities_json(
+            r#"{"clipboard":true,"host":["cadio.download","cadio.request_open","cadio.ready"]}"#,
+        )
+}
+
+/// Register Cadio's pure-Rust UI sets and [`web_root`] with `nsh-platform-web`.
+#[cfg(all(feature = "nsh-web", target_arch = "wasm32"))]
+pub fn register_web_app() {
+    nsh_platform_web::set_ui_sets(vec![nsh_base::registry()]);
+    nsh_platform_web::set_root(web_root);
+}
+
+#[cfg(all(feature = "nsh-web", target_arch = "wasm32"))]
+nsh_platform_web::rust_app!(vec![nsh_base::registry()], web_root());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_nsh::state::Workbench;
+
+    #[test]
+    fn embedded_examples_load_motor_plate_and_two_plates_without_disk() {
+        let mut wb = Workbench::at_start();
+        let title = open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
+        assert_eq!(title, "Motor plate");
+        assert!(!wb.start);
+        assert_eq!(wb.session().features().len(), 1);
+        assert!(
+            wb.session()
+                .computed_features()
+                .iter()
+                .any(|f| f.body.is_some()),
+            "embedded motor_plate must materialize its drilled plate body"
+        );
+        assert_eq!(wb.session().evaluated_parameters().get("bore"), Some(&21.0));
+
+        let mut step_wb = Workbench::at_start();
+        let step_title =
+            open_embedded_example(&mut step_wb, "two_plates").expect("load two_plates");
+        assert_eq!(step_title, "Two plates");
+        assert!(!step_wb.start);
+        assert!(
+            step_wb
+                .session()
+                .computed_features()
+                .iter()
+                .any(|f| f.body.is_some()),
+            "embedded STEP assembly must materialize visible bodies"
+        );
+    }
+
+    #[test]
+    fn in_memory_exports_serialize_cadio_step_stl_3mf_glb_and_svg() {
+        let mut wb = Workbench::at_start();
+        open_embedded_example(&mut wb, "motor_plate").expect("load motor_plate");
+
+        let cadio = export_session_download(wb.session(), WebExportFormat::Cadio).expect("cadio");
+        assert_eq!(cadio.encoding, "utf8");
+        assert!(cadio.filename.ends_with(".cadio"));
+        assert!(cadio.data.contains("# cadio-document"));
+
+        let step = export_session_download(wb.session(), WebExportFormat::Step).expect("step");
+        assert_eq!(step.encoding, "utf8");
+        assert!(step.filename.ends_with(".step"));
+        assert!(step.data.contains("ISO-10303-21;"));
+
+        let stl = export_session_download(wb.session(), WebExportFormat::Stl).expect("stl");
+        assert_eq!(stl.encoding, "utf8");
+        assert!(stl.filename.ends_with(".stl"));
+        assert!(stl.data.contains("facet normal"));
+
+        let threemf = export_session_download(wb.session(), WebExportFormat::ThreeMf).expect("3mf");
+        assert_eq!(threemf.encoding, "base64");
+        assert!(threemf.filename.ends_with(".3mf"));
+        let decoded_3mf = crate::agent::decode_base64(&threemf.data).expect("valid 3mf base64");
+        assert_eq!(decoded_3mf.len(), threemf.byte_len);
+        assert!(decoded_3mf.starts_with(b"PK\x03\x04"));
+
+        let glb = export_session_download(wb.session(), WebExportFormat::Glb).expect("glb");
+        assert_eq!(glb.encoding, "base64");
+        assert!(glb.filename.ends_with(".glb"));
+        let decoded_glb = crate::agent::decode_base64(&glb.data).expect("valid glb base64");
+        assert_eq!(decoded_glb.len(), glb.byte_len);
+        assert!(decoded_glb.starts_with(b"glTF"));
+
+        let svg = export_session_download(wb.session(), WebExportFormat::Svg).expect("svg");
+        assert_eq!(svg.encoding, "utf8");
+        assert!(svg.filename.ends_with(".svg"));
+        assert!(svg.data.contains("<svg"));
+    }
+
+    #[test]
+    fn host_events_dispatch_examples_in_memory_rust_dsl_exports_and_theme() {
+        let mut wb = Workbench::at_start();
+
+        assert!(
+            handle_web_host_event(&mut wb, "cadio.open_example", &json!({ "id": "l_bracket" }))
+                .expect("open l_bracket")
+                .is_none()
+        );
+        assert!(!wb.start);
+
+        let dl = handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "step" }))
+            .expect("export step")
+            .expect("download payload");
+        assert!(dl.filename.ends_with(".step"));
+        assert!(dl.data.contains("ISO-10303-21;"));
+
+        let rust_dsl = "\
+use cadio_design::prelude::*;
+
+pub fn bracket() -> Part {
+    Part::new(\"bracket\")
+        .box_(\"body\", 20.0.mm(), 10.0.mm(), 5.0.mm(), 5.0.mm())
+}
+";
+        handle_web_host_event(
+            &mut wb,
+            "cadio.open_text",
+            &json!({ "filename": "bracket.rs", "text": rust_dsl }),
+        )
+        .expect("open rust dsl");
+        let saved_rs =
+            handle_web_host_event(&mut wb, "cadio.export", &json!({ "format": "cadio" }))
+                .expect("export rust source")
+                .expect("download payload");
+        assert!(saved_rs.filename.ends_with(".rs"));
+        assert!(saved_rs.data.contains("Part::new(\"bracket\")"));
+
+        handle_web_host_event(&mut wb, "cadio.theme", &json!({ "dark": false }))
+            .expect("switch to light theme");
+        assert!(!wb.dark);
+        assert!(!wb.follow_system);
+    }
+}

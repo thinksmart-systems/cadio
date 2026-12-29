@@ -54,7 +54,9 @@ struct Tab {
 
 #[derive(Clone, Copy)]
 pub(super) struct SaveTarget {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     tab: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     document_generation: u64,
 }
 
@@ -357,6 +359,7 @@ impl Workbench {
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.tabs[self.active].session
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn take_agent_request(&mut self) -> Option<bool> {
         self.session_mut().take_agent_request()
     }

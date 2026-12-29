@@ -522,7 +522,7 @@ impl Session {
         let fillet = self.document.features[index].fillet.clone();
         let top = self.document.features[index].top_fillet;
         let four = self.document.features[index].four_edge;
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let body = self.rounded_body(&mut next_recipe, fillet, top, four, false)?;
 
         let updated = self.commit_body_edit(index, body, None, |feature| {

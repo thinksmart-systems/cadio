@@ -213,6 +213,107 @@ impl Session {
         id
     }
 
+    /// Import a single STEP solid directly from UTF-8 STEP text without filesystem access.
+    ///
+    /// Used by the browser WebAssembly host for embedded examples and in-memory file uploads.
+    pub fn import_step_text_with_report(
+        &mut self,
+        label: &str,
+        text: &str,
+    ) -> Result<(Feature, cadio_exchange::StepImportReport), String> {
+        let (body, report, imported_pmi) = cadio_exchange::step::parse_step_with_imported_pmi(text)
+            .map_err(|error| match error {
+                cadio_exchange::StepError::IsAssembly => {
+                    format!("{label}: use assembly import to retain placed instances")
+                }
+                other => format!("{label}: {other}"),
+            })?;
+        if report.unit != self.unit() {
+            return Err(format!(
+                "{label} is in {} and the document is in {}: importing across units needs a \
+                 conversion this reader does not have",
+                report.unit.as_str(),
+                self.unit().as_str()
+            ));
+        }
+        let prepared_pmi = if imported_pmi.pmi.is_empty() {
+            None
+        } else {
+            Some(self.prepare_imported_step_pmi(imported_pmi)?)
+        };
+        let recipe = Recipe::new("doc.import_step", serde_json::json!({ "path": label }));
+        self.checkpoint();
+        let display_name = links::file_label(std::path::Path::new(label));
+        let id = self.push_feature(recipe, body, Some(format!("Imported {display_name}")));
+        if let Some(mut prepared) = prepared_pmi {
+            prepared.rebind_local_body(&id);
+            self.apply_imported_step_pmi(prepared.pmi);
+        }
+        let feature = self
+            .document_feature(&id)
+            .cloned()
+            .ok_or_else(|| "the imported body vanished".to_owned())?;
+        Ok((feature, report))
+    }
+
+    /// Import a multi-part STEP assembly directly from UTF-8 STEP text without filesystem access.
+    pub fn import_assembly_text(
+        &mut self,
+        label: &str,
+        text: &str,
+    ) -> Result<Vec<Feature>, String> {
+        let assembly = cadio_exchange::step::parse_assembly(text)
+            .map_err(|error| format!("{label}: {error}"))?;
+        if assembly.unit != self.unit() {
+            return Err(format!(
+                "{label} is in {} and the document is in {}: importing across units needs a \
+                 conversion this reader does not have",
+                assembly.unit.as_str(),
+                self.unit().as_str()
+            ));
+        }
+        if assembly.instances.is_empty() {
+            return Err(format!(
+                "{label} states no instance, so there is no part to place"
+            ));
+        }
+        self.checkpoint();
+        let mut made = Vec::new();
+        let mut definitions = std::collections::BTreeMap::new();
+        let scope = format!("import:{}", self.document.next_feature);
+        let inputs: std::sync::Arc<[Input]> = std::sync::Arc::from([]);
+        for mut instance in assembly.instances {
+            links::mount(&mut instance.parents, Default::default(), &scope);
+            let def = definitions
+                .entry(instance.product_id.clone())
+                .or_insert_with(|| {
+                    let id = self.imported_definition(
+                        "doc.import_assembly",
+                        label,
+                        &instance.product_id,
+                        instance.name,
+                        instance.body,
+                        inputs.clone(),
+                    );
+                    if let Some(added) = self.document_feature(&id) {
+                        made.push(added.clone());
+                    }
+                    id
+                });
+            let at = instance.placement;
+            let placed = self.occurrence_inner(
+                def,
+                Placement::from_degrees(at.x, at.y, at.z, at.spin, at.tilt, at.roll),
+                1,
+                None,
+                false,
+                &instance.parents,
+            )?;
+            made.push(placed.clone());
+        }
+        Ok(made)
+    }
+
     /// Read one definition per STEP product and one occurrence per placed instance.
     ///
     /// Keep each definition hidden and let its placed occurrences drive the bill of materials.

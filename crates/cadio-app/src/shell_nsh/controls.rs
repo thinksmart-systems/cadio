@@ -849,30 +849,59 @@ pub(super) fn workbench_with_camera(
         changed.get();
         let target = w.state.with(|s| s.borrow_mut().save_picker.take());
         if let Some(target) = target {
-            if let Err(reason) = super::native_panel::guard_save_panel() {
-                w.state.with(|s| s.borrow_mut().status = reason);
-                w.notify();
-                return;
-            }
-            spawn(async move {
-                match super::native_panel::save_file(
-                    file_dialog()
-                        .file_name("Untitled.cadio")
-                        .filter(FileFilter::new("Cadio document", ["cadio"])),
-                )
-                .await
-                {
-                    Ok(Some(path)) => w.state.with(|s| {
-                        let mut s = s.borrow_mut();
-                        if let Err(e) = s.save_at(target, &path) {
-                            s.status = e.to_string();
-                        }
-                    }),
-                    Err(e) => w.state.with(|s| s.borrow_mut().status = e),
-                    Ok(None) => {}
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = target;
+                let outcome = w.state.with(|s| {
+                    let wb = s.borrow();
+                    super::web::export_session_download(
+                        wb.session(),
+                        super::web::WebExportFormat::Cadio,
+                    )
+                });
+                match outcome {
+                    Ok(download) => {
+                        super::web::emit_download(&download);
+                        w.state.with(|s| {
+                            s.borrow_mut().status = format!(
+                                "Downloaded {} ({} B)",
+                                download.filename, download.byte_len
+                            );
+                        });
+                    }
+                    Err(error) => {
+                        w.state.with(|s| s.borrow_mut().status = error);
+                    }
                 }
                 w.notify();
-            });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if let Err(reason) = super::native_panel::guard_save_panel() {
+                    w.state.with(|s| s.borrow_mut().status = reason);
+                    w.notify();
+                    return;
+                }
+                spawn(async move {
+                    match super::native_panel::save_file(
+                        file_dialog()
+                            .file_name("Untitled.cadio")
+                            .filter(FileFilter::new("Cadio document", ["cadio"])),
+                    )
+                    .await
+                    {
+                        Ok(Some(path)) => w.state.with(|s| {
+                            let mut s = s.borrow_mut();
+                            if let Err(e) = s.save_at(target, &path) {
+                                s.status = e.to_string();
+                            }
+                        }),
+                        Err(e) => w.state.with(|s| s.borrow_mut().status = e),
+                        Ok(None) => {}
+                    }
+                    w.notify();
+                });
+            }
         }
     });
     // Keys bound with on_key_with belong to their scope. Unmount that scope
@@ -891,25 +920,37 @@ pub(super) fn workbench_with_camera(
         changed.get();
         let pending = w.state.with(|s| std::mem::take(&mut s.borrow_mut().picker));
         if pending {
-            if let Err(reason) = super::native_panel::guard_open_panel() {
-                w.state.with(|s| s.borrow_mut().status = reason);
+            #[cfg(target_arch = "wasm32")]
+            {
+                super::web::request_browser_open();
+                w.state.with(|s| {
+                    s.borrow_mut().status =
+                        "Select a .cadio, .step, or .rs file in the browser picker".into();
+                });
                 w.notify();
-                return;
             }
-            spawn(async move {
-                match super::native_panel::open_files(file_dialog()).await {
-                    Ok(paths) if !paths.is_empty() => batch(|| {
-                        for path in paths {
-                            let _ = w.run("ui.open_tab", json!({"path":path}));
-                        }
-                    }),
-                    Ok(_) => {}
-                    Err(e) => {
-                        w.state.with(|s| s.borrow_mut().status = e);
-                        w.notify();
-                    }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if let Err(reason) = super::native_panel::guard_open_panel() {
+                    w.state.with(|s| s.borrow_mut().status = reason);
+                    w.notify();
+                    return;
                 }
-            });
+                spawn(async move {
+                    match super::native_panel::open_files(file_dialog()).await {
+                        Ok(paths) if !paths.is_empty() => batch(|| {
+                            for path in paths {
+                                let _ = w.run("ui.open_tab", json!({"path":path}));
+                            }
+                        }),
+                        Ok(_) => {}
+                        Err(e) => {
+                            w.state.with(|s| s.borrow_mut().status = e);
+                            w.notify();
+                        }
+                    }
+                });
+            }
         }
     });
     fn watch_state<T: PartialEq + Clone + 'static>(w: Window, f: fn(&Workbench) -> T) -> Memo<T> {

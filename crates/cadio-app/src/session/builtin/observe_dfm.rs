@@ -11,6 +11,7 @@ use crate::session::Session;
 use crate::session::command::CommandError;
 
 /// Canonical `LintFinding::code` values produced by DFM checks.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) const DFM_FINDING_CODES: &[&str] = &[
     "overhang_violation",
     "print_clearance_violation",
@@ -21,6 +22,7 @@ pub(crate) const DFM_FINDING_CODES: &[&str] = &[
 ];
 
 /// Return `true` if `code` is a DFM finding emitted by `observe.lint`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn is_dfm_finding_code(code: &str) -> bool {
     DFM_FINDING_CODES.contains(&code)
 }

@@ -1,8 +1,11 @@
 //! Installed windows check in the background. Only an explicit press installs the indicated release.
 use nsh_core::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
 use nsh_ui_sdk::{ButtonPartsConfig, use_button_parts};
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, PartialEq)]
 enum Status {
     Idle,
@@ -11,6 +14,7 @@ enum Status {
     Done(String),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Status {
     fn label(&self) -> String {
         match self {
@@ -22,6 +26,7 @@ impl Status {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn update(release: Option<(String, String)>, passive: bool) -> Result<Status, String> {
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cli = Command::new(binary);
@@ -60,6 +65,7 @@ fn update(release: Option<(String, String)>, passive: bool) -> Result<Status, St
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn start(status: Signal<Status>, passive: bool) {
     let release = match status.get_untracked() {
         Status::Busy(_) => return,
@@ -90,26 +96,37 @@ fn start(status: Signal<Status>, passive: bool) {
 
 #[derive(Clone, Copy)]
 pub(super) struct Updater {
+    #[cfg(not(target_arch = "wasm32"))]
     status: Signal<Status>,
+    #[cfg(not(target_arch = "wasm32"))]
     installed: bool,
 }
 impl Updater {
     pub(super) fn new() -> Self {
-        let status = signal(Status::Idle);
-        let installed = crate::distribution::is_installed();
-        let flag = |name| {
-            std::env::var(name).is_ok_and(|v| {
-                !v.trim().is_empty() && v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false")
-            })
-        };
-        if crate::distribution::is_public_install()
-            && !cfg!(test)
-            && !flag("CI")
-            && !flag("CADIO_NO_UPDATE_CHECK")
+        #[cfg(target_arch = "wasm32")]
         {
-            start(status, true);
+            Self {}
         }
-        Self { status, installed }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let status = signal(Status::Idle);
+            let installed = crate::distribution::is_installed();
+            let flag = |name| {
+                std::env::var(name).is_ok_and(|v| {
+                    !v.trim().is_empty()
+                        && v.trim() != "0"
+                        && !v.trim().eq_ignore_ascii_case("false")
+                })
+            };
+            if crate::distribution::is_public_install()
+                && !cfg!(test)
+                && !flag("CI")
+                && !flag("CADIO_NO_UPDATE_CHECK")
+            {
+                start(status, true);
+            }
+            Self { status, installed }
+        }
     }
     #[cfg(target_os = "macos")]
     pub(super) fn installed(self) -> bool {
@@ -160,31 +177,39 @@ impl Updater {
         ink: impl Fn() -> AdaptiveColor + Copy + 'static,
         size: f32,
     ) -> View {
-        if !self.installed {
-            return view();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (ink, size);
+            view()
         }
-        let status = self.status;
-        let parts = use_button_parts(
-            ButtonPartsConfig::new("cadio.updates", "Check for updates", move || {
-                start(status, false);
-                Ok(())
-            })
-            .disabled_fn(move || matches!(status.get(), Status::Busy(_))),
-        );
-        let trigger = parts
-            .bind_trigger(view().test_id("updates"))
-            .label(move || status.get().label())
-            .child(
-                text(move || status.get().label())
-                    .text_color(ink)
-                    .text_size(px(size)),
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.installed {
+                return view();
+            }
+            let status = self.status;
+            let parts = use_button_parts(
+                ButtonPartsConfig::new("cadio.updates", "Check for updates", move || {
+                    start(status, false);
+                    Ok(())
+                })
+                .disabled_fn(move || matches!(status.get(), Status::Busy(_))),
             );
-        view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(7.))
-            .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
-            .child(trigger)
+            let trigger = parts
+                .bind_trigger(view().test_id("updates"))
+                .label(move || status.get().label())
+                .child(
+                    text(move || status.get().label())
+                        .text_color(ink)
+                        .text_size(px(size)),
+                );
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.))
+                .child(view().w(px(1.)).h(px(12.)).bg(crate::theme::nsh::border))
+                .child(trigger)
+        }
     }
 }

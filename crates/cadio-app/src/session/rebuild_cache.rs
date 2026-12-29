@@ -10,9 +10,9 @@
 //! bounds, and clash/interference verdicts as a clean full-document replay. Any corrupted,
 //! mismatched, or missing cache key triggers clean recomputation or full-replay fallback.
 
+use crate::time::Instant;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
 
 use cadio_model::{Document, Record};
 

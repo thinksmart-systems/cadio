@@ -1,0 +1,10 @@
+# Tasks: Deliver Full Cadio WebAssembly Host on `nsh-platform-web`
+
+- [x] Author OpenSpec proposal, design, tasks, and `cad-desktop-shell` delta specification (`openspec/changes/deliver-cadio-web-nsh/`) and verify `just spec-check`.
+- [x] Add target-scoped `wasm32` dependencies (`nsh-platform-web = "=0.11.0"`, `web-time`, `getrandom` `wasm_js`) and `nsh-web` feature in `crates/cadio-app/Cargo.toml` without modifying core crate dependencies; tighten `scripts/check-rust-architecture.sh` to guard core crates against web-host crates.
+- [x] Add `crates/cadio-app/src/time.rs` (`std::time` on native, `web_time` on `wasm32`) and replace runtime-panicking `std::time::{Instant, SystemTime}` sites across `cadio-app`.
+- [x] Cleanly gate native-only modules in `crates/cadio-app` (`agent_cli`, `distribution`, `eval_cli`, `git_merge`, `lsp`, `mcp`, `mcp_facade`, local IPC/socket transport, `alan-app-sdk`/`tokio`, `std::thread` offload workers, hardware ray-query pipelines, disk-backed `StreamingSessionCache`, OS modal file dialogs) behind `#[cfg(not(target_arch = "wasm32"))]`.
+- [x] Implement `crates/cadio-app/src/shell_nsh/web.rs` mounting the real Focus UI + `wgpu` 3D viewport via `nsh-platform-web`, embedded example catalog (`Motor plate`, `Two plates`, `L-Bracket`, etc.), in-memory STEP/STL/3MF/CADIO/SVG export serialization, and NSH host download/import event bridge.
+- [x] Add unit tests covering the embedded example catalog, in-memory export serialization, and web host event/download payloads.
+- [x] Add `just web-check` and `just web-build` recipes in `justfile`, plus optional browser harness integration in `website/` without breaking `pnpm build` or `pnpm test`.
+- [x] Run full offline verification suite (`fmt-check`, `source-size`, `arch-check`, `deterministic-collections`, `ui-tokens`, `ui-type`, `ui-layering`, `test-layout`, `spec-check`, `governance-test`, `ast-check`, `deny`, `clippy`, `doc-check`, `wasm-check`, `web-check`, `test-fast`, `website` build/test) and confirm zero warnings and zero regressions.

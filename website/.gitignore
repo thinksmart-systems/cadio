@@ -3,3 +3,6 @@ dist/
 .ssr/
 .cloudflare/
 .wrangler/
+public/app/*.wasm
+public/app/nsh.js
+public/app/nsh-bindgen.js

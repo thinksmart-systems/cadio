@@ -620,7 +620,7 @@ impl Session {
                     bindings: eval_bindings,
                 });
             }
-            let started = std::time::Instant::now();
+            let started = crate::time::Instant::now();
             let mut replayed =
                 program::rebuild(registry, &doc, self).map_err(|err| err.to_string())?;
             replayed.document.parameters = doc.parameters;

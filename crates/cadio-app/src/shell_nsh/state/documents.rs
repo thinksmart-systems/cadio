@@ -53,6 +53,44 @@ impl Workbench {
         }
     }
 
+    /// Load a STEP part or assembly directly from UTF-8 text without touching the host filesystem.
+    pub(in crate::shell_nsh) fn open_step_text(
+        &mut self,
+        label: &str,
+        text: &str,
+    ) -> Result<(), CommandError> {
+        let mut candidate = Session::new();
+        match candidate.import_step_text_with_report(label, text) {
+            Ok(_) => {}
+            Err(_)
+                if matches!(
+                    cadio_exchange::step::parse_step_with_report(text),
+                    Err(cadio_exchange::StepError::IsAssembly)
+                ) =>
+            {
+                candidate
+                    .import_assembly_text(label, text)
+                    .map_err(refusal)?;
+            }
+            Err(error) => return Err(refusal(error)),
+        }
+        let stem = Path::new(label)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Imported STEP");
+        candidate.set_name(stem.to_owned());
+        let tab = &mut self.tabs[self.active];
+        tab.session = candidate;
+        tab.document_generation = tab.document_generation.wrapping_add(1);
+        tab.panels.motor = false;
+        tab.fit_pending = true;
+        self.start = false;
+        self.dismiss();
+        self.fit_open_document();
+        Ok(())
+    }
+
     pub(in crate::shell_nsh) fn document_origin(&self) -> (u64, u64) {
         (
             self.active_tab_id(),
@@ -115,6 +153,7 @@ impl Workbench {
     }
 
     /// A path chosen for one document can never save a replacement.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::shell_nsh) fn save_at(
         &mut self,
         target: SaveTarget,

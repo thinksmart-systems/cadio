@@ -31,6 +31,7 @@ pub const DEFAULT_STREAMING_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 /// automatically route through [`StreamingSessionCache`] instead of eager `SceneEntity` expansion.
 pub const LARGE_ASSEMBLY_STREAMING_THRESHOLD: usize = 1_000;
 
+#[cfg(not(target_arch = "wasm32"))]
 static NEXT_LIVE_CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Live session-owned streaming cache state (automatically cleans up its temp cache directory).
@@ -730,10 +731,19 @@ impl Session {
 
     /// Whether this live session exceeds [`LARGE_ASSEMBLY_STREAMING_THRESHOLD`] and should route
     /// world bounds, picking, and capture through [`StreamingSessionCache`].
+    ///
+    /// Disk-backed out-of-core streaming is explicitly disabled on `wasm32-unknown-unknown`.
     pub fn large_assembly_streaming_active(&self) -> bool {
-        self.view.explode == 0.0
-            && self.pending.is_none()
-            && self.active_occurrence_count() >= LARGE_ASSEMBLY_STREAMING_THRESHOLD
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.view.explode == 0.0
+                && self.pending.is_none()
+                && self.active_occurrence_count() >= LARGE_ASSEMBLY_STREAMING_THRESHOLD
+        }
     }
 
     /// Whether the session's lazy [`StreamingSessionCache`] has been initialized.
@@ -781,21 +791,35 @@ impl Session {
         &self,
         f: impl FnOnce(&mut StreamingSessionCache) -> R,
     ) -> Result<R, CacheError> {
-        let mut guard = self.streaming_cache.borrow_mut();
-        let state = match guard.as_mut() {
-            Some(state) => state,
-            None => {
-                let seq = NEXT_LIVE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let dir = std::env::temp_dir()
-                    .join(format!("cadio-live-stream-{}-{seq}", std::process::id()));
-                let cache = StreamingSessionCache::new(&dir, DEFAULT_STREAMING_BUDGET_BYTES)?;
-                guard.insert(SessionStreamingState {
-                    cache,
-                    owned_temp_dir: Some(dir),
-                })
-            }
-        };
-        Ok(f(&mut state.cache))
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = f;
+            Err(CacheError::Io {
+                path: PathBuf::new(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "disk-backed StreamingSessionCache is not supported on wasm32",
+                ),
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut guard = self.streaming_cache.borrow_mut();
+            let state = match guard.as_mut() {
+                Some(state) => state,
+                None => {
+                    let seq = NEXT_LIVE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let dir = std::env::temp_dir()
+                        .join(format!("cadio-live-stream-{}-{seq}", std::process::id()));
+                    let cache = StreamingSessionCache::new(&dir, DEFAULT_STREAMING_BUDGET_BYTES)?;
+                    guard.insert(SessionStreamingState {
+                        cache,
+                        owned_temp_dir: Some(dir),
+                    })
+                }
+            };
+            Ok(f(&mut state.cache))
+        }
     }
 
     fn streaming_sync_viewport(&self) -> Viewport {

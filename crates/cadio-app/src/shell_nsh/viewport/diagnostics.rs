@@ -1,8 +1,8 @@
 //! Map a model check's result to the bodies shown by both native presenters,
 //! and record structured 120 FPS viewport frame-budget telemetry.
 use super::*;
+use crate::time::{Duration, Instant};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
 /// Target frame budget for 120 FPS rendering (8.333... ms).
 pub(super) const FRAME_BUDGET_120FPS_MS: f64 = 1_000.0 / 120.0;

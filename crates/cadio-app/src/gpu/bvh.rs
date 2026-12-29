@@ -21,6 +21,7 @@ const MAX_BVH_DEPTH: usize = 30;
 const TRAVERSAL_COST: f32 = 1.25;
 const INTERSECTION_COST: f32 = 1.0;
 /// Minimum subtree size to spawn a scoped worker thread during top-level BVH construction.
+#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SPLIT_THRESHOLD: usize = 4_096;
 /// Maximum top-level fork depth for deterministic parallel BVH building (up to 2^3 = 8 workers).
 const PARALLEL_MAX_DEPTH: usize = 3;
@@ -858,6 +859,7 @@ fn build_bvh_nodes(tris: &mut [BuildTri], par_budget: usize) -> Vec<GpuBvhNode> 
     nodes
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stitch_subtree(nodes: &mut Vec<GpuBvhNode>, slot_idx: usize, mut subtree: Vec<GpuBvhNode>) {
     if subtree.is_empty() {
         return;
@@ -995,6 +997,7 @@ fn subdivide_slice(
     nodes[node_idx].tri_count = 0;
 
     let (left_slice, right_slice) = slice.split_at_mut(mid_rel);
+    #[cfg(not(target_arch = "wasm32"))]
     if par_budget > 0
         && left_slice.len() >= PARALLEL_SPLIT_THRESHOLD
         && right_slice.len() >= PARALLEL_SPLIT_THRESHOLD
@@ -1051,6 +1054,8 @@ fn subdivide_slice(
         }
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = par_budget;
 
     subdivide_slice(
         left_child_idx,

@@ -510,7 +510,7 @@ pub(super) fn overlay(w: Window) -> View {
             if info.playing && !playback_running.get_untracked() {
                 playback_running.set(true);
                 spawn(async move {
-                    let mut last = std::time::Instant::now();
+                    let mut last = crate::time::Instant::now();
                     loop {
                         let active = w.read(|wb| {
                             let pp = wb.print_preview();
@@ -520,7 +520,7 @@ pub(super) fn overlay(w: Window) -> View {
                             playback_running.set(false);
                             break;
                         }
-                        let now = std::time::Instant::now();
+                        let now = crate::time::Instant::now();
                         let dt = now.duration_since(last).as_secs_f64();
                         last = now;
                         let next = step_progress(active.2, dt);

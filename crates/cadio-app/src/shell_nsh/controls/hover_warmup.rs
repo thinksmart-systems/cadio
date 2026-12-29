@@ -5,11 +5,9 @@
 //! same group opens with `SIBLING_DELAY` (0 ms). Leaving the group cools down
 //! after `COOLDOWN_DELAY` (400 ms) back to the initial warmup delay.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc};
+
+use crate::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
 

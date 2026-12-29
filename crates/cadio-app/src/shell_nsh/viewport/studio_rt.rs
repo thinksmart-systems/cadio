@@ -10,17 +10,17 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
 };
+
+use crate::time::{Duration, Instant};
 
 use cadio_viewer::{CameraState, Projection, RenderMode, Viewport};
 use nsh_gpu::{GpuContext, GpuFrame, GpuWaker};
 use serde_json::json;
 
-use super::{
-    Geometry, MAX_PROGRESSIVE_RT_SPP, Snapshot,
-    studio_rt_offload::{HwOffloadWorker, OffloadJob, should_use_hw_offload},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use super::studio_rt_offload::{HwOffloadWorker, OffloadJob, should_use_hw_offload};
+use super::{Geometry, MAX_PROGRESSIVE_RT_SPP, Snapshot};
 use crate::{gpu, session::CaptureStyle};
 
 /// Target GPU frame duration (160 ms) for direct same-device progressive Studio RT batches:
@@ -44,6 +44,7 @@ const MAX_INTERACTIVE_ORBIT_PIXELS_HW: u64 = 650_000;
 /// Consecutive camera-change detection window for programmatic/socket `view.orbit` streams.
 const RAPID_ORBIT_WINDOW: Duration = Duration::from_millis(250);
 /// Idle settle delay (ms) before an auto-detected rapid orbit promotes to settled 64/64 spp.
+#[cfg(not(target_arch = "wasm32"))]
 const RAPID_ORBIT_AUTO_SETTLE_MS: u64 = 180;
 
 pub(super) fn trace_rt_enabled() -> bool {
@@ -146,6 +147,7 @@ impl RtViewKey {
 enum RtBackend {
     Uninitialized,
     Direct(Box<gpu::pathtrace::StudioPathTracer>),
+    #[cfg(not(target_arch = "wasm32"))]
     HwOffload(Box<HwOffloadWorker>),
 }
 
@@ -209,6 +211,7 @@ pub(super) struct StudioRtViewport {
     last_camera_change: Option<Instant>,
     rapid_orbit_active: bool,
     last_explicit_interacting: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     offload_job_gen: u64,
     presented_gen: u64,
     in_flight: Arc<AtomicBool>,
@@ -233,6 +236,7 @@ impl StudioRtViewport {
             last_camera_change: None,
             rapid_orbit_active: false,
             last_explicit_interacting: false,
+            #[cfg(not(target_arch = "wasm32"))]
             offload_job_gen: 0,
             presented_gen: 0,
             in_flight: Arc::new(AtomicBool::new(false)),
@@ -260,15 +264,25 @@ impl StudioRtViewport {
         snapshot: &Snapshot,
     ) -> bool {
         let hw_available = match &self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
             RtBackend::HwOffload(worker) => worker.is_alive(),
             RtBackend::Direct(_) => device
                 .features()
                 .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             RtBackend::Uninitialized => {
-                device
-                    .features()
-                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-                    || (self.waker.is_some() && should_use_hw_offload(device))
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    device
+                        .features()
+                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+                        || (self.waker.is_some() && should_use_hw_offload(device))
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    device
+                        .features()
+                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+                }
             }
         };
         interactive_orbit_allowed(
@@ -347,6 +361,7 @@ impl StudioRtViewport {
         self.in_flight_since = None;
         match &mut self.backend {
             RtBackend::Direct(tracer) => tracer.reset_accumulation(),
+            #[cfg(not(target_arch = "wasm32"))]
             RtBackend::HwOffload(worker) => worker.cancel(),
             RtBackend::Uninitialized => {}
         }
@@ -370,12 +385,14 @@ impl StudioRtViewport {
         let scale = frame.scale();
         let clip_active = section_plane_active(snapshot.view.plane);
         if matches!(self.backend, RtBackend::Uninitialized) {
+            #[cfg(not(target_arch = "wasm32"))]
             if self.waker.is_some()
                 && should_use_hw_offload(frame.device())
                 && let Some(worker) = HwOffloadWorker::spawn(frame.device())
             {
                 self.backend = RtBackend::HwOffload(Box::new(worker));
-            } else {
+            }
+            if matches!(self.backend, RtBackend::Uninitialized) {
                 let hw_direct = !clip_active
                     && frame
                         .device()
@@ -394,6 +411,7 @@ impl StudioRtViewport {
 
         // If the offload worker unexpectedly exited (e.g. shared device unavailable or readback
         // failure), fall back transparently to same-device Studio RT on this render.
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(&self.backend, RtBackend::HwOffload(worker) if !worker.is_alive()) {
             let hw_direct = !clip_active
                 && frame
@@ -415,6 +433,7 @@ impl StudioRtViewport {
 
         let _ = vp;
         match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
             RtBackend::HwOffload(_) => self.render_offload(
                 frame,
                 snapshot,
@@ -437,6 +456,7 @@ impl StudioRtViewport {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     fn render_offload(
         &mut self,

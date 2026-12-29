@@ -42,6 +42,7 @@ pub(super) async fn open_file(request: FileDialog) -> Result<Option<PathBuf>, St
 ///
 /// Checks `is_agent_action_in_progress()` before invoking `open_files` so direct
 /// async callers under `with_agent_action_guard` never open a native panel.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn open_files(request: FileDialog) -> Result<Vec<PathBuf>, String> {
     guard_open_panel()?;
     request.open_files().await

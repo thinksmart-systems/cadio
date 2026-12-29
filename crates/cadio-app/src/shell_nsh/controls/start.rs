@@ -262,19 +262,75 @@ pub(super) fn page(w: Window) -> View {
         ),
         "CADIO",
     ));
-    let step = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/exchange/assembly-two-plates.step");
-    if step.is_file() {
-        list = list.child(entry(
-            button(
-                w,
-                "start:assembly",
-                "Two plates",
-                "ui.open_tab",
-                json!({"path":step}),
-            ),
-            "STEP",
-        ));
+    #[cfg(target_arch = "wasm32")]
+    {
+        for example in super::super::web::WEB_EXAMPLES
+            .iter()
+            .filter(|e| e.id != "motor_plate")
+            .take(3)
+        {
+            let id = example.id;
+            let handle_name = format!("start:example:{id}");
+            let label = example.title;
+            let action = use_button_parts(ButtonPartsConfig::new(
+                format!("cadio.{handle_name}"),
+                label.to_owned(),
+                move || {
+                    w.workbench_event(|s| {
+                        super::super::web::open_embedded_example(s, id)
+                            .map(|_| ())
+                            .map_err(crate::session::CommandError::Refused)
+                    });
+                    Ok(())
+                },
+            ));
+            let item = row()
+                .w_full()
+                .h(px(47.))
+                .overflow_hidden()
+                .items_center()
+                .gap(px(10.))
+                .px(px(5.))
+                .bg(crate::theme::nsh::card)
+                .border_b(px(1.))
+                .border_color(crate::theme::nsh::border)
+                .hover(|v| v.bg(crate::theme::nsh::secondary))
+                .child(
+                    text(label)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(t.text_body))
+                        .text_color(crate::theme::nsh::foreground),
+                );
+            list = list.child(entry(
+                named(
+                    w,
+                    handle_name,
+                    Some("system.press".into()),
+                    None,
+                    action.bind_trigger(item),
+                ),
+                example.format.badge(),
+            ));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let step = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/exchange/assembly-two-plates.step");
+        if step.is_file() {
+            list = list.child(entry(
+                button(
+                    w,
+                    "start:assembly",
+                    "Two plates",
+                    "ui.open_tab",
+                    json!({"path":step}),
+                ),
+                "STEP",
+            ));
+        }
     }
     let content = if narrow {
         col().gap(px(24.)).items_center()

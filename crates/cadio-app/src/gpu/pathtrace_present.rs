@@ -8,12 +8,14 @@ use super::pathtrace_gbuffer::PtUniforms;
 use super::pathtrace_svgf::CameraProjectionBasis;
 use super::srgb_byte_to_linear;
 use crate::session::CaptureStyle;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::time::{Duration, Instant};
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
-use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt as _;
 
 const RT_BLIT_WGSL: &str = r#"
@@ -278,118 +280,126 @@ impl Rgba8Readback {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        mut encoder: wgpu::CommandEncoder,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
         dst_rgba: &mut Vec<u8>,
     ) -> bool {
-        let unpadded = width * 4;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let needs_alloc = !matches!(
-            self.buf,
-            Some((w, h, bpr, _)) if w == width && h == height && bpr == bytes_per_row
-        );
-        if needs_alloc {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cadio rt progressive readback"),
-                size: u64::from(bytes_per_row) * u64::from(height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            self.buf = Some((width, height, bytes_per_row, buf));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (device, queue, encoder, texture, width, height, dst_rgba);
+            false
         }
-        let Some((_, _, bpr, readback)) = self.buf.as_ref() else {
-            return false;
-        };
-        let bpr = *bpr;
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bpr),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let _submission = queue.submit(Some(encoder.finish()));
-
-        // 0 = pending, 1 = mapped ok, 2 = map error.
-        let mapped_state = Arc::new(AtomicU8::new(0));
-        let state_cb = Arc::clone(&mapped_state);
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            state_cb.store(if res.is_ok() { 1 } else { 2 }, Ordering::Release);
-        });
-        // Wait with `submission_index: None` so `map_async` callbacks attached after a concurrent
-        // thread's queue submission on the shared device are always pumped before returning.
-        // Software adapters (Windows WARP / Linux lavapipe) run the full trace + GPU U-Net
-        // denoiser on CPU and can legitimately take >10s on loaded CI runners.
-        let readback_timeout = if super::is_software_adapter() {
-            Duration::from_secs(60)
-        } else {
-            Duration::from_secs(10)
-        };
-        let deadline = Instant::now() + readback_timeout;
-        let mut empty_polls: u32 = 0;
-        while mapped_state.load(Ordering::Acquire) == 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let unpadded = width * 4;
+            let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let needs_alloc = !matches!(
+                self.buf,
+                Some((w, h, bpr, _)) if w == width && h == height && bpr == bytes_per_row
+            );
+            if needs_alloc {
+                let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cadio rt progressive readback"),
+                    size: u64::from(bytes_per_row) * u64::from(height),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                self.buf = Some((width, height, bytes_per_row, buf));
+            }
+            let Some((_, _, bpr, readback)) = self.buf.as_ref() else {
+                return false;
             };
-            match device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(remaining),
-            }) {
-                Ok(status) => {
-                    if mapped_state.load(Ordering::Acquire) == 0 {
-                        let _ = device.poll(wgpu::PollType::Poll);
-                    }
-                    if mapped_state.load(Ordering::Acquire) == 0
-                        && matches!(status, wgpu::PollStatus::QueueEmpty)
-                    {
-                        empty_polls += 1;
-                        if empty_polls >= 2 {
-                            break;
-                        }
-                        std::thread::yield_now();
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        if mapped_state.load(Ordering::Acquire) != 1 {
-            self.buf = None;
-            return false;
-        }
+            let bpr = *bpr;
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let _submission = queue.submit(Some(encoder.finish()));
 
-        let total_bytes = (unpadded as usize) * (height as usize);
-        dst_rgba.clear();
-        dst_rgba.reserve(total_bytes);
-        if let Ok(mapped) = slice.get_mapped_range() {
-            if bpr == unpadded {
-                dst_rgba.extend_from_slice(&mapped[..total_bytes]);
+            // 0 = pending, 1 = mapped ok, 2 = map error.
+            let mapped_state = Arc::new(AtomicU8::new(0));
+            let state_cb = Arc::clone(&mapped_state);
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                state_cb.store(if res.is_ok() { 1 } else { 2 }, Ordering::Release);
+            });
+            // Wait with `submission_index: None` so `map_async` callbacks attached after a concurrent
+            // thread's queue submission on the shared device are always pumped before returning.
+            // Software adapters (Windows WARP / Linux lavapipe) run the full trace + GPU U-Net
+            // denoiser on CPU and can legitimately take >10s on loaded CI runners.
+            let readback_timeout = if super::is_software_adapter() {
+                Duration::from_secs(60)
             } else {
-                for row in 0..height as usize {
-                    let start = row * (bpr as usize);
-                    dst_rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
+                Duration::from_secs(10)
+            };
+            let deadline = Instant::now() + readback_timeout;
+            let mut empty_polls: u32 = 0;
+            while mapped_state.load(Ordering::Acquire) == 0 {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                match device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(remaining),
+                }) {
+                    Ok(status) => {
+                        if mapped_state.load(Ordering::Acquire) == 0 {
+                            let _ = device.poll(wgpu::PollType::Poll);
+                        }
+                        if mapped_state.load(Ordering::Acquire) == 0
+                            && matches!(status, wgpu::PollStatus::QueueEmpty)
+                        {
+                            empty_polls += 1;
+                            if empty_polls >= 2 {
+                                break;
+                            }
+                            std::thread::yield_now();
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
+            if mapped_state.load(Ordering::Acquire) != 1 {
+                self.buf = None;
+                return false;
+            }
+
+            let total_bytes = (unpadded as usize) * (height as usize);
+            dst_rgba.clear();
+            dst_rgba.reserve(total_bytes);
+            if let Ok(mapped) = slice.get_mapped_range() {
+                if bpr == unpadded {
+                    dst_rgba.extend_from_slice(&mapped[..total_bytes]);
+                } else {
+                    for row in 0..height as usize {
+                        let start = row * (bpr as usize);
+                        dst_rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
+                    }
+                }
+            }
+            readback.unmap();
+            dst_rgba.len() == total_bytes
         }
-        readback.unmap();
-        dst_rgba.len() == total_bytes
     }
 }
 
@@ -401,55 +411,63 @@ pub(super) fn read_rgba32f_texture(
     width: u32,
     height: u32,
 ) -> Option<Vec<f32>> {
-    let unpadded = width.checked_mul(16)?;
-    let bytes_per_row =
-        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("cadio rt hdr readback"),
-        size: u64::from(bytes_per_row) * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("cadio rt hdr readback"),
-    });
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(height),
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (device, queue, texture, width, height);
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let unpadded = width.checked_mul(16)?;
+        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cadio rt hdr readback"),
+            size: u64::from(bytes_per_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cadio rt hdr readback"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
             },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit(Some(encoder.finish()));
-    let slice = readback.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let mut rgba = Vec::with_capacity((width as usize * height as usize) * 4);
-    if let Ok(mapped) = slice.get_mapped_range() {
-        for row in 0..height as usize {
-            let start = row * bytes_per_row as usize;
-            let row_bytes = &mapped[start..start + unpadded as usize];
-            for chunk in row_bytes.as_chunks::<4>().0 {
-                rgba.push(f32::from_le_bytes(*chunk));
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mut rgba = Vec::with_capacity((width as usize * height as usize) * 4);
+        if let Ok(mapped) = slice.get_mapped_range() {
+            for row in 0..height as usize {
+                let start = row * bytes_per_row as usize;
+                let row_bytes = &mapped[start..start + unpadded as usize];
+                for chunk in row_bytes.as_chunks::<4>().0 {
+                    rgba.push(f32::from_le_bytes(*chunk));
+                }
             }
         }
+        readback.unmap();
+        (rgba.len() == (width as usize * height as usize) * 4).then_some(rgba)
     }
-    readback.unmap();
-    (rgba.len() == (width as usize * height as usize) * 4).then_some(rgba)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

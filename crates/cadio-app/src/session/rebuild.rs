@@ -2,9 +2,15 @@
 //! single-slot pending coalescing, and cooperative cancellation.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::time::Duration;
+use crate::time::Instant;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -278,22 +284,35 @@ impl RebuildSink {
 }
 
 fn sleep_cancellable(sink: &RebuildSink, total_ms: u64) -> Result<(), RebuildError> {
-    if total_ms == 0 {
-        return Ok(());
-    }
-    let deadline = Instant::now() + Duration::from_millis(total_ms);
-    loop {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = total_ms;
         if sink.is_cancelled() {
             return Err(RebuildError::Cancelled {
                 generation: sink.generation(),
             });
         }
-        let now = Instant::now();
-        if now >= deadline {
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if total_ms == 0 {
             return Ok(());
         }
-        let remaining = deadline.saturating_duration_since(now);
-        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        let deadline = Instant::now() + Duration::from_millis(total_ms);
+        loop {
+            if sink.is_cancelled() {
+                return Err(RebuildError::Cancelled {
+                    generation: sink.generation(),
+                });
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
     }
 }
 
@@ -384,6 +403,7 @@ pub fn replay_document_cancellable_with_prior_scope(
     Ok(session)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct RebuildJob {
     location: super::program::ReplayLocation,
     generation: u64,
@@ -392,6 +412,7 @@ struct RebuildJob {
     cancel: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PendingSlot {
     queued: Option<RebuildJob>,
     shutdown: bool,
@@ -399,16 +420,25 @@ struct PendingSlot {
 
 /// Single-worker off-thread rebuild coordinator with monotonic generation stale-drop,
 /// latest-wins pending coalescing, and clean shutdown on drop.
+///
+/// On `wasm32-unknown-unknown`, where OS threads are unavailable, submissions execute inline
+/// and publish completions into the same event queue for [`Self::poll`].
 pub struct RebuildScheduler {
     next_generation: u64,
     latest_generation: u64,
     dropped_through: u64,
     coalesced_count: u64,
     active_cancel: Option<Arc<AtomicBool>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_slot: Arc<(Mutex<PendingSlot>, Condvar)>,
+    #[cfg(target_arch = "wasm32")]
+    events_tx: mpsc::Sender<RebuildEvent>,
+    #[cfg(target_arch = "wasm32")]
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     events_rx: mpsc::Receiver<RebuildEvent>,
     latest_progress: Option<RebuildProgress>,
     active: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     worker: Option<JoinHandle<()>>,
 }
 
@@ -430,72 +460,91 @@ impl RebuildScheduler {
     }
 
     fn spawn(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
-        let pending_slot = Arc::new((
-            Mutex::new(PendingSlot {
-                queued: None,
-                shutdown: false,
-            }),
-            Condvar::new(),
-        ));
-        let (events_tx, events_rx) = mpsc::channel::<RebuildEvent>();
-        let worker_slot = Arc::clone(&pending_slot);
-        let worker = std::thread::Builder::new()
-            .name("cadio-rebuild".to_owned())
-            .spawn(move || {
-                let registry = Registry::new(super::builtin());
-                loop {
-                    let job = {
-                        let (lock, cvar) = &*worker_slot;
-                        let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while slot.queued.is_none() && !slot.shutdown {
-                            slot = cvar.wait(slot).unwrap_or_else(|e| e.into_inner());
-                        }
-                        if slot.shutdown {
-                            break;
-                        }
-                        let Some(job) = slot.queued.take() else {
-                            continue;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (events_tx, events_rx) = mpsc::channel::<RebuildEvent>();
+            Self {
+                next_generation: 0,
+                latest_generation: 0,
+                dropped_through: 0,
+                coalesced_count: 0,
+                active_cancel: None,
+                events_tx,
+                wake,
+                events_rx,
+                latest_progress: None,
+                active: false,
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pending_slot = Arc::new((
+                Mutex::new(PendingSlot {
+                    queued: None,
+                    shutdown: false,
+                }),
+                Condvar::new(),
+            ));
+            let (events_tx, events_rx) = mpsc::channel::<RebuildEvent>();
+            let worker_slot = Arc::clone(&pending_slot);
+            let worker = std::thread::Builder::new()
+                .name("cadio-rebuild".to_owned())
+                .spawn(move || {
+                    let registry = Registry::new(super::builtin());
+                    loop {
+                        let job = {
+                            let (lock, cvar) = &*worker_slot;
+                            let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            while slot.queued.is_none() && !slot.shutdown {
+                                slot = cvar.wait(slot).unwrap_or_else(|e| e.into_inner());
+                            }
+                            if slot.shutdown {
+                                break;
+                            }
+                            let Some(job) = slot.queued.take() else {
+                                continue;
+                            };
+                            job
                         };
-                        job
-                    };
-                    let sink = RebuildSink::with_channel(
-                        job.generation,
-                        Arc::clone(&job.cancel),
-                        events_tx.clone(),
-                        wake.clone(),
-                    );
-                    let outcome = replay_document_cancellable_with_prior_scope(
-                        &registry,
-                        &job.document,
-                        &sink,
-                        job.delay_ms,
-                        None,
-                        job.location,
-                    )
-                    .map(EvaluatedDocument::from_session);
-                    let _ = events_tx.send(RebuildEvent::Done(RebuildCompletion {
-                        generation: job.generation,
-                        elapsed_ms: sink.elapsed_ms(),
-                        outcome,
-                    }));
-                    if let Some(wake) = &wake {
-                        wake();
+                        let sink = RebuildSink::with_channel(
+                            job.generation,
+                            Arc::clone(&job.cancel),
+                            events_tx.clone(),
+                            wake.clone(),
+                        );
+                        let outcome = replay_document_cancellable_with_prior_scope(
+                            &registry,
+                            &job.document,
+                            &sink,
+                            job.delay_ms,
+                            None,
+                            job.location,
+                        )
+                        .map(EvaluatedDocument::from_session);
+                        let _ = events_tx.send(RebuildEvent::Done(RebuildCompletion {
+                            generation: job.generation,
+                            elapsed_ms: sink.elapsed_ms(),
+                            outcome,
+                        }));
+                        if let Some(wake) = &wake {
+                            wake();
+                        }
                     }
-                }
-            })
-            .unwrap_or_else(|e| panic!("failed to spawn cadio-rebuild worker: {e}"));
+                })
+                .unwrap_or_else(|e| panic!("failed to spawn cadio-rebuild worker: {e}"));
 
-        Self {
-            next_generation: 0,
-            latest_generation: 0,
-            dropped_through: 0,
-            coalesced_count: 0,
-            active_cancel: None,
-            pending_slot,
-            events_rx,
-            latest_progress: None,
-            active: false,
-            worker: Some(worker),
+            Self {
+                next_generation: 0,
+                latest_generation: 0,
+                dropped_through: 0,
+                coalesced_count: 0,
+                active_cancel: None,
+                pending_slot,
+                events_rx,
+                latest_progress: None,
+                active: false,
+                worker: Some(worker),
+            }
         }
     }
 
@@ -523,6 +572,29 @@ impl RebuildScheduler {
         self.active_cancel = Some(Arc::clone(&cancel));
         let total = document.program.len();
 
+        #[cfg(target_arch = "wasm32")]
+        {
+            let registry = Registry::new(super::builtin());
+            let sink = RebuildSink::with_channel(
+                generation,
+                Arc::clone(&cancel),
+                self.events_tx.clone(),
+                self.wake.clone(),
+            );
+            let outcome = replay_document_cancellable_with_prior_scope(
+                &registry, &document, &sink, delay_ms, None, location,
+            )
+            .map(EvaluatedDocument::from_session);
+            let _ = self.events_tx.send(RebuildEvent::Done(RebuildCompletion {
+                generation,
+                elapsed_ms: sink.elapsed_ms(),
+                outcome,
+            }));
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let (lock, cvar) = &*self.pending_slot;
             let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -562,6 +634,7 @@ impl RebuildScheduler {
         if let Some(prev) = self.active_cancel.take() {
             prev.store(true, Ordering::Release);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let (lock, _) = &*self.pending_slot;
             let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -652,15 +725,18 @@ impl Drop for RebuildScheduler {
         if let Some(cancel) = self.active_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            let (lock, cvar) = &*self.pending_slot;
-            let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
-            slot.queued = None;
-            slot.shutdown = true;
-            cvar.notify_all();
-        }
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+            {
+                let (lock, cvar) = &*self.pending_slot;
+                let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
+                slot.queued = None;
+                slot.shutdown = true;
+                cvar.notify_all();
+            }
+            if let Some(handle) = self.worker.take() {
+                let _ = handle.join();
+            }
         }
     }
 }

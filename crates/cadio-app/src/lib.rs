@@ -9,23 +9,30 @@
 //! of the window and serves the same commands to the CLI and desktop.
 
 pub mod agent;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod agent_cli;
 #[cfg(feature = "nsh-workbench")]
 mod dimension_edit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod distribution;
 pub mod drawing;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod eval_cli;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod git_merge;
 pub mod gpu;
 #[cfg(feature = "nsh-workbench")]
 pub mod icons;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod lsp;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod manipulator;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
-#[cfg(any(not(unix), test))]
+#[cfg(all(not(target_arch = "wasm32"), any(not(unix), test)))]
 pub(crate) mod mcp_catalog_fallback;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mcp_facade;
 pub(crate) mod refusal;
 #[cfg(feature = "nsh-workbench")]
@@ -35,7 +42,12 @@ pub(crate) mod ribbon;
 pub mod session;
 #[cfg(all(
     feature = "nsh-workbench",
-    any(target_os = "macos", target_os = "linux", target_os = "windows")
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_arch = "wasm32"
+    )
 ))]
 pub mod shell_nsh;
 #[cfg(feature = "nsh-workbench")]
@@ -43,6 +55,7 @@ pub(crate) mod sketch_tools;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod source;
 pub mod theme;
+pub(crate) mod time;
 pub mod trace;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod typed_tasks;
