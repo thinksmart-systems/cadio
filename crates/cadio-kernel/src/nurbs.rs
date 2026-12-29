@@ -304,28 +304,43 @@ pub(crate) fn integration_intervals(
         let start = curve.knots[span];
         let end = curve.knots[span + 1];
         let weights = &curve.weights[span - curve.degree..=span];
-        let min = weights.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = weights.iter().copied().fold(0., f64::max);
-        let layers = (max / min).log2().min(52.) as i32;
-        let panels = 2 * layers + 1;
-        let boundary = move |i: i32| {
-            let distance = i.min(panels - i);
-            let offset = if distance == 0 {
-                0.
-            } else {
-                (end - start) * 2f64.powi(distance - layers - 2)
-            };
-            if i <= layers {
-                start + offset
-            } else {
-                end - offset
-            }
+        integration_panels(start, end, weight_ratio(weights.iter().copied()))
+            .map(move |(a, half)| (span, a, half))
+    })
+}
+
+pub(crate) fn weight_ratio(weights: impl Iterator<Item = f64>) -> f64 {
+    let (min, max) = weights.fold((f64::INFINITY, 0_f64), |(min, max), w| {
+        (min.min(w), max.max(w))
+    });
+    max / min
+}
+
+/// Subdivide at the same weight scale for a curve or a surface section.
+pub(crate) fn integration_panels(
+    start: f64,
+    end: f64,
+    ratio: f64,
+) -> impl DoubleEndedIterator<Item = (f64, f64)> {
+    let layers = ratio.log2().min(52.) as i32;
+    let panels = 2 * layers + 1;
+    let boundary = move |i: i32| {
+        let distance = i.min(panels - i);
+        let offset = if distance == 0 {
+            0.
+        } else {
+            (end - start) * 2f64.powi(distance - layers - 2)
         };
-        (0..panels).filter_map(move |i| {
-            let a = boundary(i);
-            let half = (boundary(i + 1) - a) * 0.5;
-            (half > 0.).then_some((span, a, half))
-        })
+        if i <= layers {
+            start + offset
+        } else {
+            end - offset
+        }
+    };
+    (0..panels).filter_map(move |i| {
+        let a = boundary(i);
+        let half = (boundary(i + 1) - a) * 0.5;
+        (half > 0.).then_some((a, half))
     })
 }
 
@@ -506,6 +521,10 @@ fn parameter_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64)
     for point in points {
         parameter.push(invert(surface, *point, tolerance)?);
     }
+    // Both visits to a seam invert to the same point. Follow the rim
+    // continuously so the outgoing and returning sides bound a strip.
+    let (u, v) = crate::surface_eval::spline_periods(surface);
+    crate::classify::unwrap_rim(&mut parameter, u, v);
     // Shoelace, in the patch's own parameters.
     let mut area = 0.0;
     for index in 0..parameter.len() {

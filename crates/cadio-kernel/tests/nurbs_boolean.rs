@@ -1118,3 +1118,90 @@ fn periodic_nurbs_barrel_ssi_and_face_trimming() {
         );
     }
 }
+
+#[test]
+fn a_spatial_rim_keeps_both_sides_of_a_periodic_seam() {
+    use cadio_kernel::nurbs::{evaluate, loop_coverage};
+
+    let surface = periodic_nurbs_barrel_patch(5., 1., 0., 8.);
+    for (start, width, height) in [(0., 1., 1.), (0., 1., 0.5), (0.875, 0.25, 1.)] {
+        let mut rim = Vec::new();
+        for (v, reverse) in [(0., false), (height, true)] {
+            for i in 0..=16 {
+                let fraction = f64::from(if reverse { 16 - i } else { i }) / 16.;
+                let u = (start + width * fraction) % 1.;
+                rim.push(evaluate(&surface, u, v).0);
+            }
+        }
+        for _ in 0..2 {
+            let share = loop_coverage(&surface, &rim, 1e-7).expect("points on the barrel");
+            assert!(
+                (share - width * height).abs() < 1e-7,
+                "{width} by {height} covered {share}"
+            );
+            rim.reverse();
+        }
+    }
+}
+
+#[test]
+fn a_periodic_wall_with_a_seam_shares_its_cap_edges() {
+    let tol = Tolerance::for_scale(10.);
+    let mut body = periodic_nurbs_barrel_solid(0., 0., 5., 0., 0., 8., tol);
+    let seam = EntityId::new(100);
+    body.edges.push(Edge {
+        id: seam,
+        curve: CurveRef(body.curves.len()),
+        vertices: [body.vertices[0].id, body.vertices[1].id],
+        tolerance: tol,
+    });
+    body.curves.push(CurveDef::Line {
+        origin: body.vertices[0].point,
+        direction: Vector3::new(0., 0., 1.),
+        length: 8.,
+    });
+    // The same cylinder, with its two circles joined into one spatial rim.
+    let wall = &mut body.shells[0].faces[2];
+    let top = wall.loops.remove(1).coedges.remove(0);
+    let rim = &mut wall.loops[0].coedges;
+    rim[0].pcurve = None;
+    rim.push(Coedge {
+        edge: seam,
+        sense: Sense::Forward,
+        pcurve: None,
+    });
+    rim.push(Coedge {
+        pcurve: None,
+        ..top
+    });
+    rim.push(Coedge {
+        edge: seam,
+        sense: Sense::Reversed,
+        pcurve: None,
+    });
+    let expected = PI * 25. * 8.;
+    for transpose in [false, true] {
+        if transpose {
+            let SurfaceDef::Nurbs(s) = &mut body.surfaces[2] else {
+                unreachable!()
+            };
+            let n = s.control[0].len();
+            s.control = (0..n)
+                .map(|j| s.control.iter().map(|r| r[j]).collect())
+                .collect();
+            s.weights = (0..n)
+                .map(|j| s.weights.iter().map(|r| r[j]).collect())
+                .collect();
+            std::mem::swap(&mut s.knots_u, &mut s.knots_v);
+            body.shells[0].faces[2].sense = Sense::Reversed;
+        }
+        for start in 0..4 {
+            validate(&body).expect("closed cylinder");
+            let mesh = tessellate(&body, tol).expect("cylinder mesh");
+            assert!(is_closed(&mesh), "transposed {transpose}, start {start}");
+            assert!((mesh_volume(&mesh) - expected).abs() < 0.002 * expected);
+            assert!((mass::volume(&body) - expected).abs() < 1e-6);
+            body.shells[0].faces[2].loops[0].coedges.rotate_left(1);
+        }
+    }
+}

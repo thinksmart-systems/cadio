@@ -1,5 +1,27 @@
 use super::*;
 
+/// Both ends of a closed parameter interval map to the seam. Keep each
+/// visit on its incoming side. If the rim starts on the seam, the first
+/// sample away from it determines the outgoing side instead.
+fn align_seam(ring: &mut [Point3], [lo, hi]: [f64; 2], axis: fn(&mut Point3) -> &mut f64) {
+    let eps = ((hi - lo) * 1e-5).max(1e-7);
+    let on_seam = |x: f64| (x - lo).abs() <= eps || (x - hi).abs() <= eps;
+    let Some(mut previous) = ring.iter_mut().map(|p| *axis(p)).find(|&x| !on_seam(x)) else {
+        return;
+    };
+    for point in ring {
+        let x = axis(point);
+        if on_seam(*x) {
+            *x = if (hi - previous).abs() < (lo - previous).abs() {
+                hi
+            } else {
+                lo
+            };
+        }
+        previous = *x;
+    }
+}
+
 /// A free-form face with holes, meshed in the surface's own parameter domain.
 ///
 /// Every loop's 3D samples are inverted into `(u, v)` via parameter-domain projection, and the region between the loops is
@@ -37,7 +59,7 @@ pub(super) fn trimmed_patch_cached(
     let (us, vs) = surface.domain();
     let period = us[1] - us[0];
     let closed = crate::nurbs_intersect::closes_along(surface, true) && period > 1e-12;
-    let seam_eps = (period * 1e-5).max(1e-7);
+    let closed_v = crate::surface_eval::spline_periods(surface).1.is_some();
     let mut projection = None;
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in rings.iter() {
@@ -63,7 +85,7 @@ pub(super) fn trimmed_patch_cached(
                     admitted *= 10.0;
                 }
             });
-            let (mut u, v) = match warm {
+            let (u, v) = match warm {
                 Some(uv) => uv,
                 None => {
                     let mut admitted = base_tol;
@@ -96,43 +118,14 @@ pub(super) fn trimmed_patch_cached(
                     }
                 }
             };
-            // On a u-periodic NURBS patch, seam points satisfy `S(u0, v) == S(u1, v)`. Keep a
-            // newly inverted seam sample on the same side of the seam as its predecessor so
-            // long meridian edges never jump diagonally across the parameter box.
-            if closed
-                && let Some((pu, _)) = prev_uv
-                && ((u - us[0]).abs() <= seam_eps || (u - us[1]).abs() <= seam_eps)
-            {
-                u = if (us[1] - pu).abs() < (us[0] - pu).abs() {
-                    us[1]
-                } else {
-                    us[0]
-                };
-            }
             prev_uv = Some((u, v));
             loop_.push(Point3::new(u, v, 0.0));
         }
-        if closed
-            && loop_.len() >= 2
-            && ((loop_[0].x - us[0]).abs() <= seam_eps || (loop_[0].x - us[1]).abs() <= seam_eps)
-            && let Some(anchor) = loop_
-                .iter()
-                .skip(1)
-                .find(|p| (p.x - us[0]).abs() > seam_eps && (p.x - us[1]).abs() > seam_eps)
-                .copied()
-        {
-            let target = if (us[1] - anchor.x).abs() < (us[0] - anchor.x).abs() {
-                us[1]
-            } else {
-                us[0]
-            };
-            for pt in &mut loop_ {
-                if (pt.x - us[0]).abs() <= seam_eps || (pt.x - us[1]).abs() <= seam_eps {
-                    pt.x = target;
-                } else {
-                    break;
-                }
-            }
+        if closed {
+            align_seam(&mut loop_, us, |p| &mut p.x);
+        }
+        if closed_v {
+            align_seam(&mut loop_, vs, |p| &mut p.y);
         }
         parameter.push(loop_);
     }
