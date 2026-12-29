@@ -634,6 +634,67 @@ fn serialize_step_part_with_pmi(
     }
 }
 
+struct WebClosedMesh<'a> {
+    object_id: String,
+    body: &'a cadio_model::Body,
+    color_srgb: Option<[u8; 3]>,
+    mesh: Vec<cadio_kernel::Triangle>,
+}
+
+struct WebClosedExportScene<'a> {
+    meshes: Vec<WebClosedMesh<'a>>,
+    placements: Vec<(usize, String, cadio_model::OccurrencePlacement)>,
+}
+
+/// Deduplicate shared `Arc<Body>` definitions and validate closed positive-volume meshes once
+/// per unique `(body_ptr, color_srgb)` (matching `prepare_closed_export_scene` in
+/// `session/builtin/exchange.rs`), used by both browser 3MF and glTF/GLB downloads.
+fn prepare_web_closed_export_scene<'a>(
+    session: &Session,
+    visible_bodies: &[crate::session::links::PlacedBody<'a>],
+    tol: cadio_model::Tolerance,
+) -> Result<WebClosedExportScene<'a>, String> {
+    let mut object_indices: std::collections::BTreeMap<(usize, Option<[u8; 3]>), usize> =
+        std::collections::BTreeMap::new();
+    let mut meshes = Vec::new();
+    let mut placements = Vec::with_capacity(visible_bodies.len());
+    for placed in visible_bodies {
+        let color_srgb = resolve_web_export_color_srgb(session, placed);
+        let key = (std::sync::Arc::as_ptr(placed.body) as usize, color_srgb);
+        let object_index = if let Some(&idx) = object_indices.get(&key) {
+            idx
+        } else {
+            let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
+                .map_err(|err| err.to_string())?;
+            if mesh.is_empty() || !cadio_kernel::is_closed(&mesh) {
+                return Err(format!("`{}` mesh is not closed", placed.feature.id));
+            }
+            let vol = cadio_kernel::mesh_volume(&mesh);
+            if !vol.is_finite() || vol <= 0.0 {
+                return Err(format!(
+                    "`{}` mesh encloses non-positive volume ({vol})",
+                    placed.feature.id
+                ));
+            }
+            let idx = meshes.len();
+            object_indices.insert(key, idx);
+            meshes.push(WebClosedMesh {
+                object_id: placed.definition.to_owned(),
+                body: placed.body.as_ref(),
+                color_srgb,
+                mesh,
+            });
+            idx
+        };
+        placements.push((
+            object_index,
+            placed.feature.id.clone(),
+            placed.placement.to_occurrence_placement(),
+        ));
+    }
+    Ok(WebClosedExportScene { meshes, placements })
+}
+
 fn build_web_engineering_drawing(
     session: &Session,
     targets: &[crate::session::links::PlacedBody<'_>],
@@ -875,57 +936,24 @@ pub fn export_session_download_with_options(
             })
         }
         WebExportFormat::ThreeMf => {
-            struct ThreeMfEntry<'a> {
-                id: String,
-                body: &'a cadio_model::Body,
-                color_srgb: Option<[u8; 3]>,
-                mesh: Vec<cadio_kernel::Triangle>,
-            }
             let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "3MF")?;
-            let mut object_indices: std::collections::BTreeMap<(usize, Option<[u8; 3]>), usize> =
-                std::collections::BTreeMap::new();
-            let mut entries: Vec<ThreeMfEntry<'_>> = Vec::new();
-            let mut items = Vec::with_capacity(visible_bodies.len());
-            for placed in &visible_bodies {
-                let color_srgb = resolve_web_export_color_srgb(session, placed);
-                let key = (std::sync::Arc::as_ptr(placed.body) as usize, color_srgb);
-                let object_index = if let Some(&idx) = object_indices.get(&key) {
-                    idx
-                } else {
-                    let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
-                        .map_err(|err| err.to_string())?;
-                    if mesh.is_empty() || !cadio_kernel::is_closed(&mesh) {
-                        return Err(format!("`{}` mesh is not closed", placed.feature.id));
-                    }
-                    let vol = cadio_kernel::mesh_volume(&mesh);
-                    if !vol.is_finite() || vol <= 0.0 {
-                        return Err(format!(
-                            "`{}` mesh encloses non-positive volume ({vol})",
-                            placed.feature.id
-                        ));
-                    }
-                    let idx = entries.len();
-                    object_indices.insert(key, idx);
-                    entries.push(ThreeMfEntry {
-                        id: placed.definition.to_owned(),
-                        body: placed.body.as_ref(),
-                        color_srgb,
-                        mesh,
-                    });
-                    idx
-                };
-                items.push(cadio_exchange::ThreeMfItem {
-                    object_index,
-                    placement: placed.placement.to_occurrence_placement(),
-                });
-            }
-            let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = entries
+            let scene = prepare_web_closed_export_scene(session, &visible_bodies, tol)?;
+            let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = scene
+                .meshes
                 .into_iter()
                 .map(|entry| cadio_exchange::ThreeMfObject {
-                    id: entry.id,
+                    id: entry.object_id,
                     body: entry.body,
                     color_srgb: entry.color_srgb,
                     mesh: Some(entry.mesh),
+                })
+                .collect();
+            let items: Vec<cadio_exchange::ThreeMfItem> = scene
+                .placements
+                .into_iter()
+                .map(|(object_index, _, placement)| cadio_exchange::ThreeMfItem {
+                    object_index,
+                    placement,
                 })
                 .collect();
             let bytes = cadio_exchange::write_3mf_bytes(&objects, &items, unit, tol)
@@ -941,22 +969,25 @@ pub fn export_session_download_with_options(
         }
         WebExportFormat::Glb => {
             let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "GLB")?;
-            let mut mesh_objects = Vec::with_capacity(visible_bodies.len());
-            let mut nodes = Vec::with_capacity(visible_bodies.len());
-            for (index, placed) in visible_bodies.iter().enumerate() {
-                let triangles = cadio_kernel::tessellate(placed.body.as_ref(), tol)
-                    .map_err(|err| err.to_string())?;
-                mesh_objects.push(cadio_exchange::GltfMeshObject {
-                    name: placed.feature.id.clone(),
-                    triangles,
+            let scene = prepare_web_closed_export_scene(session, &visible_bodies, tol)?;
+            let mesh_objects: Vec<cadio_exchange::GltfMeshObject> = scene
+                .meshes
+                .into_iter()
+                .map(|entry| cadio_exchange::GltfMeshObject {
+                    name: entry.object_id,
+                    triangles: entry.mesh,
                     material: 0,
-                });
-                nodes.push(cadio_exchange::GltfNode {
-                    name: placed.feature.name.clone(),
-                    mesh: index,
-                    placement: placed.placement.to_occurrence_placement(),
-                });
-            }
+                })
+                .collect();
+            let nodes: Vec<cadio_exchange::GltfNode> = scene
+                .placements
+                .into_iter()
+                .map(|(mesh, name, placement)| cadio_exchange::GltfNode {
+                    name,
+                    mesh,
+                    placement,
+                })
+                .collect();
             let materials = [cadio_exchange::GltfMaterial::default()];
             if options.binary == Some(false) {
                 let text =

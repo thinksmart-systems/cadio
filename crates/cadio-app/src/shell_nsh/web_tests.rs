@@ -869,3 +869,37 @@ fn browser_drawing_sheet_export_serializes_authored_production_sheet_without_dis
     assert_eq!(dxf.filename, "prod_sheet.dxf");
     assert!(dxf.data.contains("SECTION"));
 }
+
+#[test]
+fn browser_gltf_export_deduplicates_meshes_across_repeated_occurrences() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 12.0, "height": 12.0, "above": 4.0, "below": 4.0, "name": "Fastener" }),
+    )
+    .expect("create Fastener");
+    let def_id = wb.session().features()[0].id.clone();
+    for x in [0.0, 20.0, 40.0] {
+        wb.call("doc.occurrence", json!({ "definition": def_id, "x": x }))
+            .expect("place repeated occurrence");
+    }
+
+    let gltf = try_web_export_command(&mut wb, "doc.export_gltf", &json!({ "binary": false }))
+        .expect("route doc.export_gltf")
+        .expect("export glTF JSON");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&gltf.data).expect("valid glTF 2.0 JSON payload");
+    let meshes = parsed["meshes"].as_array().expect("glTF meshes array");
+    let nodes = parsed["nodes"].as_array().expect("glTF nodes array");
+    assert_eq!(
+        meshes.len(),
+        1,
+        "repeated occurrences of the same definition must share a single glTF mesh"
+    );
+    assert_eq!(
+        nodes.len(),
+        3,
+        "all 3 occurrence placements must be emitted as nodes referencing mesh 0"
+    );
+    assert!(nodes.iter().all(|node| node["mesh"].as_u64() == Some(0)));
+}
