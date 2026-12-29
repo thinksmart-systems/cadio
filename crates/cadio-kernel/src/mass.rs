@@ -994,25 +994,59 @@ pub fn patch_area(surface: &cadio_model::NurbsSurface) -> f64 {
     nurbs_area(surface)
 }
 
-/// `∫∫ f du dv` over the patch's own domain, eight Gauss nodes per knot span in each direction.
+/// Quadrature in one parameter. Bound the weight change along each active
+/// row independently so a steep arc does not refine the extrusion axis.
+fn patch_samples(surface: &cadio_model::NurbsSurface, along_u: bool) -> Vec<(f64, f64)> {
+    let (knots, degree, across) = if along_u {
+        (&surface.knots_u, surface.degree_u, surface.weights[0].len())
+    } else {
+        (&surface.knots_v, surface.degree_v, surface.weights.len())
+    };
+    let mut samples = Vec::new();
+    for span in degree..knots.len() - degree - 1 {
+        let (start, end) = (knots[span], knots[span + 1]);
+        if start == end {
+            continue;
+        }
+        let ratio = (0..across)
+            .map(|j| {
+                crate::nurbs::weight_ratio((span - degree..=span).map(|i| {
+                    if along_u {
+                        surface.weights[i][j]
+                    } else {
+                        surface.weights[j][i]
+                    }
+                }))
+            })
+            .fold(1., f64::max);
+        // The polynomial flux has degree at most 3p - 1. Rational weights
+        // also invalidate the polynomial rule, even for a quadratic arc.
+        let rule: &[_] = if ratio > 1. || 3 * degree > 2 * GAUSS.len() {
+            &GAUSS16
+        } else {
+            &GAUSS
+        };
+        for (a, half) in crate::nurbs::integration_panels(start, end, ratio) {
+            samples.extend(
+                rule.iter()
+                    .map(|&(node, w)| (a + half * (1. + node), half * w)),
+            );
+        }
+    }
+    samples
+}
+
+/// Integrate over the full patch in its native knot domains.
 fn per_span(
     surface: &cadio_model::NurbsSurface,
     f: impl Fn(Point3, Vector3, Vector3) -> f64,
 ) -> f64 {
-    let (domain_u, domain_v) = surface.domain();
-    let mut total = 0.0;
-    for (u0, u1) in spans(&surface.knots_u, domain_u[0], domain_u[1]) {
-        for (v0, v1) in spans(&surface.knots_v, domain_v[0], domain_v[1]) {
-            let mut cell = 0.0;
-            for (node_u, weight_u) in GAUSS {
-                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * node_u;
-                for (node_v, weight_v) in GAUSS {
-                    let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * node_v;
-                    let (point, du, dv) = crate::nurbs::evaluate(surface, u, v);
-                    cell += weight_u * weight_v * f(point, du, dv);
-                }
-            }
-            total += cell * 0.25 * (u1 - u0) * (v1 - v0);
+    let vs = patch_samples(surface, false);
+    let mut total = 0.;
+    for (u, wu) in patch_samples(surface, true) {
+        for &(v, wv) in &vs {
+            let (point, du, dv) = crate::nurbs::evaluate(surface, u, v);
+            total += wu * wv * f(point, du, dv);
         }
     }
     total

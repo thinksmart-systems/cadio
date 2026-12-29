@@ -262,3 +262,24 @@ fn a_surface_of_degree_zero_is_refused() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn changing_parameter_speed_preserves_a_cylinders_area() {
+    // Multiplying row i by a^i composes the rational Bezier arc with
+    // t -> a*t/(1-t+a*t). Its endpoints and swept area do not change.
+    for speed in [8., 1. / 64.] {
+        let mut surface = quarter_cylinder();
+        let mut scale = 1.;
+        for row in &mut surface.weights {
+            for weight in row {
+                *weight *= scale;
+            }
+            scale *= speed;
+        }
+        let area = cadio_kernel::mass::patch_area(&surface);
+        assert!(
+            (area - FRAC_PI_2 * 10.).abs() < 1e-9,
+            "speed {speed}: {area}"
+        );
+    }
+}
