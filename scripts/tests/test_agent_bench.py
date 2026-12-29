@@ -32,9 +32,14 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
     boxes = layout.get("bounds") or {str(i): [[0, 0, 0], oracle["expected_extents"]]
                                      for i in range(oracle["expected_bodies"])}
     members = [{"id": name, "bounds": box} for name, box in boxes.items()]
-    members[0]["cylinders"] = [dict(b, kind="bore") for b in oracle.get("expected_bores", [])]
-    members[0]["cylinders"].extend(dict(c, kind="boss") for c in oracle.get("expected_bosses", []))
-    members[0]["planes"] = [dict(w, area=w.get("area", 1)) for w in oracle.get("expected_walls", [])]
+    for body in members:
+        role = body["id"] if len(boxes) > 1 else None
+        body["cylinders"] = [
+            dict(c, kind=kind) for key, kind in (("expected_bores", "bore"), ("expected_bosses", "boss"))
+            for c in oracle.get(key, []) if c.get("role") == role
+        ]
+        body["planes"] = [dict(w, area=w.get("area", 1)) for w in oracle.get("expected_walls", [])
+                          if w.get("role") == role]
     stage = dict(volume=oracle["preserve_volume" if is_neg else "expected_volume"],
                  bodies=len(boxes), members=members, lint_clean=True)
     if layout:
@@ -134,6 +139,14 @@ class AgentBenchManifestTests(unittest.TestCase):
             for change in ({"axis": [0, 0, 2]}, {"center": [0, None, 0]}, {"diameter": 0}):
                 with self.subTest(key=key, change=change), mock.patch.dict(oracle, {key: [dict(target, **change)]}):
                     self.assertTrue(any(key in error for error in scorer.validate_manifest(manifest)))
+
+    def test_member_checks_must_identify_an_existing_assembly_role(self):
+        manifest, _ = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_01"))
+        for key in ("expected_bores", "expected_walls"):
+            for role in (None, "unplaced"):
+                with self.subTest(key=key, role=role), mock.patch.dict(task["oracle"][key][0], role=role):
+                    self.assertTrue(any(key in e for e in scorer.validate_manifest(manifest)))
 
     def test_expected_walls_require_a_single_body_and_finite_oriented_planes(self):
         manifest, _ = scorer.load_manifest()
@@ -236,6 +249,24 @@ class AgentBenchFitTests(unittest.TestCase):
 
 
 class AgentBenchGeometryChecksTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise the enclosure edit")
+    def test_board_hole_can_move_within_screw_clearance_without_moving_the_post(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_01_pcb_enclosure_height_38")
+        source = (REPO_ROOT / task["fixture_path"]).read_text()
+        # Shift only the southwest drill by half the radial clearance.
+        drill = '"x":-40.0,"y":-22.5,"z":0.0'
+        self.assertEqual(source.count(drill), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "board.cadio"
+            fixture.write_text(source.replace(drill, '"x":-39.95,"y":-22.5,"z":0.0'))
+            shifted = dict(task, fixture_path=fixture.name)
+            result = scorer.run_offline_task(shifted, os.environ["CADIO_BIN"], Path(tmp))
+        self.assertFalse(result["passed"])
+        for stage in ("", "reopened_", "step_"):
+            for metric in ("volume", "extents", "placements", "fits", "lint_clean", "bores (post_sw)"):
+                self.assertIs(result["checks"][stage + metric], True)
+            self.assertIs(result["checks"][stage + "bores (board)"], False)
+
     @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise native save, reopen and STEP")
     def test_centered_bore_requires_the_block_to_share_its_center(self):
         binary = os.environ["CADIO_BIN"]
@@ -327,7 +358,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             ("se_04_bspline_window_shell", "walls", "planes", {"centroid": [0, 0, 3.5], "normal": [0, 0, -1]}),
             ("np_05_stepped_cylinder_union", "bosses", "cylinders", {"center": [2, 0, 10]}),
             ("np_09_twin_boss_plate", "bosses", "cylinders", {"center": [10, 3, 6]}),
-            ("ee_09_l_bracket_width_40", "bosses", "cylinders", {"center": [48, 48, 0]}),
+            ("ee_09_l_bracket_width_40", "bosses (frame)", "cylinders", {"center": [48, 48, 0]}),
         ):
             task = tasks[name]
             record = _passing_record(task)
@@ -373,7 +404,7 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         for case, task, original, changed, check in (
             ("neck", flange, rings(), rings(x=5), "placements"),
             ("bolt circle", flange, rings(), rings(radius=29), "placements"),
-            ("neck bore", flange, rings(), rings(neck_bore=False), "bores"),
+            ("neck bore", flange, rings(), rings(neck_bore=False), "bores (neck)"),
             ("frame", bracket, parts(), parts(z=5), "placements"),
         ):
             volume = task["oracle"]["expected_volume"]
@@ -474,9 +505,9 @@ class ProductReadbackTests(unittest.TestCase):
         return self.verify(product, cadio, solidcraft, task=task, refusal=refusal, **kwargs)
 
     def test_partial_cylinders_use_axis_centers_and_distinct_exact_faces(self):
-        face = dict(surface_type="cylinder", centroid=[0.8, 0.8, 0], exact=True,
+        face = dict(name="fillet", area=4.0, surface_type="cylinder", centroid=[0.8, 0.8, 0], exact=True,
                     cylinder=dict(origin=[2, 2, 20], axis=[0, 0, -1], radius=2))
-        body = compare.solidcraft_faces({"faces": [face, dict(face, exact=False)]})
+        body = compare.solidcraft_faces({"faces": [face, dict(face, exact=False)]}, [])
         facts = {"bodies": [body]}
         target = dict(center=[2, 2, 0], diameter=4, axis=[0, 0, 1])
         self.assertTrue(scorer.check_cylinders(facts, [target], kind=None))
@@ -484,6 +515,81 @@ class ProductReadbackTests(unittest.TestCase):
         self.assertFalse(scorer.check_cylinders(facts, [target], kind="boss"))
         body["cylinders"][0]["kind"] = "bore"
         self.assertFalse(scorer.check_cylinders(facts, [target], kind="boss"))
+
+    def test_connected_cylinders_keep_one_center_across_axial_splits(self):
+        def patch(name, z, height, sign):
+            return dict(name=name, area=math.tau * 1.6 * height, surface_type="cylinder",
+                        centroid=[40, 22.5, z], exact=True,
+                        cylinder=dict(origin=[40, 22.5, z], axis=[0, 0, sign], radius=1.6))
+
+        # An off-centre split, another split on the shorter section and reversed axes.
+        faces = [patch("a", -6.4, 0.2, 1), patch("c", -5.4, 1.0, -1), patch("b", -6.1, 0.4, 1)]
+        target = dict(center=[40, 22.5, -5.7], diameter=3.2, axis=[0, 0, 1])
+
+        def measured(names):
+            body = compare.solidcraft_faces({"faces": faces}, [{"name": n} for n in names])
+            return body["cylinders"]
+
+        connected = measured(["b|c", "a|b", "c", None])
+        self.assertEqual(len(connected), 1)
+        self.assertTrue(scorer.check_cylinders({"bodies": [{"cylinders": connected}]}, [target], kind=None))
+        separate = measured(["a|b", "b|shoulder", "shoulder|c"])
+        self.assertEqual(len(separate), 2)
+        self.assertFalse(scorer.check_cylinders({"bodies": [{"cylinders": separate}]}, [target], kind=None))
+        faces[1]["cylinder"]["radius"] += 0.2
+        self.assertEqual(len(measured(["a|b", "b|c"])), 2)
+
+    def test_assembly_features_follow_the_member_in_each_reader(self):
+        manifest, digest = scorer.load_manifest()
+        tasks = {t["id"][:5]: t for t in manifest["tasks"]}
+        for name, role, field, shift in (
+            ("ee_01", "board", "cylinders", 0.05), ("ee_02", "post_sw", "cylinders", 0.10),
+            ("ee_07", "board", "cylinders", 0.05), ("ee_10", "post_ne", "cylinders", 0.10),
+            ("ee_01", "shell", "planes", 0.10), ("ee_07", "shell", "planes", 0.10),
+        ):
+            task = tasks[name]
+            oracle = task["oracle"]
+            record = _passing_record(task)
+            obs = record["observed"]
+
+            def reading(members):
+                return dict(self.good, volume=obs["volume"], bodies=len(members), extents=oracle["expected_extents"],
+                            bounds=[b["bounds"] for b in members], facts={"bodies": members}, fits=True)
+
+            def verify(a, b):
+                requirements = dict(oracle, expected_volume=obs["volume"])
+                with (
+                    mock.patch.object(compare, "measure_step_cadio", return_value=reading(a)),
+                    mock.patch.object(compare, "measure_step_solidcraft", return_value=reading(b)),
+                ):
+                    return compare.verify_step(Path("test.step"), requirements, "", None)
+
+            good = obs["members"]
+            self.assertTrue(verify(good, good[::-1])["verified"])
+            for defect in ("offset", "other body", "missing"):
+                with self.subTest(task=name, feature=field, defect=defect):
+                    bad = copy.deepcopy(good)
+                    bodies = {b["id"]: b for b in bad}
+                    features = bodies[role][field]
+                    if defect == "missing":
+                        del bodies[role][field]
+                    elif defect == "other body":
+                        bodies["lid"][field].append(features.pop())
+                    else:
+                        features[-1]["center" if field == "cylinders" else "centroid"][0] += shift
+                    for a, b in ((bad, good), (good, bad)):
+                        result = verify(a, b)
+                        self.assertFalse(result["verified"] or result["confirmed_changes"])
+                        self.assertEqual(bool(result["unavailable"]), defect == "missing")
+                    self.assertEqual(bool(verify(bad, bad)["confirmed_changes"]), defect != "missing")
+                    changed = dict(record, observed=dict(obs, members=bad))
+                    with self.assertRaises(ValueError):
+                        scorer.score_trials(manifest, [changed], "offline_replay", digest)
+                    card = scorer.score_trials(manifest, [record], "offline_replay", digest)
+                    row = next(r for r in card["tasks"] if r["id"] == task["id"])
+                    row["trials"][0]["observed"] = changed["observed"]
+                    with self.assertRaises(ValueError):
+                        scorer.recount_scorecard(manifest, digest, card)
 
     def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
         task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_09_l_bracket_width_40")

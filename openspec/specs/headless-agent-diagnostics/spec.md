@@ -156,3 +156,10 @@ Where the manifest specifies wall orientation, face area or exterior cylinder lo
 
 - **WHEN** a shell opens on the wrong side, a taper reverses, a boss shifts, a chamfer replaces a fillet, or a frame turns within its original bounds
 - **THEN** unchanged volume and bounds cannot earn credit for the affected stage or the edit, including draft credit
+
+#### Scenario: Verify a feature on its intended assembly member
+
+- **WHEN** the task specifies holes, cylinders or walls on placed assembly members
+- **THEN** the scorer and each full STEP reader match the members independently by world bounds and check each feature only on its designated member
+- **AND** linear feature measurements respect the assembly tolerance even if contacts still pass
+- **AND** a correct refusal cannot earn credit for a submitted file with displaced features

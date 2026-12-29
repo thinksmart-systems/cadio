@@ -144,18 +144,24 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         else:
             if type(oracle.get("require_lint_clean")) is not bool or (expect_refusal and not oracle["require_lint_clean"]):
                 errors.append(f"{tid}: declare the lint requirement and require clean stock for refusals")
-            if not _valid_assembly(oracle.get("assembly"), oracle.get("expected_bodies")):
+            layout = oracle.get("assembly")
+            valid_layout = _valid_assembly(layout, oracle.get("expected_bodies"))
+            if not valid_layout:
                 errors.append(f"{tid}: invalid assembly placements or fit requirements")
-            for key in ("expected_bores", "expected_bosses"):
-                if key in oracle:
-                    targets = oracle[key]
-                    if not isinstance(targets, list) or not targets or not all(map(_valid_cylinder, targets)):
-                        errors.append(f"{tid}: {key} requires positive diameters, finite centers and unit axes")
-            if "expected_walls" in oracle:
-                walls = oracle["expected_walls"]
-                if (type(oracle.get("expected_bodies")) is not int or oracle["expected_bodies"] != 1
-                        or not isinstance(walls, list) or not walls or not all(map(_valid_wall, walls))):
-                    errors.append(f"{tid}: expected_walls requires one body, finite centroids, unit normals and positive stated areas")
+            for key in ("expected_bores", "expected_bosses", "expected_walls"):
+                if key not in oracle:
+                    continue
+                targets = oracle[key]
+                valid = _valid_wall if key == "expected_walls" else _valid_cylinder
+                if not isinstance(targets, list) or not targets or not all(map(valid, targets)):
+                    errors.append(f"{tid}: {key} requires valid feature measurements")
+                elif oracle.get("expected_bodies") == 1:
+                    if any("role" in t for t in targets):
+                        errors.append(f"{tid}: {key} needs a single body or named assembly members")
+                elif not valid_layout or any(
+                    not isinstance(t.get("role"), str) or t["role"] not in layout["bounds"] for t in targets
+                ):
+                    errors.append(f"{tid}: {key} must identify a placed assembly role")
             if expect_refusal:
                 kinds = oracle.get("expected_refusal_kinds")
                 if not isinstance(kinds, list) or not kinds:
@@ -519,6 +525,35 @@ def _fit_checks(pairs: list, contacts: list, tol: float) -> dict:
     return result
 
 
+def feature_checks(
+    oracle: dict, bodies: list | None, indices: dict | None, *, classified: bool,
+) -> dict[str, bool | None]:
+    """Measure each feature on its own member, using this reader's placement match."""
+    layout = oracle.get("assembly")
+    checks = {}
+    for metric, kind in (("bores", "bore"), ("bosses", "boss"), ("walls", None)):
+        groups = {}
+        for target in oracle.get("expected_" + metric, []):
+            groups.setdefault(target.get("role"), []).append(target)
+        tol = oracle.get("dimension_tolerance", 0.2 if kind is None else 0.15)
+        if layout:
+            tol = min(tol, layout["tolerance"])
+        for role, targets in groups.items():
+            key = f"{metric} ({role})" if role is not None else metric
+            checks[key] = None
+            if not bodies or len(bodies) != oracle["expected_bodies"] or (role is not None and not indices):
+                continue
+            body = bodies[indices[role] if role is not None else 0]
+            if kind is None:
+                if planes := body.get("planes"):
+                    checks[key] = check_walls(planes, targets, tol)
+            elif isinstance(body.get("cylinders"), list):
+                checks[key] = check_cylinders(
+                    {"bodies": [body]}, targets, kind=kind if classified else None, tol=tol,
+                )
+    return checks
+
+
 def _geometry_checks(
     client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False,
 ) -> dict[str, bool | None]:
@@ -550,7 +585,7 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
                  and all(isinstance(b, dict) and _valid_bounds(b.get("bounds")) for b in bodies))
     layout = oracle.get("assembly")
     facts = {"bodies": bodies}
-    boxes = [b.get("bounds") for b in bodies] if available and layout else None
+    indices = placed_indices([b["bounds"] for b in bodies], layout) if available and layout else None
     checks: dict[str, bool | None] = {}
     preserve = "preserve_volume" in oracle
     target = oracle["preserve_volume" if preserve else "expected_volume"]
@@ -566,7 +601,6 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
     else:
         checks["lint_clean"] = observed.get("lint_clean")
     if layout:
-        indices = placed_indices(boxes, layout) if boxes is not None else None
         checks["placements"] = observed.get("placements") if available else None
         # The measured bounds alone can disprove a placement, even if
         # the subsequent lint call never returned.
@@ -584,13 +618,7 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = oracle["expected_extents"]
     checks["extents"] = check_extents(facts, extents, dim_tol) if available else None
-    for check, kind in (("bores", "bore"), ("bosses", "boss")):
-        if targets := oracle.get("expected_" + check):
-            tol = float(oracle.get("dimension_tolerance", 0.15))
-            checks[check] = check_cylinders(facts, targets, kind=kind, tol=tol) if available else None
-    if oracle.get("expected_walls"):
-        planes = bodies[0].get("planes") if available and len(bodies) == 1 else None
-        checks["walls"] = check_walls(planes, oracle["expected_walls"], dim_tol) if planes else None
+    checks.update(feature_checks(oracle, bodies if available else None, indices, classified=True))
     return checks
 
 
