@@ -159,9 +159,21 @@ external tools so the design can still replay without a mesher or solver.
    requires a model of the joints, backlash and controller, plus measurements
    of the assembled arm under the same excitation.
 
-## 1. Positioning & Verified Baseline (`2026-12-25`, `main`)
+## 1. Positioning & Verified Baseline (`2026-12-29`, `main`)
 
 The CAD baseline supports the [mission](vision.md#mission) through a deterministic, inspectable and diffable engineering model.
+
+### Honest Two-Axis Calibration (`2026-12-29`, `main`)
+
+Passing our own OpenSpec suites and controlled benchmarks (**Axis A: Spec & Controlled-Benchmark Coverage**) is **not** the same as replacing mature tools across arbitrary real-world engineering workloads (**Axis B: Real-World Production Substitution Readiness**). Track both axes separately so v1 feature breadth is never mistaken for multi-decade industrial depth:
+
+| Competitive Stage | Axis A · Controlled Spec & Benchmark Coverage | Axis B · Real-World Production Substitution Readiness | Primary Gaps Between Axis A and Axis B |
+| --- | :---: | :---: | --- |
+| **Stage 1 · Surpass Open-Source** (FreeCAD / CadQuery / OpenSCAD) | **~95%+** (5 Stage 1 OpenSpecs & 8 mechanical benchmarks pass; AI/code/UX/determinism already ahead) | **~60%–70%** (strong in AI/code-driven precision parts; **not** yet a drop-in replacement for FreeCAD across arbitrary daily work) | 1. **Wild-model kernel tail**: untested against 50–100+ external wild STEP parts/assemblies (GrabCAD / open-hardware projects) vs. OCCT's >2M LOC C++ long-tail tolerance & repair.<br>2. **Pure-mouse GUI mileage**: most verification is DSL/MCP/automated; unscripted human mouse-only sketching, 50-edit rework, and multi-sheet drafting need sustained dogfooding.<br>3. **Ecosystem breadth**: FreeCAD's Addon Manager (dozens of CNC post-processors, CalculiX/OpenFOAM FEM bridges, BIM/Arch, KiCadStepUp, mature SheetMetal/Fasteners) is far deeper than v1 workbenches. |
+| **Stage 2 · Match Modern CAD** (Shapr3D / Onshape) | **~90%** (Focus/Pro direct gizmos, Studio RT `#470`, diagnostic & 3D capture overlays `#480`, 500–2k+ assemblies, 3D sketch, 30×3 live Agent-Bench `90.0%` vs `46.7%` `#482`) | **~50%–60%** (leads in agent-native co-editing; lags in plugin ecosystem, zero-install web, and hardware-proven polish) | 1. **In-app Rust/Wasm custom-feature plugin host** wired into Focus Create / Adaptive Rail & Focus Inspector (benchmarked externally in `#471`, not yet productized).<br>2. **Full interactive browser app** (core `wasm32` preview only, not Onshape zero-install parity).<br>3. **Release & hardware proof**: Windows Authenticode signing, multi-GPU D3D12/Vulkan & MacBook Studio RT physical benchmarks, richer implicit 2D sketch constraint inference, and physical Month 2 machining/CMM correlation. |
+| **Stage 3 · Industrial Heavyweights** (SolidWorks / CATIA / NX) | **~50%–55%** (clean-room v1 modules landed across Wave 4A–4D + visual eval P1 fixes `#478`–`#480`) | **~15%–25%** (verified v1 architectural skeletons, **not** multi-decade industrial depth) | 1. **Advanced Sheet Metal** (hems, jogs, lofted bends, forming tools).<br>2. **Simultaneous continuous 5-axis gouge-free CAM** & machine-specific post-processors.<br>3. **Nonlinear / thermal / CFD / multi-part contact FEA** (current FEA is single-part early-warning linear static & modal only).<br>4. **100k+ distributed assembly streaming**, dynamic rigid-body/friction simulation, 3D curves on arbitrary trimmed NURBS surfaces, multi-patch global G3 fairing networks.<br>5. **Deliberate omission**: native proprietary DWG/RVT/IFC remain out of scope (open DXF/SVG/STEP/3MF only). |
+
+Next credibility test before claiming real-world Stage 1 substitution: run an uncurated **50–100 wild external STEP corpus** (import → local edit/fillet/shell → drawing → OCCT readback) and **mouse-only Focus UI dogfooding** on real mechanical assemblies, turning every refusal and UX paper-cut into regression cases.
 
 ### Architectural Differentiators Already Built
 
