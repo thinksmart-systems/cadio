@@ -147,6 +147,21 @@ them local. Changed or missing files invalidate the checkpoint. Native
 documents can name STEP imports by absolute path. Keep those trials at their
 original location so a reopened document reads the issued STEP input.
 
+The eight nominal edits to existing Cadio documents include a reverse
+edit. The verifier first measures the submitted state and exports the
+reopened STEP. It then sets the original parameter value in the disposable
+session without saving. Each `parameter_edit.bindings` entry names a
+target in the issued document and gives its edited and original values,
+in that order. The verifier compares evaluated values within 1e-6 and
+checks the restored volume and every member's world bounds with the task
+tolerances. `original_bounds` overrides the edited bounds for members that
+move or change size. A later manual placement can leave the binding intact
+while preventing the member from moving back.
+Equivalent expressions are allowed. A disconnected target loses native
+edit and reopen credit even if both STEP files pass. The STEP-only input
+track has no native Cadio parameter identities and cannot demonstrate
+this capability.
+
 For a negative control the Cadio helper records document calls, rejection
 responses and fingerprints of the live revision, features, bodies, parameters
 and bindings. The verifier checks the request against the frozen task and

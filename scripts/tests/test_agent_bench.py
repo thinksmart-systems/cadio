@@ -58,7 +58,17 @@ def _passing_record(task: dict, channel: str = "typed", attempt: int = 1, elapse
         observed.update(refusals=[dict(call, kind=kind)], requests=[event], initial_stock=stock, final_stock=stock)
     else:
         observed.update(reopened=copy.deepcopy(stage), step=copy.deepcopy(stage))
-        geometry = list(checks)
+        if edit := oracle.get("parameter_edit"):
+            def values(field, i):
+                return {"parameters": [{"name": edit["name"], "value": edit[field]}],
+                        "bindings": [{"target": t, "value": pair[i]} for t, pair in edit["bindings"].items()]}
+            for row in (observed, observed["reopened"]):
+                row["edit"] = values("value", 0)
+            original = layout["bounds"] | edit["original_bounds"]
+            observed["reopened"].update(restored=values("original", 1), restored_volume=edit["original_volume"],
+                                        restored_bounds=list(original.values()))
+            checks.update(parameter_edit=True, reopened_parameter_edit=True, reopened_restore=True)
+        geometry = list(scorer._observed_checks(stage, oracle, step=True))
         checks.update({prefix + key: True for prefix in ("reopened_", "step_") for key in geometry})
         checks.update(reopen_survival=True, independent_readback=True)
         if stage.get("fits"):
@@ -256,7 +266,13 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def action(tool, **args):
             return {"tool": "doc." + tool, "args": args}
 
-        # Cut the same 82 x 52 x 20 pocket twice. Only the second cut leaves 5 and 3 mm walls.
+        binary = os.environ["CADIO_BIN"]
+        reference = scorer.run_offline_task(task, binary, REPO_ROOT)
+        self.assertTrue(reference["passed"], reference["checks"])
+        self.assertTrue(reference["checks"]["reopened_restore"])
+
+        # Neither reconstruction retains the source parameter. Only the
+        # centered pocket preserves the requested walls on STEP readback.
         for offset in (0, 1):
             actions = [
                 action("create_body", width=90, height=60, above=12, below=12),
@@ -271,8 +287,11 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             ]
             with self.subTest(offset=offset):
                 trial = dict(task, setup_actions=actions, reference_actions=[])
-                result = scorer.run_offline_task(trial, os.environ["CADIO_BIN"], REPO_ROOT)
-                self.assertIs(result["passed"], offset == 0)
+                result = scorer.run_offline_task(trial, binary, REPO_ROOT)
+                self.assertFalse(result["passed"])
+                for check in ("parameter_edit", "reopened_parameter_edit", "reopen_survival"):
+                    self.assertIs(result["checks"][check], False)
+                self.assertIs(result["independent_readback_ok"], offset == 0)
                 for stage in ("", "reopened_", "step_"):
                     for metric in ("volume", "extents", "placements", "fits", "lint_clean", "bodies"):
                         self.assertIs(result["checks"][stage + metric], True)
@@ -312,6 +331,81 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             for metric in ("volume", "bodies", "extents"):
                 self.assertIs(result["checks"][stage + metric], True)
             self.assertIs(result["checks"][stage + "placements"], False)
+
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise native parameter replay")
+    def test_frozen_lid_fails_reverse_edit_even_when_restored_volume_matches(self):
+        task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_01_pcb_enclosure_height_38")
+        fixture = (REPO_ROOT / task["fixture_path"]).read_text()
+        # The lid seats at 38 mm but floats 8 mm above the restored 30 mm housing.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frozen.cadio"
+            path.write_text(fixture.replace("H - 13.5 + seat_gap", "24.5"))
+            result = scorer.run_offline_task(dict(task, fixture_path=path.name), os.environ["CADIO_BIN"], Path(tmp))
+        self.assertTrue(result["checks"]["reopened_parameter_edit"])
+        self.assertTrue(result["independent_readback_ok"])
+        self.assertAlmostEqual(result["observed"]["reopened"]["restored_volume"],
+                               task["oracle"]["parameter_edit"]["original_volume"])
+        self.assertFalse(result["checks"]["reopened_restore"])
+        self.assertFalse(result["reopen_survived"])
+        self.assertFalse(result["passed"])
+
+    @unittest.skipUnless(os.environ.get("CADIO_BIN"), "set CADIO_BIN to exercise native parameter replay")
+    def test_a_later_placement_can_override_a_binding_without_changing_volume(self):
+        tasks = {t["id"][:5]: t for t in scorer.load_manifest()[0]["tasks"]}
+        for name, tool, args in (
+            ("ee_01", "doc.set_mate_value", dict(id="cover_slide", value=24.5)),
+            ("ee_02", "doc.place", dict(id="f6", x=40, y=22.5, z=-8.5)),
+        ):
+            with self.subTest(task=name):
+                task = tasks[name]
+                task["reference_actions"].append(dict(tool=tool, args=args))
+                result = scorer.run_offline_task(task, os.environ["CADIO_BIN"], REPO_ROOT)
+                self.assertTrue(result["checks"]["reopened_parameter_edit"])
+                self.assertTrue(result["independent_readback_ok"])
+                self.assertAlmostEqual(result["observed"]["reopened"]["restored_volume"],
+                                       task["oracle"]["parameter_edit"]["original_volume"])
+                self.assertFalse(result["checks"]["reopened_restore"])
+                self.assertFalse(result["reopen_survived"] or result["passed"])
+
+    def test_native_parameter_drives_the_reopened_model(self):
+        manifest, digest = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_03"))
+        for stage, key, value in [
+            ("live", "edit", None),
+            ("reopened", "edit", {"parameters": [{"name": "bore", "value": 24}], "bindings": []}),
+            ("reopened", "restored", None),
+            ("reopened", "restored_bounds", None),
+            ("reopened", "restored_bounds", [[[-23, -23, -2], [23, 23, 4]]]),
+            ("reopened", "restored_volume", task["oracle"]["expected_volume"]),
+        ]:
+            with self.subTest(stage=stage, key=key):
+                record = _passing_record(task)
+                card = scorer.score_trials(manifest, [record], "offline_replay", digest)
+                trial = next(row for row in card["tasks"] if row["id"] == task["id"])["trials"][0]
+                row = trial["observed"]
+                (row if stage == "live" else row[stage])[key] = value
+                with self.assertRaises(ValueError):
+                    scorer.recount_scorecard(manifest, digest, card)
+
+    def test_a_static_binding_cannot_earn_reopen_credit_on_a_failed_trial(self):
+        manifest, digest = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_03"))
+        record = _passing_record(task)
+        record.update(passed=False, status="failed")
+        reopened = record["observed"]["reopened"]
+        reopened["restored"]["bindings"] = reopened["edit"]["bindings"]
+        with self.assertRaises(ValueError):
+            scorer.score_trials(manifest, [record], "offline_replay", digest)
+
+    def test_each_native_edit_requires_distinct_inputs_and_binding_values(self):
+        manifest, _ = scorer.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"].startswith("ee_03"))
+        oracle = task["oracle"]
+        for change in ({"bindings": {}}, {"bindings": {"h2.radius": [12, 12]}},
+                       {"original": 24}, {"original_volume": float("nan")},
+                       {"original_bounds": {"part": None}}, {"original_bounds": {"ghost": [[0]*3, [1]*3]}}):
+            with self.subTest(change=change), mock.patch.dict(oracle["parameter_edit"], change):
+                self.assertTrue(any(task["id"] in err for err in scorer.validate_manifest(manifest)))
 
     def test_wrong_aspect_plate_and_off_center_bore_fail_facts_checks(self) -> None:
         # Correct 20x10x4 plate with centered Ø6 bore.
@@ -488,11 +582,25 @@ class ProductReadbackTests(unittest.TestCase):
         def reader(original):
             return lambda path, **kwargs: original if path.name == "output.step" or reopened is None else reopened
 
+        restored = False
+
         def call(tool, args):
+            nonlocal restored
+            if tool == "doc.set_parameter":
+                if error := reopened.get("restore_error"):
+                    if isinstance(error, Exception):
+                        raise error
+                    return True, {"kind": error}, None
+                restored = True
+            if tool == "observe.parameters" and reopened:
+                return False, reopened.get("restored" if restored else "edit", {}), None
+            if tool == "observe.report" and restored:
+                return False, {"volume": reopened.get("restored_volume")}, None
             if tool == "doc.export_step" and export:
                 Path(args["path"]).touch()
             if tool == "observe.facts" and reopened is not None:
-                return False, {"bodies": [{"bounds": box} for box in reopened["bounds"]]}, None
+                boxes = reopened["restored_bounds" if restored else "bounds"]
+                return False, {"bodies": [{"bounds": box} for box in boxes]}, None
             if tool == "observe.lint" and reopened is not None:
                 return False, {"clean": reopened.get("native_clean", reopened["lint_clean"])}, None
             return False, {}, None
@@ -623,22 +731,48 @@ class ProductReadbackTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         scorer.recount_scorecard(manifest, digest, card)
 
-    def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
+    def _bracket_trial(self):
         task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_09_l_bracket_width_40")
         oracle = task["oracle"]
         members = _passing_record(task)["observed"]["members"]
         good = dict(self.good, volume=oracle["expected_volume"], bodies=2, extents=oracle["expected_extents"],
                     bounds=[b["bounds"] for b in members], facts={"bodies": members})
+        edit = _passing_record(task)["observed"]["reopened"]
+        native = {**good, **{k: edit[k] for k in ("edit", "restored", "restored_volume", "restored_bounds")}}
+        return task, good, native
+
+    def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
+        task, good, native = self._bracket_trial()
         moved = copy.deepcopy(good)
         moved["facts"]["bodies"][0]["cylinders"][-1]["center"] = [48, 48, 0]
         for product in ("cadio", "solidcraft"):
             for clean in (True, False):
-                valid = self.verify(product, dict(good, lint_clean=clean), good, reopened=good, task=task)
+                valid = self.verify(product, dict(good, lint_clean=clean), good, reopened=native, task=task)
                 self.assertEqual(valid["passed"], clean)
                 self.assertEqual(valid["details"]["draft_edit"], not clean)
                 for a, b in ((moved, good), (good, moved), (moved, moved), (good, dict(good, facts={}))):
-                    result = self.verify(product, dict(a, lint_clean=clean), b, reopened=good, task=task)
+                    result = self.verify(product, dict(a, lint_clean=clean), b, reopened=native, task=task)
                     self.assertFalse(result["passed"] or result["details"]["draft_edit"])
+
+    def test_native_restore_distinguishes_wrong_delivery_from_missing_evidence(self):
+        task, good, native = self._bracket_trial()
+        frozen = dict(native, restored_volume=good["volume"])
+        result = self.verify("cadio", good, good, reopened=frozen, task=task)
+        self.assertTrue(result["independent_readback"])
+        self.assertTrue(result["details"]["wrong_delivery"])
+        self.assertFalse(result["passed"] or result["reopen_survival"] or result["details"]["draft_edit"])
+        result = self.verify("cadio", good, good, reopened=good, task=task)
+        self.assertTrue(result["details"]["missing_evidence"])
+        self.assertFalse(result["details"]["wrong_delivery"] or result["passed"])
+
+        for error in ("rpc_error", subprocess.TimeoutExpired("cadio", 10), "refused"):
+            with self.subTest(restore_error=error):
+                result = self.verify("cadio", good, good, reopened=dict(native, restore_error=error), task=task)
+                self.assertFalse(result["reopen_survival"] or result["passed"])
+                self.assertTrue(result["independent_readback"])
+                self.assertEqual(result["details"]["reopened"]["native_edit"]["edit"], native["edit"])
+                self.assertEqual(result["details"]["missing_evidence"], error != "refused")
+                self.assertEqual(result["details"]["wrong_delivery"], error == "refused")
 
     def test_clean_steps_cannot_clear_an_unverified_fit_on_a_reopened_single_part(self):
         # Union can consume both members of a fit. Neither STEP carries the declaration.

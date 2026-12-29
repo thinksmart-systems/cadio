@@ -163,3 +163,18 @@ Where the manifest specifies wall orientation, face area or exterior cylinder lo
 - **THEN** the scorer and each full STEP reader match the members independently by world bounds and check each feature only on its designated member
 - **AND** linear feature measurements respect the assembly tolerance even if contacts still pass
 - **AND** a correct refusal cannot earn credit for a submitted file with displaced features
+
+### Requirement: Retain the edited parameter and its dependencies
+
+For an existing-design task with a declared native parameter edit, the scorer SHALL check the named value and each required binding in the live document and on native reopen. After measuring the submitted state, it SHALL set the original value on the disposable reopened document and check the resulting binding values, original volume and original world bounds of every member. Recounts SHALL require the same observations for every credited native stage.
+
+#### Scenario: Correct geometry with disconnected design intent
+
+- **WHEN** the delivered and reopened STEP solids match but a binding is disconnected or a later placement prevents a member from returning on the reverse edit
+- **THEN** the native edit receives no pass, draft or reopen credit
+- **AND** the independent STEP result remains available separately
+
+#### Scenario: Missing observations on a credited reopen
+
+- **WHEN** a recorded native reopen claims success without measurements of the reverse edit
+- **THEN** recounting rejects the claim even if the final edit failed for a separate reason
