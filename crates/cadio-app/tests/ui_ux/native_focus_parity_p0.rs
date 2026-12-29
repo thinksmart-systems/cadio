@@ -16,12 +16,7 @@ use crate::native_gestures::Mounted;
 use cadio_app::shell_nsh::state::Workbench;
 use serde_json::json;
 
-#[allow(
-    clippy::duplicate_mod,
-    reason = "native_design keeps its shared fixture module private"
-)]
-#[path = "../support/design_fixture.rs"]
-mod design_fixture;
+use crate::design_fixture;
 
 fn seed_assembly_doc(a: &mut Mounted) {
     let source = r#"use cadio_design::prelude::*;

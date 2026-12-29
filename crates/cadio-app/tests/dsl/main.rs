@@ -7,6 +7,8 @@
 mod class_a_surfacing;
 mod coupled_mates;
 mod definition;
+#[path = "../support/design_fixture.rs"]
+mod design_fixture;
 mod design_pane;
 mod design_project;
 mod design_replay;

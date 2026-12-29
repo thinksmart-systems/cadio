@@ -1,9 +1,8 @@
+use crate::design_fixture as fixture;
 use cadio_app::shell_nsh::state::Workbench;
 use nsh_core::prelude::*;
 use nsh_ui_sdk::{AgentCoreHarness, AgentStep};
 use serde_json::json;
-#[path = "../support/design_fixture.rs"]
-mod fixture;
 
 #[test]
 fn a_real_project_finding_reveals_the_statement_and_its_edit_rechecks_the_file() {

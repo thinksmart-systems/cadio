@@ -1,11 +1,111 @@
+use std::path::{Path, PathBuf};
+
+/// The test owns the temporary builder, not the shared dependency cache.
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub(super) struct Fixture {
+    dir: PathBuf,
+    #[serde(skip)]
+    canonical: PathBuf,
+    #[serde(skip)]
+    bin: String,
+}
+
+impl Fixture {
+    pub(super) fn new(dir: PathBuf, bin: String) -> Self {
+        // Cargo may record either /var or /private/var. Some tests remove the source before Drop.
+        Self {
+            canonical: dir.canonicalize().expect("fixture directory"),
+            dir,
+            bin,
+        }
+    }
+}
+
+impl std::ops::Deref for Fixture {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl AsRef<Path> for Fixture {
+    fn as_ref(&self) -> &Path {
+        self
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(target) = cadio_app::session::design::shared_build_dir() {
+            self.remove_builder(&self.dir.join(target));
+        }
+        // Direct cargo runs without CARGO_TARGET_DIR use the fixture's local target.
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            self.remove_builder(&self.dir.join("target"));
+        }
+    }
+}
+
+impl Fixture {
+    fn remove_builder(&self, target: &Path) {
+        let output = target.join("debug").join(&self.bin);
+        let exe = output.with_extension(std::env::consts::EXE_EXTENSION);
+        let dep = output.with_extension("d");
+        if dep.is_symlink() || exe.is_symlink() {
+            return;
+        }
+        let Ok(record) = std::fs::read_to_string(&dep) else {
+            return;
+        };
+        // Never unlink another project's binary, even if a path was reused.
+        let Some((output, inputs)) = record.lines().next().and_then(|line| line.split_once(": "))
+        else {
+            return;
+        };
+        if Path::new(output) != exe && exe.canonicalize().as_deref().ok() != Some(Path::new(output))
+        {
+            return;
+        }
+        let inputs = format!(" {inputs} ");
+        let ours = [&self.dir, &self.canonical].iter().any(|dir| {
+            let source = dir.join("src/bin").join(format!("{}.rs", self.bin));
+            let source = source.to_string_lossy().replace(' ', "\\ ");
+            inputs.contains(&format!(" {source} "))
+        });
+        if ours && std::fs::remove_file(exe).is_ok() {
+            let _ = std::fs::remove_file(dep);
+        }
+    }
+}
+
+#[test]
+fn another_projects_builder_is_not_ours_to_remove() {
+    let fixture = fixture_copy("foreign");
+    let target = fixture.join("mock-target");
+    let debug = target.join("debug");
+    std::fs::create_dir_all(&debug).unwrap();
+    let output = debug.join(&fixture.bin);
+    let exe = output.with_extension(std::env::consts::EXE_EXTENSION);
+    let dep = output.with_extension("d");
+    let marker = format!("{}: /other/src/bin/{}.rs\n", exe.display(), fixture.bin);
+    std::fs::write(&exe, "unrelated").unwrap();
+    std::fs::write(&dep, &marker).unwrap();
+    fixture.remove_builder(&target);
+    assert_eq!(std::fs::read_to_string(exe).unwrap(), "unrelated");
+    assert_eq!(std::fs::read_to_string(dep).unwrap(), marker);
+    std::fs::remove_dir_all(&*fixture).unwrap();
+}
+
 /// A copy of the fixture project that builds, so a test can edit it without touching the
 /// repository.
-pub(super) fn fixture_copy(tag: &str) -> std::path::PathBuf {
+pub(super) fn fixture_copy(tag: &str) -> Fixture {
     fixture_copy_of(tag, "ereader")
 }
 
 /// A copy of any fixture project that builds from a temporary directory.
-pub(super) fn fixture_copy_of(tag: &str, fixture: &str) -> std::path::PathBuf {
+pub(super) fn fixture_copy_of(tag: &str, fixture: &str) -> Fixture {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -69,5 +169,5 @@ pub(super) fn fixture_copy_of(tag: &str, fixture: &str) -> std::path::PathBuf {
             &format!("{package}::"),
         );
     std::fs::write(dir.join(format!("src/bin/{bin}.rs")), builder).expect("a builder");
-    dir
+    Fixture::new(dir, bin)
 }
