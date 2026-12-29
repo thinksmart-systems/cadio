@@ -555,11 +555,16 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
     let (body_center, body_diag) = body_bounds(body);
     let scale = ((body_diag as f32) * 0.16).clamp(2.0, 36.0);
 
-    let (anchor_pt, raw_normal) = match body.surface(face.surface) {
-        Some(SurfaceDef::Plane { normal, .. }) => {
+    let (anchor_pt, raw_normal, planar_anchored) = match body.surface(face.surface) {
+        Some(SurfaceDef::Plane { origin, normal }) => {
             let s = face.sense.sign();
-            let n = Vector3::new(normal.x * s, normal.y * s, normal.z * s);
-            (avg, n)
+            let n = unit_vec(
+                Vector3::new(normal.x * s, normal.y * s, normal.z * s),
+                Vector3::new(0.0, 0.0, 1.0),
+            );
+            let pt =
+                trimmed_planar_anchor(body, face, *origin, n, avg, slot_index, f64::from(scale));
+            (pt, n, true)
         }
         Some(SurfaceDef::Cylinder {
             origin,
@@ -586,6 +591,7 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
             (
                 on_surf,
                 Vector3::new(radial.x * s, radial.y * s, radial.z * s),
+                false,
             )
         }
         Some(SurfaceDef::Sphere { centre, radius }) => {
@@ -603,11 +609,15 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
                 centre.z + dir.z * *radius,
             );
             let s = face.sense.sign();
-            (on_surf, Vector3::new(dir.x * s, dir.y * s, dir.z * s))
+            (
+                on_surf,
+                Vector3::new(dir.x * s, dir.y * s, dir.z * s),
+                false,
+            )
         }
         _ => {
             let radial = avg - body_center;
-            (avg, unit_vec(radial, Vector3::new(0.0, 0.0, 1.0)))
+            (avg, unit_vec(radial, Vector3::new(0.0, 0.0, 1.0)), false)
         }
     };
 
@@ -622,7 +632,11 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
         f64::from(n[2]),
     ));
     let tangent = normalize([t_v.x as f32, t_v.y as f32, t_v.z as f32]);
-    let offset = (slot_index as f32) * scale * 0.45;
+    let offset = if planar_anchored {
+        0.0
+    } else {
+        (slot_index as f32) * scale * 0.45
+    };
     let anchor = [
         anchor_pt.x as f32 + tangent[0] * offset,
         anchor_pt.y as f32 + tangent[1] * offset,
@@ -634,6 +648,194 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
         tangent,
         scale,
     })
+}
+
+/// Find a deterministic 3D anchor strictly inside a trimmed planar face (inside its outer loop and
+/// outside all inner hole loops), avoiding empty space on holed or concave plates.
+fn trimmed_planar_anchor(
+    body: &Body,
+    face: &Face,
+    plane_origin: Point3,
+    plane_normal: Vector3,
+    fallback_avg: Point3,
+    slot_index: usize,
+    scale: f64,
+) -> Point3 {
+    let u_axis = ortho_vec(plane_normal);
+    let v_axis = unit_vec(plane_normal.cross(u_axis), Vector3::new(0.0, 1.0, 0.0));
+    let project = |p: Point3| -> [f64; 2] {
+        let d = p - plane_origin;
+        [d.dot(u_axis), d.dot(v_axis)]
+    };
+    let lift = |uv: [f64; 2]| -> Point3 {
+        Point3::new(
+            plane_origin.x + u_axis.x * uv[0] + v_axis.x * uv[1],
+            plane_origin.y + u_axis.y * uv[0] + v_axis.y * uv[1],
+            plane_origin.z + u_axis.z * uv[0] + v_axis.z * uv[1],
+        )
+    };
+
+    let mut polygons: Vec<Vec<[f64; 2]>> = Vec::with_capacity(face.loops.len());
+    for ring in &face.loops {
+        let mut poly = Vec::new();
+        for coedge in &ring.coedges {
+            let Some(edge) = body.edge(coedge.edge) else {
+                continue;
+            };
+            if let Some(curve) = body.curve(edge.curve) {
+                let steps = if matches!(curve, cadio_model::CurveDef::Line { .. }) {
+                    1usize
+                } else {
+                    12usize
+                };
+                for s in 0..steps {
+                    let frac = s as f64 / steps as f64;
+                    let t = match coedge.sense {
+                        cadio_model::Sense::Forward => frac,
+                        cadio_model::Sense::Reversed => 1.0 - frac,
+                    };
+                    poly.push(project(curve.point_at(t)));
+                }
+            } else {
+                let vid = match coedge.sense {
+                    cadio_model::Sense::Forward => edge.vertices[0],
+                    cadio_model::Sense::Reversed => edge.vertices[1],
+                };
+                if let Some(v) = body.vertex(vid) {
+                    poly.push(project(v.point));
+                }
+            }
+        }
+        if poly.len() >= 3 {
+            polygons.push(poly);
+        }
+    }
+
+    if polygons.is_empty() {
+        return fallback_avg;
+    }
+
+    let outer_idx = polygons
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            polygon_abs_area(a)
+                .partial_cmp(&polygon_abs_area(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(0, |(i, _)| i);
+    let outer = &polygons[outer_idx];
+    let holes: Vec<&[[f64; 2]]> = polygons
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != outer_idx)
+        .map(|(_, p)| p.as_slice())
+        .collect();
+
+    let in_face = |pt: [f64; 2]| -> bool {
+        point_in_polygon(pt, outer) && !holes.iter().any(|h| point_in_polygon(pt, h))
+    };
+
+    let avg_uv = project(fallback_avg);
+    let slot_uv = [avg_uv[0] + (slot_index as f64) * scale * 0.45, avg_uv[1]];
+    if in_face(slot_uv) {
+        return lift(slot_uv);
+    }
+    if slot_index == 0 && in_face(avg_uv) {
+        return lift(avg_uv);
+    }
+
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for &[_, v] in outer {
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    if !min_v.is_finite() || (max_v - min_v) <= 1e-9 {
+        return fallback_avg;
+    }
+
+    // Collect verified interior scanline interval midpoints and pick deterministically by slot.
+    let mut candidates: Vec<(f64, [f64; 2])> = Vec::new();
+    let scanlines = 9usize;
+    for k in 0..scanlines {
+        let v = min_v + (max_v - min_v) * ((k as f64) + 0.5) / (scanlines as f64);
+        let mut xs = Vec::new();
+        for poly in &polygons {
+            scanline_intersections(poly, v, &mut xs);
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for pair in xs.as_chunks::<2>().0 {
+            let span = pair[1] - pair[0];
+            if span <= 1e-6 {
+                continue;
+            }
+            let mid = [0.5 * (pair[0] + pair[1]), v];
+            if in_face(mid) {
+                candidates.push((span, mid));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    if let Some(&(_, chosen)) = candidates
+        .get(slot_index % candidates.len().max(1))
+        .or_else(|| candidates.first())
+    {
+        return lift(chosen);
+    }
+    fallback_avg
+}
+
+fn polygon_abs_area(poly: &[[f64; 2]]) -> f64 {
+    let n = poly.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    0.5 * sum.abs()
+}
+
+fn point_in_polygon(pt: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let [xi, yi] = poly[i];
+        let [xj, yj] = poly[j];
+        let crosses = (yi > pt[1]) != (yj > pt[1]);
+        if crosses {
+            let x_int = xi + (pt[1] - yi) * (xj - xi) / (yj - yi);
+            if pt[0] < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+fn scanline_intersections(poly: &[[f64; 2]], y: f64, out: &mut Vec<f64>) {
+    let n = poly.len();
+    if n < 3 {
+        return;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let [xi, yi] = poly[i];
+        let [xj, yj] = poly[j];
+        if (yi > y) != (yj > y) {
+            out.push(xi + (y - yi) * (xj - xi) / (yj - yi));
+        }
+        j = i;
+    }
 }
 
 fn body_bounds(body: &Body) -> (Point3, f64) {
@@ -811,7 +1013,7 @@ fn build_pmi_vertices(overlay: &Pmi3DOverlay, dark_theme: bool) -> Vec<GizmoVert
                 push_seg(&mut verts, tl, bl, datum_col);
 
                 // Minimalist vector letter inside the datum square box.
-                draw_letter_glyph(
+                super::pmi_glyphs::draw_letter_glyph(
                     &mut verts,
                     label,
                     add3(stem_end, n, 0.14 * s),
@@ -870,173 +1072,6 @@ fn build_pmi_vertices(overlay: &Pmi3DOverlay, dark_theme: bool) -> Vec<GizmoVert
         }
     }
     verts
-}
-
-/// Vector stroke segments for all accepted datum labels (`'A'..='Z'`) in normalized box space
-/// (`[-0.5..0.5] x [0..1]`).
-fn letter_strokes(ch: char) -> &'static [([f32; 2], [f32; 2])] {
-    match ch.to_ascii_uppercase() {
-        'A' => &[
-            ([-0.4, 0.0], [0.0, 1.0]),
-            ([0.0, 1.0], [0.4, 0.0]),
-            ([-0.24, 0.4], [0.24, 0.4]),
-        ],
-        'B' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [0.25, 1.0]),
-            ([0.25, 1.0], [0.35, 0.75]),
-            ([0.35, 0.75], [0.2, 0.5]),
-            ([-0.35, 0.5], [0.25, 0.5]),
-            ([0.25, 0.5], [0.35, 0.25]),
-            ([0.35, 0.25], [0.25, 0.0]),
-            ([0.25, 0.0], [-0.35, 0.0]),
-        ],
-        'C' => &[
-            ([0.35, 0.85], [-0.2, 1.0]),
-            ([-0.2, 1.0], [-0.35, 0.5]),
-            ([-0.35, 0.5], [-0.2, 0.0]),
-            ([-0.2, 0.0], [0.35, 0.15]),
-        ],
-        'D' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [0.2, 0.85]),
-            ([0.2, 0.85], [0.35, 0.5]),
-            ([0.35, 0.5], [0.2, 0.15]),
-            ([0.2, 0.15], [-0.35, 0.0]),
-        ],
-        'E' => &[
-            ([0.35, 1.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [-0.35, 0.0]),
-            ([-0.35, 0.0], [0.35, 0.0]),
-            ([-0.35, 0.5], [0.2, 0.5]),
-        ],
-        'F' => &[
-            ([0.35, 1.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [-0.35, 0.0]),
-            ([-0.35, 0.5], [0.2, 0.5]),
-        ],
-        'G' => &[
-            ([0.35, 0.85], [-0.2, 1.0]),
-            ([-0.2, 1.0], [-0.35, 0.5]),
-            ([-0.35, 0.5], [-0.2, 0.0]),
-            ([-0.2, 0.0], [0.35, 0.0]),
-            ([0.35, 0.0], [0.35, 0.45]),
-            ([0.35, 0.45], [0.0, 0.45]),
-        ],
-        'H' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([0.35, 0.0], [0.35, 1.0]),
-            ([-0.35, 0.5], [0.35, 0.5]),
-        ],
-        'I' => &[
-            ([-0.2, 1.0], [0.2, 1.0]),
-            ([0.0, 1.0], [0.0, 0.0]),
-            ([-0.2, 0.0], [0.2, 0.0]),
-        ],
-        'J' => &[
-            ([0.3, 1.0], [0.3, 0.25]),
-            ([0.3, 0.25], [0.0, 0.0]),
-            ([0.0, 0.0], [-0.3, 0.25]),
-        ],
-        'K' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([0.35, 1.0], [-0.35, 0.45]),
-            ([-0.1, 0.6], [0.35, 0.0]),
-        ],
-        'L' => &[([-0.35, 1.0], [-0.35, 0.0]), ([-0.35, 0.0], [0.35, 0.0])],
-        'M' => &[
-            ([-0.38, 0.0], [-0.38, 1.0]),
-            ([-0.38, 1.0], [0.0, 0.45]),
-            ([0.0, 0.45], [0.38, 1.0]),
-            ([0.38, 1.0], [0.38, 0.0]),
-        ],
-        'N' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [0.35, 0.0]),
-            ([0.35, 0.0], [0.35, 1.0]),
-        ],
-        'O' => &[
-            ([-0.2, 1.0], [0.2, 1.0]),
-            ([0.2, 1.0], [0.35, 0.5]),
-            ([0.35, 0.5], [0.2, 0.0]),
-            ([0.2, 0.0], [-0.2, 0.0]),
-            ([-0.2, 0.0], [-0.35, 0.5]),
-            ([-0.35, 0.5], [-0.2, 1.0]),
-        ],
-        'P' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [0.25, 1.0]),
-            ([0.25, 1.0], [0.35, 0.75]),
-            ([0.35, 0.75], [0.25, 0.5]),
-            ([0.25, 0.5], [-0.35, 0.5]),
-        ],
-        'Q' => &[
-            ([-0.2, 1.0], [0.2, 1.0]),
-            ([0.2, 1.0], [0.35, 0.5]),
-            ([0.35, 0.5], [0.2, 0.0]),
-            ([0.2, 0.0], [-0.2, 0.0]),
-            ([-0.2, 0.0], [-0.35, 0.5]),
-            ([-0.35, 0.5], [-0.2, 1.0]),
-            ([0.05, 0.25], [0.38, -0.05]),
-        ],
-        'R' => &[
-            ([-0.35, 0.0], [-0.35, 1.0]),
-            ([-0.35, 1.0], [0.25, 1.0]),
-            ([0.25, 1.0], [0.35, 0.75]),
-            ([0.35, 0.75], [0.25, 0.5]),
-            ([0.25, 0.5], [-0.35, 0.5]),
-            ([0.0, 0.5], [0.35, 0.0]),
-        ],
-        'S' => &[
-            ([0.32, 0.88], [-0.15, 1.0]),
-            ([-0.15, 1.0], [-0.32, 0.72]),
-            ([-0.32, 0.72], [0.32, 0.28]),
-            ([0.32, 0.28], [0.15, 0.0]),
-            ([0.15, 0.0], [-0.32, 0.12]),
-        ],
-        'T' => &[([-0.38, 1.0], [0.38, 1.0]), ([0.0, 1.0], [0.0, 0.0])],
-        'U' => &[
-            ([-0.35, 1.0], [-0.35, 0.2]),
-            ([-0.35, 0.2], [0.0, 0.0]),
-            ([0.0, 0.0], [0.35, 0.2]),
-            ([0.35, 0.2], [0.35, 1.0]),
-        ],
-        'V' => &[([-0.38, 1.0], [0.0, 0.0]), ([0.0, 0.0], [0.38, 1.0])],
-        'W' => &[
-            ([-0.4, 1.0], [-0.2, 0.0]),
-            ([-0.2, 0.0], [0.0, 0.55]),
-            ([0.0, 0.55], [0.2, 0.0]),
-            ([0.2, 0.0], [0.4, 1.0]),
-        ],
-        'X' => &[([-0.35, 0.0], [0.35, 1.0]), ([-0.35, 1.0], [0.35, 0.0])],
-        'Y' => &[
-            ([-0.35, 1.0], [0.0, 0.5]),
-            ([0.35, 1.0], [0.0, 0.5]),
-            ([0.0, 0.5], [0.0, 0.0]),
-        ],
-        'Z' => &[
-            ([-0.35, 1.0], [0.35, 1.0]),
-            ([0.35, 1.0], [-0.35, 0.0]),
-            ([-0.35, 0.0], [0.35, 0.0]),
-        ],
-        _ => &[([-0.3, 0.5], [0.3, 0.5])],
-    }
-}
-
-/// Draw a simple deterministic 3D stroke glyph inside a datum flag square (`[-0.5..0.5] x [0..1]`).
-fn draw_letter_glyph(
-    verts: &mut Vec<GizmoVertex>,
-    ch: char,
-    bottom_center: [f32; 3],
-    u: [f32; 3],
-    v: [f32; 3],
-    size: f32,
-    col: [f32; 4],
-) {
-    let pt = |x: f32, y: f32| add3(add3(bottom_center, u, x * size), v, y * size);
-    for &(a, b) in letter_strokes(ch) {
-        push_seg(verts, pt(a[0], a[1]), pt(b[0], b[1]), col);
-    }
 }
 
 fn build_cam_vertices(overlay: &CamToolpathOverlay, dark_theme: bool) -> Vec<GizmoVertex> {
@@ -1339,30 +1374,46 @@ mod tests {
     }
 
     #[test]
-    fn all_datum_labels_a_through_z_have_unique_vector_glyphs() {
-        let mut seen = std::collections::BTreeSet::new();
-        for ch in 'A'..='Z' {
-            let strokes = letter_strokes(ch);
-            assert!(
-                !strokes.is_empty(),
-                "datum label `{ch}` must have vector strokes"
-            );
-            let sig: Vec<(u32, u32, u32, u32)> = strokes
-                .iter()
-                .map(|&(a, b)| {
-                    (
-                        a[0].to_bits(),
-                        a[1].to_bits(),
-                        b[0].to_bits(),
-                        b[1].to_bits(),
+    fn holed_planar_face_anchors_pmi_on_solid_material_not_inside_hole() {
+        let plate = cadio_kernel::extrude(
+            &cadio_model::Profile::rectangle(20.0, 20.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_model::Tolerance::default(),
+        )
+        .expect("plate");
+        let bore = cadio_kernel::extrude(
+            &cadio_model::Profile::circle(5.0),
+            cadio_kernel::Limit::offset(10.0),
+            cadio_kernel::Limit::offset(10.0),
+            cadio_model::Tolerance::default(),
+        )
+        .expect("bore");
+        let holed = cadio_kernel::cut(&plate, &bore).expect("cut hole");
+        let top_face = holed.shells[0]
+            .faces
+            .iter()
+            .find(|f| {
+                f.loops.len() >= 2
+                    && matches!(
+                        holed.surface(f.surface),
+                        Some(SurfaceDef::Plane { origin, .. }) if origin.z > 4.0
                     )
-                })
-                .collect();
-            assert!(
-                seen.insert(sig),
-                "datum label `{ch}` shares duplicate vector strokes with another letter"
-            );
-        }
+            })
+            .expect("holed top planar face");
+
+        let frame = resolve_face_frame(&holed, top_face, 0).expect("holed planar face frame");
+        let radial = frame.anchor[0].hypot(frame.anchor[1]);
+        assert!(
+            radial > 5.0,
+            "PMI anchor on holed planar plate must lie outside the R=5 centered hole, got {:?} (r={radial})",
+            frame.anchor
+        );
+        assert!(
+            frame.anchor[0].abs() < 10.0 && frame.anchor[1].abs() < 10.0,
+            "PMI anchor must stay inside the 20x20 outer plate bounds, got {:?}",
+            frame.anchor
+        );
     }
 
     #[test]

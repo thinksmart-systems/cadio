@@ -38,6 +38,7 @@ pub mod pbr;
 mod pbr_presets;
 mod pbr_table;
 mod pipeline;
+mod pmi_glyphs;
 mod presentation;
 mod render;
 mod sketch3d_overlay;
