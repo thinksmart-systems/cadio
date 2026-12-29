@@ -393,7 +393,7 @@ pub(super) fn nurbs_region(
     rings: &[Vec<Point3>],
     tolerance: Tolerance,
 ) -> Region {
-    crate::nurbs::region(
+    let region = crate::nurbs::region(
         face,
         surface,
         rings,
@@ -401,7 +401,17 @@ pub(super) fn nurbs_region(
             .linear()
             .max(face.tolerance.linear())
             .max(body.tolerance.linear()),
-    )
+    );
+    // A grid wrapped in one direction cannot conform its end rows to
+    // adjacent faces. Use their shared edge samples even when the rim
+    // covers the full parameter domain.
+    if !rings.is_empty() && matches!(region, Region::Full) {
+        let (u, v) = crate::surface_eval::spline_periods(surface);
+        if u.is_some() != v.is_some() {
+            return Region::Trimmed;
+        }
+    }
+    region
 }
 
 /// A complete patch next to a trimmed face conforms its perimeter to the

@@ -755,10 +755,14 @@ fn period_of(surface: &SurfaceDef) -> (Option<f64>, Option<f64>) {
             angular_periods(surface).0,
             generator.is_closed().then_some(1.0),
         ),
-        SurfaceDef::Nurbs(surface) => (closed_rows(surface, true), closed_rows(surface, false)),
+        SurfaceDef::Nurbs(surface) => spline_periods(surface),
         SurfaceDef::Offset { base, .. } => period_of(base),
         _ => angular_periods(surface),
     }
+}
+
+pub(crate) fn spline_periods(surface: &NurbsSurface) -> (Option<f64>, Option<f64>) {
+    (closed_rows(surface, true), closed_rows(surface, false))
 }
 
 /// The parameter period of a spline along a direction, when its first and last control rows are the

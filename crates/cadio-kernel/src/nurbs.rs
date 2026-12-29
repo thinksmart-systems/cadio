@@ -506,6 +506,10 @@ fn parameter_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64)
     for point in points {
         parameter.push(invert(surface, *point, tolerance)?);
     }
+    // Both visits to a seam invert to the same point. Follow the rim
+    // continuously so the outgoing and returning sides bound a strip.
+    let (u, v) = crate::surface_eval::spline_periods(surface);
+    crate::classify::unwrap_rim(&mut parameter, u, v);
     // Shoelace, in the patch's own parameters.
     let mut area = 0.0;
     for index in 0..parameter.len() {
