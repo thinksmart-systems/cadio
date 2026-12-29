@@ -39,6 +39,7 @@ fn overlay_cache_key(session: &Session) -> (u64, u64, u64) {
     let mut h = 0xcbf2_9ce4_8422_2325_u64;
     let mm_per_unit = session.unit().millimetres_per_unit();
     h = fnv1a_mix(h, &mm_per_unit.to_bits().to_le_bytes());
+    h = fnv1a_mix(h, &session.view().explode().to_bits().to_le_bytes());
     if let Some(isolated) = session.view().isolated() {
         h = fnv1a_mix(h, &[1]);
         h = fnv1a_mix(h, isolated.as_bytes());

@@ -522,6 +522,74 @@ impl Session {
             .collect()
     }
 
+    /// Per-entity world translation delta applied by display-only radial assembly explode
+    /// (`view.explode`), empty when explode is inactive or fewer than two bodies are visible.
+    pub fn viewport_explode_deltas(&self) -> std::collections::BTreeMap<String, [f32; 3]> {
+        let explode = self.view().explode();
+        if explode <= 0.0 {
+            return std::collections::BTreeMap::new();
+        }
+        let bodies = self.viewport_bodies();
+        let visible: Vec<(String, cadio_viewer::Bounds, cadio_viewer::Vec3)> = bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                for v in &body.vertices {
+                    let p = v.point;
+                    min[0] = min[0].min(p.x as f32);
+                    min[1] = min[1].min(p.y as f32);
+                    min[2] = min[2].min(p.z as f32);
+                    max[0] = max[0].max(p.x as f32);
+                    max[1] = max[1].max(p.y as f32);
+                    max[2] = max[2].max(p.z as f32);
+                }
+                if !min[0].is_finite() {
+                    return None;
+                }
+                let bounds = cadio_viewer::Bounds::new(
+                    cadio_viewer::Vec3::new(min[0], min[1], min[2]),
+                    cadio_viewer::Vec3::new(max[0], max[1], max[2]),
+                );
+                Some((id.clone(), bounds, bounds.center()))
+            })
+            .collect();
+        if visible.len() <= 1 {
+            return std::collections::BTreeMap::new();
+        }
+        let count = visible.len();
+        let centroid = visible
+            .iter()
+            .fold(cadio_viewer::Vec3::ZERO, |acc, (_, _, c)| acc + *c)
+            * (1.0 / count as f32);
+        let Some(assembly_bounds) = visible
+            .iter()
+            .map(|(_, b, _)| *b)
+            .reduce(cadio_viewer::Bounds::union)
+        else {
+            return std::collections::BTreeMap::new();
+        };
+        let radius = ((assembly_bounds.max - assembly_bounds.min).length() * 0.5).max(1e-3);
+        let t = (explode / 100.0).clamp(0.0, 1.0);
+        let mut out = std::collections::BTreeMap::new();
+        for (rank, (id, _, center)) in visible.into_iter().enumerate() {
+            let diff = center - centroid;
+            let dist = diff.length();
+            let dir = if dist > 1e-4 {
+                diff * (1.0 / dist)
+            } else {
+                let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+                let y = 1.0 - 2.0 * (rank as f32 + 0.5) / count as f32;
+                let r = (1.0 - y * y).max(0.0).sqrt();
+                let theta = golden * rank as f32;
+                cadio_viewer::Vec3::new(theta.cos() * r, y, theta.sin() * r)
+            };
+            let delta = dir * (t * (0.5 * dist + 0.35 * radius));
+            out.insert(id, [delta.x, delta.y, delta.z]);
+        }
+        out
+    }
+
     /// Resolve one production sheet into drawable geometry in exact sheet millimetres.
     pub fn resolve_drawing_sheet(
         &self,

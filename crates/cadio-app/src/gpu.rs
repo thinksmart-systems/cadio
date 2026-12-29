@@ -20,6 +20,7 @@
 //! look faceted; that is its geometry, and the CPU path drew it the same way.
 
 pub mod bvh;
+mod cam_overlay;
 mod curvature_comb;
 mod environment;
 mod geometry;

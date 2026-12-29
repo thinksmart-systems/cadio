@@ -10,9 +10,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cadio_model::{Body, Face, Point3, SurfaceDef, ToolpathMove, Vector3};
+use cadio_model::{Body, Face, Point3, SurfaceDef, Vector3};
 use wgpu::util::DeviceExt as _;
 
+pub use super::cam_overlay::{CamToolpathOverlay, CamToolpathSegment, build_cam_toolpath_overlay};
 use super::{
     DEPTH, GIZMO_VERTEX_LAYOUT, GizmoVertex, Renderer, SAMPLES, SCENE_FORMAT, linear, normalize,
 };
@@ -82,23 +83,6 @@ pub struct Pmi3DOverlay {
     pub document_revision: u64,
     pub content_hash: u64,
     pub indicators: Vec<Pmi3DIndicator>,
-}
-
-/// One 3D CAM cutter-location line segment in document world units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CamToolpathSegment {
-    pub start: [f32; 3],
-    pub end: [f32; 3],
-    pub rapid: bool,
-}
-
-/// Immutable snapshot of active 3D CAM toolpath polylines for the current document revision.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CamToolpathOverlay {
-    pub document_revision: u64,
-    pub content_hash: u64,
-    pub segments: Vec<CamToolpathSegment>,
-    pub workplane_origins: Vec<[f32; 3]>,
 }
 
 /// All diagnostic and 3D engineering overlays active during a `view.capture` call.
@@ -191,6 +175,7 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
         .iter()
         .map(|(id, body)| (id.clone(), body.as_ref()))
         .collect();
+    let explode_deltas = session.viewport_explode_deltas();
 
     let mut indicators = Vec::with_capacity(pmi.datums.len() + pmi.frames.len());
     let mut face_counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
@@ -206,9 +191,17 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
         let idx = *slot;
         *slot += 1;
         if let Some(frame) = resolve_face_frame(body, face, idx) {
+            let delta = explode_deltas
+                .get(&datum.anchor.body_id)
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0]);
             indicators.push(Pmi3DIndicator {
                 kind: Pmi3DIndicatorKind::Datum { label: datum.label },
-                anchor: frame.anchor,
+                anchor: [
+                    frame.anchor[0] + delta[0],
+                    frame.anchor[1] + delta[1],
+                    frame.anchor[2] + delta[2],
+                ],
                 normal: frame.normal,
                 tangent: frame.tangent,
                 scale: frame.scale,
@@ -227,10 +220,18 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
         let idx = *slot;
         *slot += 1;
         if let Some(resolved) = resolve_face_frame(body, face, idx) {
+            let delta = explode_deltas
+                .get(&frame.target.body_id)
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0]);
             let compartments = (2 + frame.datum_frame.len()).min(5) as u8;
             indicators.push(Pmi3DIndicator {
                 kind: Pmi3DIndicatorKind::Fcf { compartments },
-                anchor: resolved.anchor,
+                anchor: [
+                    resolved.anchor[0] + delta[0],
+                    resolved.anchor[1] + delta[1],
+                    resolved.anchor[2] + delta[2],
+                ],
                 normal: resolved.normal,
                 tangent: resolved.tangent,
                 scale: resolved.scale,
@@ -248,232 +249,6 @@ pub fn build_pmi_3d_overlay(session: &Session) -> Option<Pmi3DOverlay> {
         content_hash,
         indicators,
     })
-}
-
-/// Convert active unsuppressed CAM toolpaths into color-coded 3D polylines in document units.
-pub fn build_cam_toolpath_overlay(session: &Session) -> Option<CamToolpathOverlay> {
-    let toolpaths = session.cam_toolpaths();
-    if toolpaths.is_empty() {
-        return None;
-    }
-
-    let isolated = session
-        .view()
-        .isolated()
-        .filter(|id| session.document_feature(id).is_some());
-    let inv_mm = 1.0 / session.unit().millimetres_per_unit().max(1e-9);
-    let mut segments = Vec::new();
-    let mut workplane_origins = Vec::new();
-
-    for feature in session.computed_features() {
-        if feature.suppressed || feature.hidden {
-            continue;
-        }
-        let Some(tp) = toolpaths.get(&feature.id) else {
-            continue;
-        };
-        if let Some(target) = isolated
-            && tp.body_id != target
-        {
-            continue;
-        }
-        append_toolpath_moves(
-            &tp.moves,
-            tp.safe_z_mm,
-            inv_mm,
-            &mut segments,
-            &mut workplane_origins,
-        );
-    }
-
-    if segments.is_empty() && workplane_origins.is_empty() {
-        return None;
-    }
-    let document_revision = session.revision();
-    let content_hash = hash_cam_overlay(document_revision, &segments, &workplane_origins);
-    Some(CamToolpathOverlay {
-        document_revision,
-        content_hash,
-        segments,
-        workplane_origins,
-    })
-}
-
-fn append_toolpath_moves(
-    moves: &[ToolpathMove],
-    safe_z_mm: f64,
-    inv_mm: f64,
-    segments: &mut Vec<CamToolpathSegment>,
-    workplane_origins: &mut Vec<[f32; 3]>,
-) {
-    let to_doc = |p: [f64; 3]| -> [f32; 3] {
-        [
-            (p[0] * inv_mm) as f32,
-            (p[1] * inv_mm) as f32,
-            (p[2] * inv_mm) as f32,
-        ]
-    };
-    let mut active_plane: Option<cadio_model::Plane> = None;
-    let mut current: Option<[f64; 3]> = None;
-
-    for mv in moves {
-        match mv {
-            ToolpathMove::Rapid { to } => {
-                if let Some(prev) = current {
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(local_to_world(active_plane, prev)),
-                        end: to_doc(local_to_world(active_plane, *to)),
-                        rapid: true,
-                    });
-                }
-                current = Some(*to);
-            }
-            ToolpathMove::Linear { to, .. } => {
-                if let Some(prev) = current {
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(local_to_world(active_plane, prev)),
-                        end: to_doc(local_to_world(active_plane, *to)),
-                        rapid: false,
-                    });
-                }
-                current = Some(*to);
-            }
-            ToolpathMove::Arc {
-                to,
-                center_offset_ij,
-                clockwise,
-                ..
-            } => {
-                if let Some(prev) = current {
-                    push_arc_segments(
-                        prev,
-                        *to,
-                        *center_offset_ij,
-                        *clockwise,
-                        active_plane,
-                        inv_mm,
-                        segments,
-                    );
-                }
-                current = Some(*to);
-            }
-            ToolpathMove::Drill {
-                xy,
-                z_bottom,
-                r_plane,
-                ..
-            } => {
-                let top = [xy[0], xy[1], safe_z_mm];
-                let r_pt = [xy[0], xy[1], *r_plane];
-                let bot = [xy[0], xy[1], *z_bottom];
-                let top_w = to_doc(local_to_world(active_plane, top));
-                let r_w = to_doc(local_to_world(active_plane, r_pt));
-                let bot_w = to_doc(local_to_world(active_plane, bot));
-                if let Some(prev) = current {
-                    segments.push(CamToolpathSegment {
-                        start: to_doc(local_to_world(active_plane, prev)),
-                        end: top_w,
-                        rapid: true,
-                    });
-                }
-                segments.push(CamToolpathSegment {
-                    start: top_w,
-                    end: r_w,
-                    rapid: true,
-                });
-                segments.push(CamToolpathSegment {
-                    start: r_w,
-                    end: bot_w,
-                    rapid: false,
-                });
-                segments.push(CamToolpathSegment {
-                    start: bot_w,
-                    end: top_w,
-                    rapid: true,
-                });
-                current = Some(top);
-            }
-            ToolpathMove::IndexWorkPlane {
-                origin, euler_deg, ..
-            } => {
-                active_plane = Some(cadio_kernel::cam::indexed5::plane_from_zxz_euler(
-                    *origin, *euler_deg,
-                ));
-                workplane_origins.push(to_doc(*origin));
-                current = None;
-            }
-        }
-    }
-}
-
-fn local_to_world(plane: Option<cadio_model::Plane>, p: [f64; 3]) -> [f64; 3] {
-    match plane {
-        None => p,
-        Some(pl) => {
-            let x = pl.x_axis;
-            let y = pl.y_axis();
-            let z = pl.normal;
-            [
-                pl.origin.x + x.x * p[0] + y.x * p[1] + z.x * p[2],
-                pl.origin.y + x.y * p[0] + y.y * p[1] + z.y * p[2],
-                pl.origin.z + x.z * p[0] + y.z * p[1] + z.z * p[2],
-            ]
-        }
-    }
-}
-
-fn push_arc_segments(
-    start: [f64; 3],
-    end: [f64; 3],
-    center_offset_ij: [f64; 2],
-    clockwise: bool,
-    active_plane: Option<cadio_model::Plane>,
-    inv_mm: f64,
-    out: &mut Vec<CamToolpathSegment>,
-) {
-    let cx = start[0] + center_offset_ij[0];
-    let cy = start[1] + center_offset_ij[1];
-    let r = (center_offset_ij[0].hypot(center_offset_ij[1])).max(1e-6);
-    let a0 = (start[1] - cy).atan2(start[0] - cx);
-    let a1 = (end[1] - cy).atan2(end[0] - cx);
-    let mut sweep = a1 - a0;
-    if clockwise {
-        if sweep >= 0.0 {
-            sweep -= std::f64::consts::TAU;
-        }
-    } else if sweep <= 0.0 {
-        sweep += std::f64::consts::TAU;
-    }
-    let steps = 16usize;
-    let mut prev = local_to_world(active_plane, start);
-    for step in 1..=steps {
-        let t = step as f64 / steps as f64;
-        let next_local = if step == steps {
-            end
-        } else {
-            let ang = a0 + sweep * t;
-            [
-                cx + r * ang.cos(),
-                cy + r * ang.sin(),
-                start[2] + (end[2] - start[2]) * t,
-            ]
-        };
-        let next = local_to_world(active_plane, next_local);
-        out.push(CamToolpathSegment {
-            start: [
-                (prev[0] * inv_mm) as f32,
-                (prev[1] * inv_mm) as f32,
-                (prev[2] * inv_mm) as f32,
-            ],
-            end: [
-                (next[0] * inv_mm) as f32,
-                (next[1] * inv_mm) as f32,
-                (next[2] * inv_mm) as f32,
-            ],
-            rapid: false,
-        });
-        prev = next;
-    }
 }
 
 fn fnv1a_mix(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -504,26 +279,6 @@ fn hash_pmi_indicators(rev: u64, indicators: &[Pmi3DIndicator]) -> u64 {
             h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
         }
         h = fnv1a_mix(h, &ind.scale.to_bits().to_le_bytes());
-    }
-    h
-}
-
-fn hash_cam_overlay(
-    rev: u64,
-    segments: &[CamToolpathSegment],
-    workplane_origins: &[[f32; 3]],
-) -> u64 {
-    let mut h = fnv1a_mix(0xcbf2_9ce4_8422_2325, &rev.to_le_bytes());
-    for seg in segments {
-        for v in seg.start.iter().chain(seg.end.iter()) {
-            h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
-        }
-        h = fnv1a_mix(h, &[u8::from(seg.rapid)]);
-    }
-    for origin in workplane_origins {
-        for v in origin {
-            h = fnv1a_mix(h, &v.to_bits().to_le_bytes());
-        }
     }
     h
 }
@@ -564,7 +319,7 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
     let (body_center, body_diag) = body_bounds(body);
     let scale = ((body_diag as f32) * 0.16).clamp(2.0, 36.0);
 
-    let (anchor_pt, raw_normal, planar_anchored) = match body.surface(face.surface) {
+    let (anchor_pt, raw_normal) = match body.surface(face.surface) {
         Some(SurfaceDef::Plane { origin, normal }) => {
             let s = face.sense.sign();
             let n = unit_vec(
@@ -573,7 +328,7 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
             );
             let pt =
                 trimmed_planar_anchor(body, face, *origin, n, avg, slot_index, f64::from(scale));
-            (pt, n, true)
+            (pt, n)
         }
         Some(SurfaceDef::Cylinder {
             origin,
@@ -582,7 +337,7 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
         }) => {
             let axis_n = unit_vec(*axis, Vector3::new(0.0, 0.0, 1.0));
             let h = (avg - *origin).dot(axis_n);
-            let radial = pts
+            let base_radial = pts
                 .iter()
                 .find_map(|p| {
                     let d = *p - *origin;
@@ -591,6 +346,14 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
                     (len > 1e-6).then_some(Vector3::new(r.x / len, r.y / len, r.z / len))
                 })
                 .unwrap_or_else(|| ortho_vec(axis_n));
+            let radial = if slot_index == 0 {
+                base_radial
+            } else {
+                let theta = (slot_index as f64) * 0.45;
+                let (st, ct) = theta.sin_cos();
+                let perp = axis_n.cross(base_radial);
+                unit_vec(base_radial * ct + perp * st, base_radial)
+            };
             let on_surf = Point3::new(
                 origin.x + axis_n.x * h + radial.x * *radius,
                 origin.y + axis_n.y * h + radial.y * *radius,
@@ -600,11 +363,10 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
             (
                 on_surf,
                 Vector3::new(radial.x * s, radial.y * s, radial.z * s),
-                false,
             )
         }
         Some(SurfaceDef::Sphere { centre, radius }) => {
-            let dir = pts
+            let base_dir = pts
                 .iter()
                 .find_map(|p| {
                     let d = *p - *centre;
@@ -612,21 +374,25 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
                     (len > 1e-6).then_some(Vector3::new(d.x / len, d.y / len, d.z / len))
                 })
                 .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+            let dir = if slot_index == 0 {
+                base_dir
+            } else {
+                let theta = (slot_index as f64) * 0.45;
+                let (st, ct) = theta.sin_cos();
+                let perp = ortho_vec(base_dir);
+                unit_vec(base_dir * ct + perp * st, base_dir)
+            };
             let on_surf = Point3::new(
                 centre.x + dir.x * *radius,
                 centre.y + dir.y * *radius,
                 centre.z + dir.z * *radius,
             );
             let s = face.sense.sign();
-            (
-                on_surf,
-                Vector3::new(dir.x * s, dir.y * s, dir.z * s),
-                false,
-            )
+            (on_surf, Vector3::new(dir.x * s, dir.y * s, dir.z * s))
         }
         _ => {
             let radial = avg - body_center;
-            (avg, unit_vec(radial, Vector3::new(0.0, 0.0, 1.0)), false)
+            (avg, unit_vec(radial, Vector3::new(0.0, 0.0, 1.0)))
         }
     };
 
@@ -641,16 +407,7 @@ fn resolve_face_frame(body: &Body, face: &Face, slot_index: usize) -> Option<Fac
         f64::from(n[2]),
     ));
     let tangent = normalize([t_v.x as f32, t_v.y as f32, t_v.z as f32]);
-    let offset = if planar_anchored {
-        0.0
-    } else {
-        (slot_index as f32) * scale * 0.45
-    };
-    let anchor = [
-        anchor_pt.x as f32 + tangent[0] * offset,
-        anchor_pt.y as f32 + tangent[1] * offset,
-        anchor_pt.z as f32 + tangent[2] * offset,
-    ];
+    let anchor = [anchor_pt.x as f32, anchor_pt.y as f32, anchor_pt.z as f32];
     Some(FaceFrame {
         anchor,
         normal: n,
@@ -1083,56 +840,6 @@ fn build_pmi_vertices(overlay: &Pmi3DOverlay, dark_theme: bool) -> Vec<GizmoVert
     verts
 }
 
-fn build_cam_vertices(overlay: &CamToolpathOverlay, dark_theme: bool) -> Vec<GizmoVertex> {
-    let t = crate::theme::tokens(dark_theme);
-    let rapid_col = linear(t.warning.r, t.warning.g, t.warning.b, 0.92);
-    let cut_col = linear(t.ok.r, t.ok.g, t.ok.b, 0.98);
-    let origin_col = linear(t.accent.r, t.accent.g, t.accent.b, 0.98);
-
-    let mut verts = Vec::with_capacity(overlay.segments.len() * 4);
-    for seg in &overlay.segments {
-        if seg.rapid {
-            // Dashed G00 rapid segment so rapids are distinct from continuous cutting feed moves.
-            let dx = seg.end[0] - seg.start[0];
-            let dy = seg.end[1] - seg.start[1];
-            let dz = seg.end[2] - seg.start[2];
-            let len = (dx * dx + dy * dy + dz * dz).sqrt();
-            let dash_step = 2.0_f32;
-            let dashes = ((len / dash_step).ceil() as usize).clamp(1, 32);
-            if dashes <= 1 {
-                push_seg(&mut verts, seg.start, seg.end, rapid_col);
-            } else {
-                for i in 0..dashes {
-                    let t0 = i as f32 / dashes as f32;
-                    let t1 = ((i as f32 + 0.55) / dashes as f32).min(1.0);
-                    let a = [
-                        seg.start[0] + dx * t0,
-                        seg.start[1] + dy * t0,
-                        seg.start[2] + dz * t0,
-                    ];
-                    let b = [
-                        seg.start[0] + dx * t1,
-                        seg.start[1] + dy * t1,
-                        seg.start[2] + dz * t1,
-                    ];
-                    push_seg(&mut verts, a, b, rapid_col);
-                }
-            }
-        } else {
-            push_seg(&mut verts, seg.start, seg.end, cut_col);
-        }
-    }
-
-    let r = 1.5_f32;
-    for &[x, y, z] in &overlay.workplane_origins {
-        push_seg(&mut verts, [x - r, y, z], [x + r, y, z], origin_col);
-        push_seg(&mut verts, [x, y - r, z], [x, y + r, z], origin_col);
-        push_seg(&mut verts, [x, y, z - r], [x, y, z + r], origin_col);
-    }
-
-    verts
-}
-
 impl Renderer {
     /// Upload or clear the active 3D MBD/PMI indicator overlay.
     pub fn set_pmi_overlay(&self, overlay: Option<&Pmi3DOverlay>) {
@@ -1182,7 +889,7 @@ impl Renderer {
         }
         state.key = Some(key);
 
-        let vertices = build_cam_vertices(overlay, dark);
+        let vertices = super::cam_overlay::build_cam_vertices(overlay, dark);
         state.vertex_count = vertices.len() as u32;
         state.vertex_buffer = if vertices.is_empty() {
             None
@@ -1238,75 +945,95 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cam_overlay::hash_cam_overlay;
     use super::*;
-    use cadio_model::RotaryAngles;
 
     #[test]
-    fn indexed_5axis_workplane_transforms_local_moves_to_world_without_origin_spur() {
-        // Rotate workplane by +90 deg about X: local +Z -> world -Y, local +Y -> world +Z, local +X -> world +X.
-        let origin = [10.0, 20.0, 30.0];
-        let euler_deg = [0.0, 90.0, 0.0];
-        let moves = vec![
-            ToolpathMove::IndexWorkPlane {
-                rotary: RotaryAngles {
-                    a_deg: Some(90.0),
-                    b_deg: Some(0.0),
-                    c_deg: None,
-                },
-                origin,
-                euler_deg,
-            },
-            ToolpathMove::Rapid {
-                to: [0.0, 0.0, 5.0],
-            },
-            ToolpathMove::Linear {
-                to: [4.0, 2.0, 5.0],
-                feed_mm_min: 600.0,
-            },
-            ToolpathMove::Drill {
-                xy: [4.0, 2.0],
-                z_bottom: -3.0,
-                r_plane: 1.0,
-                peck_depth_mm: None,
-                feed_mm_min: 200.0,
-            },
-        ];
+    fn curved_cylinder_multi_slot_pmi_anchors_stay_at_exact_radius() {
+        let body = cadio_kernel::extrude(
+            &cadio_model::Profile::circle(5.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_kernel::Limit::offset(5.0),
+            cadio_model::Tolerance::default(),
+        )
+        .expect("kernel cylinder");
+        let cyl_face = body.shells[0]
+            .faces
+            .iter()
+            .find(|f| matches!(body.surface(f.surface), Some(SurfaceDef::Cylinder { .. })))
+            .expect("cylindrical wall face");
 
-        let mut segments = Vec::new();
-        let mut origins = Vec::new();
-        append_toolpath_moves(&moves, 5.0, 1.0, &mut segments, &mut origins);
+        let slot0 = resolve_face_frame(&body, cyl_face, 0).expect("slot 0");
+        let slot1 = resolve_face_frame(&body, cyl_face, 1).expect("slot 1");
+        let r0 = slot0.anchor[0].hypot(slot0.anchor[1]);
+        let r1 = slot1.anchor[0].hypot(slot1.anchor[1]);
+        assert!(
+            (r0 - 5.0).abs() < 1e-4 && (r1 - 5.0).abs() < 1e-4,
+            "both curved cylinder slots must lie on exact radius 5.0 (r0={r0}, r1={r1})"
+        );
+        let sep = (slot0.anchor[0] - slot1.anchor[0]).hypot(slot0.anchor[1] - slot1.anchor[1]);
+        assert!(sep > 1.0, "slot 0 and slot 1 must be distinct on cylinder");
+    }
 
-        assert_eq!(origins, vec![[10.0, 20.0, 30.0]]);
-        // First segment must be Rapid([0,0,5]) -> Linear([4,2,5]), NOT origin([0,0,0]) -> Rapid([0,0,5]).
-        assert_eq!(segments.len(), 5);
-        assert!(!segments[0].rapid);
-        let approx = |a: [f32; 3], b: [f32; 3]| {
-            (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4 && (a[2] - b[2]).abs() < 1e-4
-        };
-        // Local (0,0,5) -> world (10, 20 - 5, 30) = (10, 15, 30)
-        assert!(
-            approx(segments[0].start, [10.0, 15.0, 30.0]),
-            "got {:?}",
-            segments[0].start
-        );
-        // Local (4,2,5) -> world (14, 15, 32)
-        assert!(
-            approx(segments[0].end, [14.0, 15.0, 32.0]),
-            "got {:?}",
-            segments[0].end
-        );
-        // Cutting drill plunge from local r_plane=1 -> z_bottom=-3: world (14, 19, 32) -> (14, 23, 32)
-        assert!(!segments[3].rapid);
-        assert!(
-            approx(segments[3].start, [14.0, 19.0, 32.0]),
-            "got {:?}",
-            segments[3].start
-        );
-        assert!(
-            approx(segments[3].end, [14.0, 23.0, 32.0]),
-            "got {:?}",
-            segments[3].end
-        );
+    #[test]
+    fn exploded_view_shifts_pmi_anchors_by_exact_radial_explode_delta() {
+        use crate::session::{Registry, UiSnapshot, builtin};
+        use serde_json::json;
+
+        let reg = Registry::new(builtin());
+        let ui = UiSnapshot::default();
+        let mut session = Session::new();
+        reg.call(
+            "doc.create_body",
+            json!({ "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("body a");
+        reg.call(
+            "doc.create_body",
+            json!({ "width": 10.0, "height": 10.0, "below": 5.0, "above": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("body b");
+        let body_a = session.features()[0].id.clone();
+        let body_b = session.features()[1].id.clone();
+        reg.call(
+            "doc.place",
+            json!({ "id": body_b, "x": 20.0, "y": 0.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("place b");
+        reg.call(
+            "doc.add_datum_feature",
+            json!({
+                "id": "datum_a",
+                "label": "A",
+                "body_id": body_a,
+                "anchor_id": "top",
+                "datum_kind": "plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("datum a");
+
+        let base = build_pmi_3d_overlay(&session).expect("base pmi");
+        session.view_mut().set_explode(50.0);
+        let deltas = session.viewport_explode_deltas();
+        let delta_a = deltas.get(&body_a).copied().expect("delta a");
+        assert!(delta_a[0].abs() > 1.0);
+        let exploded = build_pmi_3d_overlay(&session).expect("exploded pmi");
+        for axis in 0..3 {
+            let expected = base.indicators[0].anchor[axis] + delta_a[axis];
+            assert!(
+                (exploded.indicators[0].anchor[axis] - expected).abs() < 1e-4,
+                "axis {axis}: expected {expected}, got {}",
+                exploded.indicators[0].anchor[axis]
+            );
+        }
     }
 
     #[test]
