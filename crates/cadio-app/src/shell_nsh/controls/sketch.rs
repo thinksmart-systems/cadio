@@ -100,23 +100,73 @@ fn constraint(w: Window, scope: &str, key: &str, params: Value, compact: bool) -
 }
 
 fn feedback(w: Window) -> View {
+    let t = w.colors();
+    let readout_text = computed(move || {
+        w.changed.get();
+        w.read(|s| s.sketch_draft().map(|d| d.readout()).unwrap_or_default())
+    });
     let readout = pane(
         w,
         "sketch:readout",
-        row().child(
-            text(move || {
-                w.changed.get();
-                w.read(|s| s.sketch_draft().map(|d| d.readout()).unwrap_or_default())
+        row()
+            .h(px(22.))
+            .px(move || {
+                if readout_text.get().is_empty() {
+                    px(0.)
+                } else {
+                    px(6.)
+                }
             })
-            .text_color(crate::theme::nsh::muted_foreground),
-        ),
+            .bg(move || {
+                if readout_text.get().is_empty() {
+                    AdaptiveColor::TRANSPARENT
+                } else {
+                    crate::theme::nsh::card()
+                }
+            })
+            .border(move || {
+                if readout_text.get().is_empty() {
+                    px(0.)
+                } else {
+                    px(1.)
+                }
+            })
+            .border_color(crate::theme::nsh::border)
+            .child(
+                text(move || readout_text.get())
+                    .font_family("monospace")
+                    .tabular_nums()
+                    .text_size(px(t.text_micro))
+                    .text_color(crate::theme::nsh::dim),
+            ),
     );
 
+    let has_status = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.sketch_draft().is_some_and(|d| {
+                !d.telemetry("snap").is_empty()
+                    || !d.telemetry("status").is_empty()
+                    || !d.telemetry("dof").is_empty()
+            })
+        })
+    });
     let status = pane(
         w,
         "sketch:constraint_state",
         row()
-            .gap(px(5.))
+            .h(px(22.))
+            .gap(px(6.))
+            .px(move || if has_status.get() { px(6.) } else { px(0.) })
+            .bg(move || {
+                if has_status.get() {
+                    crate::theme::nsh::card()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .border(move || if has_status.get() { px(1.) } else { px(0.) })
+            .border_color(crate::theme::nsh::border)
             .child(telemetry(w, "sketch:snap_preview", "snap"))
             .child(telemetry(w, "sketch:constraint_status", "status"))
             .child(telemetry(w, "sketch:dof", "dof")),
@@ -124,11 +174,11 @@ fn feedback(w: Window) -> View {
 
     row()
         .absolute()
-        .left(px(8.))
-        .top(px(49.))
+        .left(px(12.))
+        .top(px(44.))
         .right(px(110.))
         .overflow_hidden()
-        .gap(px(10.))
+        .gap(px(6.))
         .child(readout)
         .child(status)
         .pointer_events(nsh_core::PointerEvents::None)
@@ -415,20 +465,47 @@ pub(super) fn paint(w: Window) -> Painter {
 
 fn telemetry(w: Window, name: &'static str, field: &'static str) -> View {
     let t = w.colors();
+    let val = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            s.sketch_draft()
+                .map(|d| d.telemetry(field))
+                .unwrap_or_default()
+        })
+    });
+    let mut chip = row();
+    if field == "snap" {
+        chip = chip
+            .px(move || if val.get().is_empty() { px(0.) } else { px(4.) })
+            .h(px(16.))
+            .bg(move || {
+                if val.get().is_empty() {
+                    AdaptiveColor::TRANSPARENT
+                } else {
+                    crate::theme::nsh::accent_soft()
+                }
+            });
+    }
     pane(
         w,
         name,
-        row().child(
-            text(move || {
-                w.changed.get();
-                w.read(|s| {
-                    s.sketch_draft()
-                        .map(|d| d.telemetry(field))
-                        .unwrap_or_default()
+        chip.child(
+            text(move || val.get())
+                .font_family("monospace")
+                .tabular_nums()
+                .text_color(move || {
+                    let s = val.get();
+                    match field {
+                        "snap" if !s.is_empty() => crate::theme::nsh::accent_ink(),
+                        "status" if s == "Fully constrained" => crate::theme::nsh::ok(),
+                        "status" if s == "Inconsistent" || s == "Over-constrained" => {
+                            crate::theme::nsh::warning()
+                        }
+                        "dof" if s == "DOF 0" => crate::theme::nsh::ok(),
+                        _ => crate::theme::nsh::muted_foreground(),
+                    }
                 })
-            })
-            .text_color(crate::theme::nsh::muted_foreground)
-            .text_size(px(t.text_ui)),
+                .text_size(px(t.text_micro)),
         ),
     )
 }

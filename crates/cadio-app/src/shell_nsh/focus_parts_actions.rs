@@ -5,6 +5,11 @@
 //! `Zoom to Fit`, `Suppress`/`Unsuppress`, `Delete`) in an anchored Swiss popover without
 //! clipping inside the parts scroll container.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use nsh_core::{
     PointerEvents,
     element::{KeyOptions, on_key_with},
@@ -68,7 +73,10 @@ pub(super) fn part_row_view(
     } = row;
     let select_name = format!("focus:parts:row:{id}");
     let select_params = json!({"entity": id, "additive": false});
-    let select_run_params = select_params.clone();
+    let shift_additive = Arc::new(AtomicBool::new(false));
+    let shift_down = Arc::clone(&shift_additive);
+    let shift_click = Arc::clone(&shift_additive);
+    let select_id = id.clone();
     let select_parts = use_button_parts(ButtonPartsConfig::new(
         format!("cadio.{select_name}"),
         title.clone(),
@@ -76,7 +84,11 @@ pub(super) fn part_row_view(
             if active_menu_id.get_untracked().is_some() {
                 let _ = active_menu_id.try_set(None);
             }
-            w.run("select.entity", select_run_params.clone())
+            let additive = shift_click.swap(false, Ordering::AcqRel);
+            w.run(
+                "select.entity",
+                json!({"entity": select_id, "additive": additive}),
+            )
         },
     ));
     let mut title_text = text(title.clone())
@@ -132,7 +144,14 @@ pub(super) fn part_row_view(
         select_name,
         Some("select.entity".into()),
         Some(select_params),
-        select_parts.bind_trigger(label_row),
+        select_parts
+            .bind_trigger(label_row)
+            .on_press_down(move |e: &PressEvent| {
+                shift_down.store(
+                    e.modifiers.shift || e.modifiers.ctrl || e.modifiers.cmd,
+                    Ordering::Release,
+                );
+            }),
     );
 
     let row_hovered = signal(false);

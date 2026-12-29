@@ -63,7 +63,11 @@ impl Draft {
             self.freeform.typed.clear();
             return Ok(());
         }
-        let on_edge = self.freeform.closed && !self.selected_segments.is_empty();
+        let on_edge = !self.selected_segments.is_empty()
+            && self
+                .selected_segments
+                .iter()
+                .all(|&i| self.contour().segment_endpoints(i).is_some());
         if expr.is_none() && !on_edge {
             self.numeric(raw)?;
             self.freeform.typed.clear();

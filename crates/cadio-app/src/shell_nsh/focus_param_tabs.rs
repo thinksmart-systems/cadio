@@ -325,6 +325,7 @@ struct FocusMateRow {
     kind_label: String,
     parent: String,
     child: String,
+    child_id: String,
     scalar: Option<f64>,
     readout: Option<String>,
 }
@@ -349,6 +350,7 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                         kind_label: mate_kind_label(&m.kind).to_owned(),
                         parent,
                         child,
+                        child_id: m.child.entity.clone(),
                         scalar: m.kind.scalar_value(),
                         readout: mate_detail_readout(&m.kind, unit),
                     }
@@ -562,12 +564,15 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                                     kind_label,
                                     parent,
                                     child,
+                                    child_id,
                                     scalar,
                                     readout,
                                 } in mates
                                 {
                                     let is_angle =
                                         matches!(kind_label.as_str(), "Revolute" | "Angle");
+                                    let is_joint_gizmo =
+                                        matches!(kind_label.as_str(), "Revolute" | "Slider");
                                     let unit_suffix = if is_angle { "°" } else { "" };
                                     let mut top = view()
                                         .flex()
@@ -659,7 +664,7 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                                                 ),
                                         );
                                     if let Some(val) = scalar {
-                                        row = row.child(
+                                        let mut action_row =
                                             view().flex().flex_row().gap(px(4.)).child(
                                                 ui::command_button(
                                                     w,
@@ -671,8 +676,22 @@ pub(super) fn mates_body(w: Window, max_h: Memo<f32>) -> View {
                                                 )
                                                 .h(px(18.))
                                                 .px(px(4.)),
-                                            ),
-                                        );
+                                            );
+                                        if is_joint_gizmo {
+                                            action_row = action_row.child(
+                                                ui::command_button(
+                                                    w,
+                                                    format!("focus:mate:select:{id}"),
+                                                    "3D handle",
+                                                    "select.entity",
+                                                    json!({"entity": child_id, "additive": false}),
+                                                    ui::ButtonVariant::Quiet,
+                                                )
+                                                .h(px(18.))
+                                                .px(px(4.)),
+                                            );
+                                        }
+                                        row = row.child(action_row);
                                     }
                                     mates_col = mates_col.child(pane(
                                         w,

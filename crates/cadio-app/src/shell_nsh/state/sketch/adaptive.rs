@@ -49,6 +49,15 @@ impl Draft {
     pub(in crate::shell_nsh) fn selection_count(&self) -> usize {
         self.selected_segments.len()
     }
+    pub(in crate::shell_nsh) fn can_edit_dimension(&self) -> bool {
+        self.freeform.editing.is_some()
+            || (self.selected_segments.len() == 1
+                && self
+                    .contour()
+                    .segment_endpoints(self.selected_segments[0])
+                    .is_some()
+                && !self.conflict())
+    }
     pub(in crate::shell_nsh) fn drawing_state(&self) -> (String, bool, bool) {
         (
             self.active_tool(),

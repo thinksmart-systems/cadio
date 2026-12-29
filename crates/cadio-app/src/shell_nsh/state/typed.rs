@@ -162,7 +162,29 @@ impl Workbench {
             }
         }
         self.typed = pending;
+        if id == "ui.mate_wizard"
+            && params["commit"] == true
+            && let Ok(ref committed) = out
+            && matches!(
+                committed.result["kind"]["kind"].as_str(),
+                Some("revolute" | "slider")
+            )
+            && let Some(child_entity) = committed.result["child_entity"].as_str()
+        {
+            // Select the mated child body so its 3D Revolute/Slider drag gizmo appears
+            // immediately for direct mouse dragging without an extra round-trip to Parts.
+            let _ = self.dispatch(
+                "select.entity",
+                json!({"entity": child_entity, "additive": false}),
+                policy,
+            );
+        }
         self.refresh_typed_preview();
+        if id == "ui.mate_wizard"
+            && let Err(ref error) = out
+        {
+            self.typed_preview_error = Some(error.to_string());
+        }
         out
     }
     pub(super) fn refresh_typed_preview(&mut self) {

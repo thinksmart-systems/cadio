@@ -447,7 +447,15 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         }
     });
 
-    let tab_body = dynamic(move || match header_meta.get().4 {
+    let transform_open = signal(false);
+    let feature_params = computed(move || {
+        w.command_context.get();
+        let has_doc_params = !rows_memo.get().is_empty();
+        w.read(|s| super::focus_feature_params::collect_feature_params(s, has_doc_params))
+    });
+
+    let tab_body = dynamic(move || {
+        match header_meta.get().4 {
         FocusParamsTab::Params => view().flex().flex_col().w_full().min_w_0().child(
             scroll()
                 .max_h(move || {
@@ -456,36 +464,61 @@ pub(super) fn parameters_drawer(w: Window) -> View {
                     px((h - chrome).max(160.0))
                 })
                 .min_h(px(0.))
-                .child(dynamic(move || {
-                    let (_, keys) = row_keys.get();
-                    let mut list = view().flex().flex_col();
-                    if keys.is_empty() {
-                        return list.child(
-                            view().px(px(12.)).py(px(10.)).child(
-                                text("No declared #[param] parameters in this document.")
+                .child(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_w_0()
+                        .child(dynamic(move || {
+                            let (_, keys) = row_keys.get();
+                            let mut list = view().flex().flex_col();
+                            if keys.is_empty() {
+                                return list;
+                            }
+                            let initial_rows = rows_memo.get_untracked();
+                            let count = keys.len();
+                            for (idx, (name, _, _, _, _)) in keys.into_iter().enumerate() {
+                                if let Some(row) =
+                                    initial_rows.iter().find(|r| r.name == name).cloned()
+                                {
+                                    list = list.child(parameter_row(
+                                        w,
+                                        rows_memo,
+                                        row,
+                                        idx == 0,
+                                        idx + 1 == count,
+                                    ));
+                                }
+                            }
+                            list
+                        }))
+                        .child(dynamic(move || {
+                            let has_doc_params = !row_keys.get().1.is_empty();
+                            if let Some(snap) = feature_params.get() {
+                                super::focus_feature_params::section(
+                                    w,
+                                    snap,
+                                    has_doc_params,
+                                    transform_open,
+                                )
+                            } else if !has_doc_params {
+                                view().px(px(12.)).py(px(10.)).child(
+                                    text(
+                                        "No parameters yet. Create or select a part to edit its dimensions.",
+                                    )
                                     .text_size(px(t.text_caption))
                                     .text_color(crate::theme::nsh::dim),
-                            ),
-                        );
-                    }
-                    let initial_rows = rows_memo.get_untracked();
-                    let count = keys.len();
-                    for (idx, (name, _, _, _, _)) in keys.into_iter().enumerate() {
-                        if let Some(row) = initial_rows.iter().find(|r| r.name == name).cloned() {
-                            list = list.child(parameter_row(
-                                w,
-                                rows_memo,
-                                row,
-                                idx == 0,
-                                idx + 1 == count,
-                            ));
-                        }
-                    }
-                    list
-                })),
+                                )
+                            } else {
+                                view()
+                            }
+                        })),
+                ),
         ),
         FocusParamsTab::Mates => mates_body(w, max_h),
         FocusParamsTab::Configs => configs_body(w, max_h),
+    }
     });
 
     view()
