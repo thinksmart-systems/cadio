@@ -618,3 +618,83 @@ fn browser_step_export_preserves_semantic_pmi_on_parts_and_refuses_annotated_ass
     assert!(scoped_step.data.contains("DATUM_FEATURE"));
     assert!(scoped_step.data.contains("FLATNESS_TOLERANCE"));
 }
+
+#[test]
+fn browser_step_export_preserves_occurrence_quantities_across_roundtrip() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 16.0, "height": 12.0, "above": 4.0, "below": 4.0, "name": "Spacer" }),
+    )
+    .expect("create Spacer");
+    let leaf_id = wb.session().features()[0].id.clone();
+
+    // First-level occurrence with quantity=3, nested inside an occurrence with quantity=2 -> 6 physical copies.
+    wb.call(
+        "doc.occurrence",
+        json!({ "definition": leaf_id, "x": 20.0, "quantity": 3 }),
+    )
+    .expect("create quantity=3 occurrence");
+    let occ1_id = wb.session().features()[1].id.clone();
+    wb.call(
+        "doc.occurrence",
+        json!({ "definition": occ1_id, "x": 10.0, "quantity": 2 }),
+    )
+    .expect("create nested quantity=2 occurrence");
+
+    let step_dl = export_session_download(wb.session(), WebExportFormat::Step)
+        .expect("export quantity-aware STEP assembly");
+    let parsed = cadio_exchange::step::parse_assembly(&step_dl.data)
+        .expect("re-parse exported STEP assembly");
+    assert_eq!(
+        parsed.instances.len(),
+        6,
+        "composed occurrence quantity (3 * 2 = 6) must survive browser STEP roundtrip"
+    );
+}
+
+#[test]
+fn browser_3mf_export_carries_assigned_entity_and_view_colors() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 15.0, "above": 5.0, "below": 5.0, "name": "CopperBlock" }),
+    )
+    .expect("create CopperBlock");
+    let body_a = wb.session().features()[0].id.clone();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 14.0, "height": 14.0, "above": 4.0, "below": 4.0, "name": "BrassBlock" }),
+    )
+    .expect("create BrassBlock");
+    let body_b = wb.session().features()[1].id.clone();
+
+    wb.call(
+        "view.material",
+        json!({ "entity": body_a, "material": "Copper" }),
+    )
+    .expect("assign Copper");
+    wb.call(
+        "view.material",
+        json!({ "entity": body_b, "material": "Slate" }),
+    )
+    .expect("assign Slate");
+
+    let dl = export_session_download(wb.session(), WebExportFormat::ThreeMf)
+        .expect("export colored 3MF");
+    let decoded = crate::agent::decode_base64(&dl.data).expect("decode 3MF base64");
+    let model = cadio_exchange::read_3mf_bytes(&decoded).expect("parse exported 3MF");
+    assert_eq!(model.objects.len(), 2);
+    let colors: Vec<[u8; 3]> = model
+        .objects
+        .iter()
+        .map(|obj| {
+            obj.color_srgb
+                .expect("assigned material color must be preserved in browser 3MF export")
+        })
+        .collect();
+    assert_ne!(
+        colors[0], colors[1],
+        "Copper and Brass bodies must emit distinct sRGB colors in 3MF"
+    );
+}

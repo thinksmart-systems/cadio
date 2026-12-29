@@ -583,6 +583,57 @@ fn encode_binary_stl(triangles: &[cadio_kernel::Triangle], unit: &str) -> Result
     Ok(bytes)
 }
 
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let clamped = c.clamp(0.0, 1.0);
+    let s = if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn resolve_web_export_color_srgb(
+    session: &Session,
+    placed: &crate::session::links::PlacedBody<'_>,
+) -> Option<[u8; 3]> {
+    let mat_name = session
+        .entity_materials()
+        .get(&placed.feature.id)
+        .or_else(|| session.entity_materials().get(placed.definition))
+        .map(String::as_str)
+        .unwrap_or_else(|| session.view().material_name());
+    crate::gpu::MaterialPreset::parse(mat_name).map(|preset| {
+        let (base, _) = preset.studio_uniforms();
+        [
+            linear_to_srgb_u8(base[0]),
+            linear_to_srgb_u8(base[1]),
+            linear_to_srgb_u8(base[2]),
+        ]
+    })
+}
+
+fn serialize_step_part_with_pmi(
+    session: &Session,
+    id: &str,
+    body: &cadio_model::Body,
+    unit: cadio_model::Unit,
+) -> Result<String, String> {
+    let pmi = session.pmi_model_for_body(id);
+    if pmi.is_empty() {
+        cadio_exchange::step_text(body, unit).map_err(|err| err.to_string())
+    } else {
+        cadio_exchange::step_text_with_semantic_pmi_for_body(
+            body,
+            id,
+            unit,
+            cadio_model::Unit::Millimetre,
+            &pmi,
+        )
+        .map_err(|err| err.to_string())
+    }
+}
+
 fn build_web_engineering_drawing(
     session: &Session,
     targets: &[crate::session::links::PlacedBody<'_>],
@@ -720,50 +771,69 @@ pub fn export_session_download_with_options(
             })
         }
         WebExportFormat::Step => {
-            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "STEP")?;
-            let step_text = if visible_bodies.len() == 1
-                && (options.id.is_some()
-                    || (visible_bodies[0].placement == crate::session::Placement::default()
-                        && visible_bodies[0].feature.occurrence().is_none()))
-            {
-                let target = &visible_bodies[0];
-                let pmi = session.pmi_model_for_body(&target.feature.id);
-                if pmi.is_empty() {
-                    cadio_exchange::step_text(target.body.as_ref(), unit)
-                        .map_err(|err| err.to_string())?
-                } else {
-                    cadio_exchange::step_text_with_semantic_pmi_for_body(
-                        target.body.as_ref(),
-                        &target.feature.id,
-                        unit,
-                        cadio_model::Unit::Millimetre,
-                        &pmi,
-                    )
-                    .map_err(|err| err.to_string())?
-                }
-            } else {
-                if !session.pmi_model().is_empty() {
-                    return Err(
-                        "assembly STEP export does not yet preserve semantic MBD/PMI annotations; \
-                         pass `id` to export a single annotated part with STEP AP242 PMI"
-                            .to_owned(),
-                    );
-                }
-                let parts: Vec<cadio_exchange::StepPartSpec> = visible_bodies
-                    .iter()
-                    .map(|placed| cadio_exchange::StepPartSpec {
-                        name: placed.feature.name.clone(),
-                        body: (**placed.body).clone(),
-                        color_rgb: None,
-                        placements: vec![placed.placement.to_occurrence_placement()],
-                    })
-                    .collect();
-                let assembly = cadio_exchange::StepExportAssembly {
-                    name: session.name().to_owned(),
+            let step_text = if let Some(id) = options.id.as_deref() {
+                let targets = resolve_web_export_bodies(session, Some(id), "STEP")?;
+                let target = &targets[0];
+                serialize_step_part_with_pmi(
+                    session,
+                    &target.feature.id,
+                    target.body.as_ref(),
                     unit,
-                    parts,
-                };
-                cadio_exchange::step_assembly_text(&assembly).map_err(|err| err.to_string())?
+                )?
+            } else {
+                // Mirror native `session/builtin/step_export.rs`: resolve the full occurrence
+                // graph via `links::document_parts` so nested subassembly frames and composed
+                // occurrence quantities (`quantity > 1`) are preserved verbatim in STEP AP242.
+                let model = crate::session::links::document_parts(session, "")?;
+                if model.parts.is_empty() {
+                    return Err("there is no visible body to export as STEP".to_owned());
+                }
+                if let [part] = model.parts.as_slice()
+                    && part.member.as_slice() == std::slice::from_ref(&part.definition)
+                {
+                    let def = model
+                        .definitions
+                        .iter()
+                        .find(|d| d.id == part.definition)
+                        .ok_or_else(|| format!("missing body `{}`", part.definition))?;
+                    serialize_step_part_with_pmi(
+                        session,
+                        &part.definition,
+                        def.body.as_ref(),
+                        unit,
+                    )?
+                } else {
+                    if !session.pmi_model().is_empty() {
+                        return Err(
+                            "assembly STEP export does not yet preserve semantic MBD/PMI \
+                             annotations; pass `id` to export a single annotated part with \
+                             STEP AP242 PMI"
+                                .to_owned(),
+                        );
+                    }
+                    let parts: Vec<cadio_exchange::step::StepOccurrence> = model
+                        .parts
+                        .into_iter()
+                        .map(|p| cadio_exchange::step::StepOccurrence {
+                            definition: p.definition,
+                            placement: p.placement,
+                            quantity: p.quantity,
+                            parents: p.parents,
+                        })
+                        .collect();
+                    let products = cadio_exchange::step::step_products(
+                        session.name().to_owned(),
+                        unit,
+                        &parts,
+                        model
+                            .definitions
+                            .into_iter()
+                            .map(|def| (def.id, def.name, def.body)),
+                    )
+                    .map_err(|err| err.to_string())?;
+                    cadio_exchange::step::step_nested_assembly_text(&products.assembly)
+                        .map_err(|err| err.to_string())?
+                }
             };
             let byte_len = step_text.len();
             Ok(DownloadPayload {
@@ -805,29 +875,57 @@ pub fn export_session_download_with_options(
             })
         }
         WebExportFormat::ThreeMf => {
-            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "3MF")?;
-            let mut meshes = Vec::with_capacity(visible_bodies.len());
-            for placed in &visible_bodies {
-                let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
-                    .map_err(|err| err.to_string())?;
-                meshes.push(mesh);
+            struct ThreeMfEntry<'a> {
+                id: String,
+                body: &'a cadio_model::Body,
+                color_srgb: Option<[u8; 3]>,
+                mesh: Vec<cadio_kernel::Triangle>,
             }
-            let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = visible_bodies
-                .iter()
-                .zip(meshes)
-                .map(|(placed, mesh)| cadio_exchange::ThreeMfObject {
-                    id: placed.feature.id.clone(),
-                    body: placed.body.as_ref(),
-                    color_srgb: None,
-                    mesh: Some(mesh),
-                })
-                .collect();
-            let items: Vec<cadio_exchange::ThreeMfItem> = visible_bodies
-                .iter()
-                .enumerate()
-                .map(|(object_index, placed)| cadio_exchange::ThreeMfItem {
+            let visible_bodies = resolve_web_export_bodies(session, options.id.as_deref(), "3MF")?;
+            let mut object_indices: std::collections::BTreeMap<(usize, Option<[u8; 3]>), usize> =
+                std::collections::BTreeMap::new();
+            let mut entries: Vec<ThreeMfEntry<'_>> = Vec::new();
+            let mut items = Vec::with_capacity(visible_bodies.len());
+            for placed in &visible_bodies {
+                let color_srgb = resolve_web_export_color_srgb(session, placed);
+                let key = (std::sync::Arc::as_ptr(placed.body) as usize, color_srgb);
+                let object_index = if let Some(&idx) = object_indices.get(&key) {
+                    idx
+                } else {
+                    let mesh = cadio_kernel::tessellate(placed.body.as_ref(), tol)
+                        .map_err(|err| err.to_string())?;
+                    if mesh.is_empty() || !cadio_kernel::is_closed(&mesh) {
+                        return Err(format!("`{}` mesh is not closed", placed.feature.id));
+                    }
+                    let vol = cadio_kernel::mesh_volume(&mesh);
+                    if !vol.is_finite() || vol <= 0.0 {
+                        return Err(format!(
+                            "`{}` mesh encloses non-positive volume ({vol})",
+                            placed.feature.id
+                        ));
+                    }
+                    let idx = entries.len();
+                    object_indices.insert(key, idx);
+                    entries.push(ThreeMfEntry {
+                        id: placed.definition.to_owned(),
+                        body: placed.body.as_ref(),
+                        color_srgb,
+                        mesh,
+                    });
+                    idx
+                };
+                items.push(cadio_exchange::ThreeMfItem {
                     object_index,
                     placement: placed.placement.to_occurrence_placement(),
+                });
+            }
+            let objects: Vec<cadio_exchange::ThreeMfObject<'_>> = entries
+                .into_iter()
+                .map(|entry| cadio_exchange::ThreeMfObject {
+                    id: entry.id,
+                    body: entry.body,
+                    color_srgb: entry.color_srgb,
+                    mesh: Some(entry.mesh),
                 })
                 .collect();
             let bytes = cadio_exchange::write_3mf_bytes(&objects, &items, unit, tol)
