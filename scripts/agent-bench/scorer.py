@@ -570,21 +570,20 @@ def _valid_edit(edit: dict) -> bool:
                     and pair[0] != pair[1] for key, pair in bindings.items()))
 
 
-def measure_edit(client: McpClient, edit: dict, *, reopened: bool) -> dict:
+def measure_edit(client: McpClient, edit: dict, evidence: dict, *, reopened: bool) -> None:
     """Challenge only a disposable reopen, after measuring and exporting the submitted state."""
     def read(tool, args):
         failed, result, _ = client.call_tool(tool, args)
         return None if failed else result
 
-    evidence = {"edit": read("observe.parameters", {})}
+    evidence["edit"] = read("observe.parameters", {})
     if reopened:
-        failed, _, _ = client.call_tool("doc.set_parameter", {"name": edit["name"], "expr": str(edit["original"])})
+        failed, reply, _ = client.call_tool("doc.set_parameter", {"name": edit["name"], "expr": str(edit["original"])})
         if failed:
-            evidence["restore_refused"] = True
+            evidence["restore_error"] = reply.get("kind")
         else:
             evidence["restored"] = read("observe.parameters", {})
             evidence["restored_volume"] = (read("observe.report", {}) or {}).get("volume")
-    return evidence
 
 
 def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bool | None]:
@@ -613,8 +612,9 @@ def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bo
     if reopened:
         volume = observed.get("restored_volume")
         restored = matches(observed.get("restored"), "original", 1)
-        if observed.get("restore_refused") is True:
-            restored = False
+        if "restore_error" in observed:
+            kind = observed["restore_error"]
+            restored = False if kind in ("unsupported", "invalid_params", "refused") else None
         elif restored is True:
             restored = (abs(volume - edit["original_volume"]) <= oracle["volume_tolerance"]
                         if is_finite_number(volume) else None)
@@ -644,7 +644,7 @@ def _geometry_checks(
     observed["members"] = [{key: body.get(key) for key in fields} for body in bodies] if available else None
     observed.update(inspect_lint(client, bodies if available else None, layout, step=step))
     if not step and "parameter_edit" in oracle:
-        observed.update(measure_edit(client, oracle["parameter_edit"], reopened=reopened))
+        measure_edit(client, oracle["parameter_edit"], observed, reopened=reopened)
     return _observed_checks(observed, oracle, step=step, reopened=reopened)
 
 

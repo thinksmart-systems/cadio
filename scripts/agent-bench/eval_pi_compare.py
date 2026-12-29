@@ -645,9 +645,11 @@ def verify_product_output(
                     err2, _, _ = client.call_tool("doc.export_step", {"path": str(reopen_step)})
                 reopen_ok = (not err1) and (not err2) and reopen_step.exists()
                 if reopen_ok and "parameter_edit" in oracle:
-                    edit_evidence = scorer.measure_edit(client, oracle["parameter_edit"], reopened=True)
-            except Exception:
-                reopen_ok = False
+                    scorer.measure_edit(client, oracle["parameter_edit"], edit_evidence, reopened=True)
+            except Exception as exc:
+                # A later MCP interruption cannot invalidate an already exported artifact.
+                if reopen_ok:
+                    edit_evidence["restore_error"] = type(exc).__name__
             finally:
                 if client is not None:
                     client.close()

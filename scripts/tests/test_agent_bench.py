@@ -564,6 +564,10 @@ class ProductReadbackTests(unittest.TestCase):
         def call(tool, args):
             nonlocal restored
             if tool == "doc.set_parameter":
+                if error := reopened.get("restore_error"):
+                    if isinstance(error, Exception):
+                        raise error
+                    return True, {"kind": error}, None
                 restored = True
             if tool == "observe.parameters" and reopened:
                 return False, reopened.get("restored" if restored else "edit", {}), None
@@ -703,7 +707,7 @@ class ProductReadbackTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         scorer.recount_scorecard(manifest, digest, card)
 
-    def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
+    def _bracket_trial(self):
         task = next(t for t in scorer.load_manifest()[0]["tasks"] if t["id"] == "ee_09_l_bracket_width_40")
         oracle = task["oracle"]
         members = _passing_record(task)["observed"]["members"]
@@ -711,6 +715,10 @@ class ProductReadbackTests(unittest.TestCase):
                     bounds=[b["bounds"] for b in members], facts={"bodies": members})
         edit = _passing_record(task)["observed"]["reopened"]
         native = {**good, **{k: edit[k] for k in ("edit", "restored", "restored_volume")}}
+        return task, good, native
+
+    def test_both_readers_must_find_the_exterior_axis_even_for_a_draft(self):
+        task, good, native = self._bracket_trial()
         moved = copy.deepcopy(good)
         moved["facts"]["bodies"][0]["cylinders"][-1]["center"] = [48, 48, 0]
         for product in ("cadio", "solidcraft"):
@@ -722,6 +730,8 @@ class ProductReadbackTests(unittest.TestCase):
                     result = self.verify(product, dict(a, lint_clean=clean), b, reopened=native, task=task)
                     self.assertFalse(result["passed"] or result["details"]["draft_edit"])
 
+    def test_native_restore_distinguishes_wrong_delivery_from_missing_evidence(self):
+        task, good, native = self._bracket_trial()
         frozen = dict(native, restored_volume=good["volume"])
         result = self.verify("cadio", good, good, reopened=frozen, task=task)
         self.assertTrue(result["independent_readback"])
@@ -730,6 +740,15 @@ class ProductReadbackTests(unittest.TestCase):
         result = self.verify("cadio", good, good, reopened=good, task=task)
         self.assertTrue(result["details"]["missing_evidence"])
         self.assertFalse(result["details"]["wrong_delivery"] or result["passed"])
+
+        for error in ("rpc_error", subprocess.TimeoutExpired("cadio", 10), "refused"):
+            with self.subTest(restore_error=error):
+                result = self.verify("cadio", good, good, reopened=dict(native, restore_error=error), task=task)
+                self.assertFalse(result["reopen_survival"] or result["passed"])
+                self.assertTrue(result["independent_readback"])
+                self.assertEqual(result["details"]["reopened"]["native_edit"]["edit"], native["edit"])
+                self.assertEqual(result["details"]["missing_evidence"], error != "refused")
+                self.assertEqual(result["details"]["wrong_delivery"], error == "refused")
 
     def test_clean_steps_cannot_clear_an_unverified_fit_on_a_reopened_single_part(self):
         # Union can consume both members of a fit. Neither STEP carries the declaration.
