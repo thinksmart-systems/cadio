@@ -627,6 +627,7 @@ def verify_product_output(
     # The trial directory may already contain agent-created STEP files.
     reopen_ok = False
     native_lint = None
+    edit_evidence = {}
     if has_native:
         reopen_step = Path(tempfile.mkdtemp(dir=work_dir)) / "reopened.step"
         if product == "cadio":
@@ -643,6 +644,8 @@ def verify_product_output(
                         )
                     err2, _, _ = client.call_tool("doc.export_step", {"path": str(reopen_step)})
                 reopen_ok = (not err1) and (not err2) and reopen_step.exists()
+                if reopen_ok and "parameter_edit" in oracle:
+                    edit_evidence = scorer.measure_edit(client, oracle["parameter_edit"], reopened=True)
             except Exception:
                 reopen_ok = False
             finally:
@@ -679,6 +682,14 @@ def verify_product_output(
                 category = "unavailable" if native_lint[key] is None else "failures"
                 reopened[category].append(f"native: {key}")
                 reopened.update(verified=False, draft_edit=False)
+    edit_failed = False
+    if product == "cadio" and reopened and "parameter_edit" in oracle:
+        reopened["native_edit"] = edit_evidence
+        for key, ok in scorer.edit_checks(oracle, edit_evidence, reopened=True).items():
+            if ok is not True:
+                edit_failed |= ok is False
+                reopened["unavailable" if ok is None else "failures"].append(f"native: {key}")
+                reopened.update(verified=False, draft_edit=False)
     independent_ok = delivered is not None and (delivered["verified"] or delivered["draft_edit"])
     reopen_ok = reopened is not None and (reopened["verified"] or reopened["draft_edit"])
     peer = "solidcraft" if product == "cadio" else "cadio"
@@ -688,7 +699,7 @@ def verify_product_output(
         "delivered": delivered, "reopened": reopened,
         "missing_evidence": missing or any(c["unavailable"] for c in checks),
         "reader_conflict": any(c["conflicts"] for c in checks),
-        "wrong_delivery": not expect_refusal and any(c["confirmed_changes"] for c in checks),
+        "wrong_delivery": not expect_refusal and (edit_failed or any(c["confirmed_changes"] for c in checks)),
     }
     if has_native and reopened is None:
         details["error"] = "could not re-export native file"

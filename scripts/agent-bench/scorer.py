@@ -142,6 +142,11 @@ def validate_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REPO_R
         if not isinstance(oracle, dict):
             errors.append(f"{tid}: missing oracle object")
         else:
+            if group == "existing_edit" and not expect_refusal:
+                if not _valid_edit(oracle.get("parameter_edit")) or oracle.get("require_reopen_survival") is not True:
+                    errors.append(f"{tid}: require a reversible parameter edit and reopen")
+            elif "parameter_edit" in oracle:
+                errors.append(f"{tid}: parameter edits require a nominal native edit")
             if type(oracle.get("require_lint_clean")) is not bool or (expect_refusal and not oracle["require_lint_clean"]):
                 errors.append(f"{tid}: declare the lint requirement and require clean stock for refusals")
             layout = oracle.get("assembly")
@@ -554,8 +559,71 @@ def feature_checks(
     return checks
 
 
+def _valid_edit(edit: dict) -> bool:
+    if not isinstance(edit, dict) or not isinstance(edit.get("name"), str) or not edit["name"]:
+        return False
+    bindings = edit.get("bindings")
+    return (all(is_finite_number(edit.get(k)) for k in ("value", "original", "original_volume"))
+            and edit["value"] != edit["original"] and edit["original_volume"] > 0
+            and isinstance(bindings, dict) and bool(bindings)
+            and all(key and isinstance(pair, list) and len(pair) == 2 and all(map(is_finite_number, pair))
+                    and pair[0] != pair[1] for key, pair in bindings.items()))
+
+
+def measure_edit(client: McpClient, edit: dict, *, reopened: bool) -> dict:
+    """Challenge only a disposable reopen, after measuring and exporting the submitted state."""
+    def read(tool, args):
+        failed, result, _ = client.call_tool(tool, args)
+        return None if failed else result
+
+    evidence = {"edit": read("observe.parameters", {})}
+    if reopened:
+        failed, _, _ = client.call_tool("doc.set_parameter", {"name": edit["name"], "expr": str(edit["original"])})
+        if failed:
+            evidence["restore_refused"] = True
+        else:
+            evidence["restored"] = read("observe.parameters", {})
+            evidence["restored_volume"] = (read("observe.report", {}) or {}).get("volume")
+    return evidence
+
+
+def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bool | None]:
+    edit = oracle["parameter_edit"]
+
+    def matches(data, field, index):
+        if not isinstance(data, dict):
+            return None
+        for rows, key, targets in (
+            (data.get("parameters"), "name", {edit["name"]: edit[field]}),
+            (data.get("bindings"), "target", {k: v[index] for k, v in edit["bindings"].items()}),
+        ):
+            if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get(key), str) for r in rows):
+                return None
+            for target, expected in targets.items():
+                values = [r.get("value") for r in rows if r[key] == target]
+                if len(values) != 1:
+                    return False
+                if not is_finite_number(values[0]):
+                    return None
+                if abs(values[0] - expected) > 1e-6:
+                    return False
+        return True
+
+    checks = {"parameter_edit": matches(observed.get("edit"), "value", 0)}
+    if reopened:
+        volume = observed.get("restored_volume")
+        restored = matches(observed.get("restored"), "original", 1)
+        if observed.get("restore_refused") is True:
+            restored = False
+        elif restored is True:
+            restored = (abs(volume - edit["original_volume"]) <= oracle["volume_tolerance"]
+                        if is_finite_number(volume) else None)
+        checks["restore"] = restored
+    return checks
+
+
 def _geometry_checks(
-    client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False,
+    client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False, reopened: bool = False,
 ) -> dict[str, bool | None]:
     """Record each completed measurement before asking the session for the next one."""
     rep_err, report, _ = client.call_tool("observe.report", {})
@@ -575,10 +643,12 @@ def _geometry_checks(
         fields.append("planes")
     observed["members"] = [{key: body.get(key) for key in fields} for body in bodies] if available else None
     observed.update(inspect_lint(client, bodies if available else None, layout, step=step))
-    return _observed_checks(observed, oracle, step=step)
+    if not step and "parameter_edit" in oracle:
+        observed.update(measure_edit(client, oracle["parameter_edit"], reopened=reopened))
+    return _observed_checks(observed, oracle, step=step, reopened=reopened)
 
 
-def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, bool | None]:
+def _observed_checks(observed: dict, oracle: dict, *, step: bool, reopened: bool = False) -> dict[str, bool | None]:
     """Apply the same limits to measured data during execution and scorecard review."""
     vol, count, bodies = (observed.get(k) for k in ("volume", "bodies", "members"))
     available = (type(count) is int and isinstance(bodies, list) and len(bodies) == count
@@ -618,6 +688,8 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool) -> dict[str, b
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
     extents = oracle["expected_extents"]
     checks["extents"] = check_extents(facts, extents, dim_tol) if available else None
+    if not step and "parameter_edit" in oracle:
+        checks.update(edit_checks(oracle, observed, reopened=reopened))
     checks.update(feature_checks(oracle, bodies if available else None, indices, classified=True))
     return checks
 
@@ -805,7 +877,7 @@ def verify_live_session(
 
     def check_readback(session: McpClient, stage: str) -> bool:
         observed[stage] = {}
-        results = _geometry_checks(session, oracle, observed[stage], step=stage == "step")
+        results = _geometry_checks(session, oracle, observed[stage], step=stage == "step", reopened=stage == "reopened")
         checks.update({f"{stage}_{key}": value for key, value in results.items()})
         return all(results.values())
 
@@ -1228,7 +1300,7 @@ def _check_recorded_successes(task: dict[str, Any], trial: dict[str, Any]) -> No
             if draft and oracle.get(flag) and trial.get(metric) is not True:
                 raise invalid
             if oracle.get(flag) and (passed or trial.get(metric) is True):
-                values = _observed_checks(observed[stage], oracle, step=stage == "step")
+                values = _observed_checks(observed[stage], oracle, step=stage == "step", reopened=stage == "reopened")
                 required.update({f"{stage}_{key}": value for key, value in values.items()})
                 required[check] = True
     except (KeyError, TypeError, AttributeError, OverflowError) as exc:

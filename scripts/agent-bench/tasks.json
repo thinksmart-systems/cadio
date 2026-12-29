@@ -681,6 +681,22 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "H",
+          "value": 38.0,
+          "original": 30.0,
+          "original_volume": 67653.29183341766,
+          "bindings": {
+            "h1.above": [
+              23.0,
+              15.0
+            ],
+            "h51.kind.offset": [
+              24.5,
+              16.5
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
@@ -779,6 +795,34 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "wall",
+          "value": 3.5,
+          "original": 2.5,
+          "original_volume": 59051.776994735774,
+          "bindings": {
+            "h13.z": [
+              -8.5,
+              -9.5
+            ],
+            "h14.z": [
+              -8.5,
+              -9.5
+            ],
+            "h15.z": [
+              -8.5,
+              -9.5
+            ],
+            "h16.z": [
+              -8.5,
+              -9.5
+            ],
+            "h3.wall": [
+              3.5,
+              2.5
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
@@ -856,6 +900,18 @@
           },
           "fits": []
         },
+        "parameter_edit": {
+          "name": "bore",
+          "value": 24.0,
+          "original": 21.0,
+          "original_volume": 10617.83645965035,
+          "bindings": {
+            "h2.radius": [
+              12.0,
+              10.5
+            ]
+          }
+        },
         "expected_volume": 9981.663947298419,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -910,6 +966,18 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "wall",
+          "value": 4.0,
+          "original": 3.0,
+          "original_volume": 43752.0,
+          "bindings": {
+            "h2.wall": [
+              4.0,
+              3.0
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
@@ -978,6 +1046,18 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "main_r",
+          "value": 18.0,
+          "original": 16.0,
+          "original_volume": 102579.28332501392,
+          "bindings": {
+            "h1.radius": [
+              18.0,
+              16.0
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
@@ -1048,6 +1128,22 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "bore_r",
+          "value": 18.0,
+          "original": 15.0,
+          "original_volume": 75165.74582978935,
+          "bindings": {
+            "h1.inner": [
+              18.0,
+              15.0
+            ],
+            "h2.inner": [
+              18.0,
+              15.0
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
@@ -1240,6 +1336,22 @@
           },
           "fits": []
         },
+        "parameter_edit": {
+          "name": "thickness",
+          "value": 8.0,
+          "original": 6.0,
+          "original_volume": 10617.83645965035,
+          "bindings": {
+            "h1.above": [
+              4.0,
+              3.0
+            ],
+            "h1.below": [
+              4.0,
+              3.0
+            ]
+          }
+        },
         "expected_volume": 14157.115279533802,
         "volume_tolerance": 0.1,
         "expected_bodies": 1,
@@ -1294,6 +1406,22 @@
         }
       ],
       "oracle": {
+        "parameter_edit": {
+          "name": "flange_width",
+          "value": 40.0,
+          "original": 32.0,
+          "original_volume": 22136.95131716389,
+          "bindings": {
+            "h1.above": [
+              20.0,
+              16.0
+            ],
+            "h1.below": [
+              20.0,
+              16.0
+            ]
+          }
+        },
         "assembly": {
           "tolerance": 0.001,
           "bounds": {
