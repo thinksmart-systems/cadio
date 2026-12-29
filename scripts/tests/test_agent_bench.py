@@ -264,7 +264,13 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
         def action(tool, **args):
             return {"tool": "doc." + tool, "args": args}
 
-        # Cut the same 82 x 52 x 20 pocket twice. Only the second cut leaves 5 and 3 mm walls.
+        binary = os.environ["CADIO_BIN"]
+        reference = scorer.run_offline_task(task, binary, REPO_ROOT)
+        self.assertTrue(reference["passed"], reference["checks"])
+        self.assertTrue(reference["checks"]["reopened_restore"])
+
+        # Neither reconstruction retains the source parameter. Only the
+        # centered pocket preserves the requested walls on STEP readback.
         for offset in (0, 1):
             actions = [
                 action("create_body", width=90, height=60, above=12, below=12),
@@ -279,8 +285,11 @@ class AgentBenchGeometryChecksTests(unittest.TestCase):
             ]
             with self.subTest(offset=offset):
                 trial = dict(task, setup_actions=actions, reference_actions=[])
-                result = scorer.run_offline_task(trial, os.environ["CADIO_BIN"], REPO_ROOT)
-                self.assertIs(result["passed"], offset == 0)
+                result = scorer.run_offline_task(trial, binary, REPO_ROOT)
+                self.assertFalse(result["passed"])
+                for check in ("parameter_edit", "reopened_parameter_edit", "reopen_survival"):
+                    self.assertIs(result["checks"][check], False)
+                self.assertIs(result["independent_readback_ok"], offset == 0)
                 for stage in ("", "reopened_", "step_"):
                     for metric in ("volume", "extents", "placements", "fits", "lint_clean", "bodies"):
                         self.assertIs(result["checks"][stage + metric], True)
