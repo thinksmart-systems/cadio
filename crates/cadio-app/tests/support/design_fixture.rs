@@ -64,8 +64,8 @@ impl Fixture {
         else {
             return;
         };
-        if Path::new(output) != exe && exe.canonicalize().as_deref().ok() != Some(Path::new(output))
-        {
+        let output = PathBuf::from(output.replace("\\ ", " "));
+        if output != exe && exe.canonicalize().as_ref().ok() != Some(&output) {
             return;
         }
         let inputs = format!(" {inputs} ");
@@ -83,18 +83,25 @@ impl Fixture {
 #[test]
 fn another_projects_builder_is_not_ours_to_remove() {
     let fixture = fixture_copy("foreign");
-    let target = fixture.join("mock-target");
+    let target = fixture.join("mock target");
     let debug = target.join("debug");
     std::fs::create_dir_all(&debug).unwrap();
     let output = debug.join(&fixture.bin);
     let exe = output.with_extension(std::env::consts::EXE_EXTENSION);
     let dep = output.with_extension("d");
-    let marker = format!("{}: /other/src/bin/{}.rs\n", exe.display(), fixture.bin);
+    let escaped = exe.to_string_lossy().replace(' ', "\\ ");
+    let marker = format!("{escaped}: /other/src/bin/{}.rs\n", fixture.bin);
     std::fs::write(&exe, "unrelated").unwrap();
     std::fs::write(&dep, &marker).unwrap();
     fixture.remove_builder(&target);
-    assert_eq!(std::fs::read_to_string(exe).unwrap(), "unrelated");
-    assert_eq!(std::fs::read_to_string(dep).unwrap(), marker);
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "unrelated");
+    assert_eq!(std::fs::read_to_string(&dep).unwrap(), marker);
+
+    let source = fixture.join(format!("src/bin/{}.rs", fixture.bin));
+    let source = source.to_string_lossy().replace(' ', "\\ ");
+    std::fs::write(&dep, format!("{escaped}: {source}\n")).unwrap();
+    fixture.remove_builder(&target);
+    assert!(!exe.exists() && !dep.exists());
     std::fs::remove_dir_all(&*fixture).unwrap();
 }
 
