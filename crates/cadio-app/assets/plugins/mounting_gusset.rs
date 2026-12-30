@@ -72,17 +72,22 @@ pub fn mounting_gusset() -> Part {
         ])
         .extrude_symmetric(mm(eff_rib_t));
 
+    let core_id = if bolt_count == 0 && !lightening_hole {
+        "gusset"
+    } else {
+        "gusset_core"
+    };
     let mut part = Part::new("mounting_gusset")
         .sketch("l_bracket", l_profile)
         .sketch("rib", rib_profile)
-        .union("gusset_core", "l_bracket", "rib");
+        .union(core_id, "l_bracket", "rib");
 
     // 3. Base flange M4 clearance bolt holes (`bolt_count` spaced cleanly along Y on the front pad).
     let hole_r = 2.1;
     let hole_x = base_length - 5.0;
     let hole_h = flange_thickness + 4.0;
     let hole_z = flange_thickness * 0.5;
-    let mut current = "gusset_core".to_string();
+    let mut current = core_id.to_string();
 
     for i in 0..bolt_count {
         let hole_y = if bolt_count == 1 {
@@ -95,7 +100,11 @@ pub fn mounting_gusset() -> Part {
         };
         let tool_id = format!("base_bolt_{i}");
         let place_id = format!("base_bolt_place_{i}");
-        let cut_id = format!("after_bolt_{i}");
+        let cut_id = if i == bolt_count - 1 && !lightening_hole {
+            "gusset".to_string()
+        } else {
+            format!("after_bolt_{i}")
+        };
         part = part
             .cylinder(&tool_id, hole_r, hole_h)
             .place_feature(&place_id, &tool_id, Placement::at(mm(hole_x), mm(hole_y), mm(hole_z)))

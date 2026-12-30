@@ -253,6 +253,7 @@ impl Session {
             .ok_or_else(|| format!("unknown custom feature instance `{instance_id}`"))?
             .clone();
 
+        let old_primary = self.custom_feature_primary_output(instance_id);
         let was_selected_member = self
             .selected_feature_id()
             .is_some_and(|sel| existing.member_records.iter().any(|m| m == sel));
@@ -275,6 +276,9 @@ impl Session {
             self.lower_any_custom_feature(&existing.type_id, instance_id, &Value::Object(merged))?;
         updated.suppressed = existing.suppressed;
 
+        let new_primary = primary_solid_record_id(&new_records)
+            .or_else(|| updated.member_records.last().cloned());
+
         let mut doc = save(self);
         let old_members: BTreeSet<&str> =
             existing.member_records.iter().map(String::as_str).collect();
@@ -284,6 +288,26 @@ impl Session {
             .position(|r| old_members.contains(r.id.as_str()))
             .unwrap_or(doc.program.len());
         doc.program.retain(|r| !old_members.contains(r.id.as_str()));
+
+        // If a custom feature's primary output ID disappears or becomes a consumed operand across
+        // parameter branches (e.g. a bool toggle adding/removing a trailing cut), remap downstream
+        // references to the new primary output so dependent features replay cleanly.
+        if let (Some(old_id), Some(new_id)) = (old_primary.as_deref(), new_primary.as_deref())
+            && old_id != new_id
+            && is_missing_or_consumed_in_records(&new_records, old_id)
+        {
+            for rec in doc.program.iter_mut().skip(insert_at) {
+                replace_id_in_value(&mut rec.params, old_id, new_id);
+                for ids in rec.resolved.values_mut() {
+                    for id in ids.iter_mut() {
+                        if id == old_id {
+                            *id = new_id.to_owned();
+                        }
+                    }
+                }
+            }
+        }
+
         for (offset, rec) in new_records.drain(..).enumerate() {
             doc.program.insert(insert_at + offset, rec);
         }
@@ -454,6 +478,62 @@ fn strip_prefix_in_value(value: &mut Value) {
         Value::Object(map) => {
             for val in map.values_mut() {
                 strip_prefix_in_value(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn primary_solid_record_id(records: &[Record]) -> Option<String> {
+    records
+        .iter()
+        .rev()
+        .find(|rec| {
+            matches!(
+                rec.command.as_str(),
+                "doc.create_body"
+                    | "doc.create_cylinder"
+                    | "doc.profile_extrude"
+                    | "doc.boolean"
+                    | "doc.cut"
+                    | "doc.create_slot"
+                    | "doc.revolve"
+                    | "doc.sweep"
+                    | "doc.loft"
+                    | "doc.extrude_to_limit"
+            )
+        })
+        .map(|rec| rec.id.clone())
+}
+
+fn is_missing_or_consumed_in_records(records: &[Record], id: &str) -> bool {
+    if !records.iter().any(|r| r.id == id) {
+        return true;
+    }
+    records.iter().any(|r| {
+        matches!(r.command.as_str(), "doc.boolean" | "doc.cut")
+            && (r.params.get("target").and_then(Value::as_str) == Some(id)
+                || r.params.get("tool").and_then(Value::as_str) == Some(id)
+                || r.params.get("a").and_then(Value::as_str) == Some(id)
+                || r.params.get("b").and_then(Value::as_str) == Some(id))
+    })
+}
+
+fn replace_id_in_value(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(s) => {
+            if s == from {
+                *s = to.to_owned();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                replace_id_in_value(item, from, to);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                replace_id_in_value(val, from, to);
             }
         }
         _ => {}

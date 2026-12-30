@@ -211,6 +211,7 @@ fn wave18_export_and_hlr_schemas_and_scoped_commands_policy() {
         "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_svg",
+        "doc.register_custom_feature",
         "design.open",
         "design.add",
         "design.append",

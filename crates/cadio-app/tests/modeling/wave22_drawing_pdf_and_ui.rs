@@ -157,6 +157,7 @@ fn wave22_command_schemas_and_scoped_commands_are_reviewed() {
         "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_svg",
+        "doc.register_custom_feature",
         "design.open",
         "design.add",
         "design.append",

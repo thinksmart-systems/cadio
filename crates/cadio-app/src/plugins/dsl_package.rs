@@ -109,8 +109,15 @@ impl DslFeaturePackage {
                 .unwrap_or("op");
             let mut local = base_local.to_owned();
             if !used_local.insert(local.clone()) {
-                local = format!("{base_local}_{idx}");
-                used_local.insert(local.clone());
+                let mut suffix = idx;
+                loop {
+                    let candidate = format!("{base_local}_{suffix}");
+                    if used_local.insert(candidate.clone()) {
+                        local = candidate;
+                        break;
+                    }
+                    suffix += 1;
+                }
             }
             id_map.insert(rec.id.clone(), scoped_id(instance_id, &local));
         }

@@ -265,8 +265,16 @@ pub fn build_response_json(request_json: &str) -> String {
     };
 
     let half_w = 0.5 * params.base_width;
+    let base_op_id = if params.mounting_holes {
+        "body"
+    } else {
+        "heatsink"
+    };
     let mut out = String::with_capacity(2048);
-    out.push_str(r#"{"abi_version":1,"status":"ok","ops":[{"op":"profile_extrude","id":"body","name":"Finned Heatsink","plane":"xz","points":["#);
+    let _ = write!(
+        out,
+        r#"{{"abi_version":1,"status":"ok","ops":[{{"op":"profile_extrude","id":"{base_op_id}","name":"Finned Heatsink","plane":"xz","points":["#
+    );
     for (idx, [u, v]) in points.iter().enumerate() {
         if idx > 0 {
             out.push(',');
@@ -564,9 +572,11 @@ mod tests {
         let with_holes = build_response_json(r#"{"abi_version":1,"params":{"mounting_holes":true}}"#);
         assert!(with_holes.contains(r#""status":"ok""#));
         assert!(with_holes.contains(r#""op":"cut""#));
+        assert!(with_holes.contains(r#""id":"heatsink""#));
 
         let no_holes = build_response_json(r#"{"abi_version":1,"params":{"mounting_holes":false}}"#);
         assert!(no_holes.contains(r#""status":"ok""#));
         assert!(!no_holes.contains(r#""op":"cut""#));
+        assert!(no_holes.contains(r#""id":"heatsink""#));
     }
 }

@@ -623,6 +623,345 @@ fn wasm_sandbox_refuses_disallowed_imports_fuel_memory_timeout_abi_and_malformed
     assert!(session.custom_features().is_empty());
 }
 
+#[test]
+fn downstream_references_survive_custom_feature_branch_toggles() {
+    let registry = strict_registry();
+    let ui = UiSnapshot::default();
+
+    // 1. Bundled `.rs` DSL gusset preserves stable output ID `g1__gusset` across `lightening_hole`
+    //    and `bolt_count` toggles even with a downstream `doc.cut` referencing `g1__gusset`.
+    let mut gusset_session = Session::new();
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.dsl/mounting_gusset",
+                "id": "g1",
+                "params": {}
+            }),
+            &mut gusset_session,
+            &ui,
+        )
+        .expect("apply gusset");
+    assert_eq!(
+        gusset_session
+            .custom_feature_primary_output("g1")
+            .as_deref(),
+        Some("g1__gusset")
+    );
+    let notch_tool = registry
+        .call(
+            "doc.create_cylinder",
+            json!({ "radius": 2.0, "height": 20.0 }),
+            &mut gusset_session,
+            &ui,
+        )
+        .expect("create downstream notch tool")
+        .result["id"]
+        .as_str()
+        .expect("notch tool id")
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": notch_tool, "x": 18.0, "y": 0.0, "z": 3.0 }),
+            &mut gusset_session,
+            &ui,
+        )
+        .expect("place downstream notch tool");
+    let gusset_cut = registry
+        .call(
+            "doc.cut",
+            json!({ "target": "g1__gusset", "tool": notch_tool }),
+            &mut gusset_session,
+            &ui,
+        )
+        .expect("downstream cut on g1__gusset")
+        .result["id"]
+        .as_str()
+        .expect("gusset cut id")
+        .to_owned();
+    let (preview_inst, preview_recs) = gusset_session
+        .custom_feature_plugin_host()
+        .lower(
+            "cadio.dsl/mounting_gusset",
+            "g1",
+            &json!({ "lightening_hole": false, "bolt_count": 1 }),
+        )
+        .expect("lower gusset without lightening_hole");
+    let preview_ids: Vec<&str> = preview_recs.iter().map(|r| r.id.as_str()).collect();
+    assert!(
+        preview_inst
+            .member_records
+            .iter()
+            .any(|m| m == "g1__gusset"),
+        "expected g1__gusset in lowered member_records, got {preview_ids:?}"
+    );
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({
+                "id": "g1",
+                "params": { "lightening_hole": false, "bolt_count": 1 }
+            }),
+            &mut gusset_session,
+            &ui,
+        )
+        .expect("toggling lightening_hole=false must keep downstream cut valid");
+    assert!(
+        gusset_session.document_feature("g1__gusset").is_some(),
+        "gusset primary output ID must remain g1__gusset"
+    );
+    assert!(
+        gusset_session
+            .document_feature(&gusset_cut)
+            .and_then(|f| f.body.as_ref())
+            .is_some(),
+        "downstream cut solid must remain valid after gusset branch toggle"
+    );
+
+    // 2. Bundled `.wasm` heatsink preserves stable output ID `hs1__heatsink` across `mounting_holes`.
+    let mut hs_session = Session::new();
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.wasm/finned_heatsink",
+                "id": "hs1",
+                "params": {}
+            }),
+            &mut hs_session,
+            &ui,
+        )
+        .expect("apply heatsink");
+    assert_eq!(
+        hs_session.custom_feature_primary_output("hs1").as_deref(),
+        Some("hs1__heatsink")
+    );
+    let hs_tool = registry
+        .call(
+            "doc.create_cylinder",
+            json!({ "radius": 1.5, "height": 12.0 }),
+            &mut hs_session,
+            &ui,
+        )
+        .expect("create heatsink downstream tool")
+        .result["id"]
+        .as_str()
+        .expect("heatsink tool id")
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": hs_tool, "x": -5.5, "y": 0.0, "z": 2.5 }),
+            &mut hs_session,
+            &ui,
+        )
+        .expect("place heatsink downstream tool");
+    let hs_cut = registry
+        .call(
+            "doc.cut",
+            json!({ "target": "hs1__heatsink", "tool": hs_tool }),
+            &mut hs_session,
+            &ui,
+        )
+        .expect("downstream cut on hs1__heatsink")
+        .result["id"]
+        .as_str()
+        .expect("heatsink cut id")
+        .to_owned();
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "hs1", "params": { "mounting_holes": false } }),
+            &mut hs_session,
+            &ui,
+        )
+        .expect("toggling mounting_holes=false must keep downstream cut valid");
+    assert!(
+        hs_session.document_feature("hs1__heatsink").is_some(),
+        "heatsink primary output ID must remain hs1__heatsink"
+    );
+    assert!(
+        hs_session
+            .document_feature(&hs_cut)
+            .and_then(|f| f.body.as_ref())
+            .is_some(),
+        "downstream cut solid must remain valid after heatsink branch toggle"
+    );
+
+    // 3. Even when a user-authored custom feature changes its output ID across a bool branch,
+    //    `edit_custom_feature` remaps downstream references cleanly in both directions.
+    let shifting_dsl = r#"//! @cadio-feature
+//! type_id: acme.dsl/shifting_block
+//! version: 1.0.0
+//! display_name: Shifting Block
+//! category: test
+//! summary: Custom feature whose final output ID changes across a bool branch.
+//! @param with_hole | With Hole | bool | default=true
+
+const with_hole: bool = true;
+
+pub fn shifting_block() -> Part {
+    let mut part = Part::new("shifting_block").box_("raw_body", 40.0, 30.0, 6.0, 6.0);
+    if with_hole {
+        part = part
+            .cylinder("bore", 3.0, 16.0)
+            .place_feature("bore_place", "bore", Placement::at(mm(10.0), mm(0.0), mm(0.0)))
+            .cut("drilled_body", "raw_body", "bore");
+    }
+    part
+}
+"#;
+    let mut shift_session = Session::new();
+    registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": shifting_dsl }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("register shifting_block");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "acme.dsl/shifting_block",
+                "id": "sb1",
+                "params": { "with_hole": true }
+            }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("apply shifting_block");
+    let ds_tool = registry
+        .call(
+            "doc.create_cylinder",
+            json!({ "radius": 2.0, "height": 20.0 }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("create downstream tool")
+        .result["id"]
+        .as_str()
+        .expect("downstream tool id")
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": ds_tool, "x": -10.0, "y": 0.0, "z": 0.0 }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("place downstream tool");
+    let ds_cut = registry
+        .call(
+            "doc.cut",
+            json!({ "target": "sb1__drilled_body", "tool": ds_tool }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("downstream cut on sb1__drilled_body")
+        .result["id"]
+        .as_str()
+        .expect("downstream cut id")
+        .to_owned();
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "sb1", "params": { "with_hole": false } }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("edit true->false must remap downstream cut from drilled_body to raw_body");
+    assert!(
+        shift_session
+            .document_feature(&ds_cut)
+            .and_then(|f| f.body.as_ref())
+            .is_some()
+    );
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "sb1", "params": { "with_hole": true } }),
+            &mut shift_session,
+            &ui,
+        )
+        .expect("edit false->true must remap downstream cut back from raw_body to drilled_body");
+    assert!(
+        shift_session
+            .document_feature(&ds_cut)
+            .and_then(|f| f.body.as_ref())
+            .is_some()
+    );
+}
+
+#[test]
+fn multi_part_dsl_package_resolves_chained_local_id_collisions() {
+    let registry = strict_registry();
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Emits records `a/body`, `b/body_2`, `c/body`: without iterative collision checks,
+    // `c/body` at index 2 collides on `body` and then collides again on `body_2`.
+    let colliding_dsl = r#"//! @cadio-feature
+//! type_id: acme.dsl/multi_part_collision
+//! version: 1.0.0
+//! display_name: Multi Part Collision
+//! category: test
+//! summary: Multi-part DSL package exercising chained local ID collision suffixes.
+//! @param size | Size | length | min=4 | max=40 | default=10 | unit=mm
+
+#[param(range = 4.0..=40.0)]
+const size: f64 = 10.0;
+
+pub fn part_a() -> Part {
+    Part::new("a").box_("body", size, size, 1.0, size)
+}
+
+pub fn part_b() -> Part {
+    Part::new("b").box_("body_2", size, size, 1.0, size)
+}
+
+pub fn part_c() -> Part {
+    Part::new("c").box_("body", size, size, 1.0, size)
+}
+"#;
+    registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": colliding_dsl }),
+            &mut session,
+            &ui,
+        )
+        .expect("multi-part colliding DSL package must register cleanly");
+
+    let applied = registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "acme.dsl/multi_part_collision",
+                "id": "mp1",
+                "params": {}
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("applying multi-part colliding DSL package must succeed without duplicate IDs");
+
+    let members: Vec<String> = serde_json::from_value(applied.result["member_records"].clone())
+        .expect("member_records list");
+    let unique: std::collections::BTreeSet<&str> = members.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        members.len(),
+        "all lowered scoped IDs must be strictly unique: {members:?}"
+    );
+    assert!(unique.contains("mp1__body"), "members: {members:?}");
+    assert!(unique.contains("mp1__body_2"), "members: {members:?}");
+    assert!(unique.contains("mp1__body_3"), "members: {members:?}");
+}
+
 // ---------------------------------------------------------------------------
 // Minimal deterministic WebAssembly binary builders for adversarial tests
 // ---------------------------------------------------------------------------
