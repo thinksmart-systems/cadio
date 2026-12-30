@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -899,9 +900,13 @@ def run_golden_e2e(
     }
 
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_receipt = receipt_path.with_name(f".{receipt_path.name}.tmp")
-    tmp_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    tmp_receipt.replace(receipt_path)
+    tmp_receipt = receipt_path.with_name(f".{receipt_path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        tmp_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        tmp_receipt.replace(receipt_path)
+    except Exception:
+        tmp_receipt.unlink(missing_ok=True)
+        raise
     return receipt
 
 

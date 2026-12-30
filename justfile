@@ -109,12 +109,14 @@ web-build out="website/public/app" profile="wasm-release":
     python3 scripts/build-web-nsh.py --out {{out}} --profile {{profile}}
 
 # Run deterministic Golden User Journeys (C1-C6) E2E suite against warm Cargo builds.
+[positional-arguments]
 e2e *args:
-    python3 scripts/run_golden_e2e.py {{args}}
+    @exec python3 scripts/run_golden_e2e.py "$@"
 
 # Run exact-SHA Cadio Eval Scorecard (`kernel_eval` + `agent-bench` + `agent-demo`), receipt verifier, or next-version bumper.
+[positional-arguments]
 eval *args:
-    python3 scripts/run_eval_scorecard.py {{args}}
+    @exec python3 scripts/run_eval_scorecard.py "$@"
 
 # Score the offline Blend Lab sections with per-attempt subprocess isolation and emit one JSON report.
 kernel-eval:

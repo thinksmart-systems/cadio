@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -1241,6 +1242,10 @@ def execute_catalog_with_runner(
                 budget_exceeded = True
                 halt_reason = f"unknown_spend_after_{task['id']}"
                 break
+            if outcome.get("budget_exhausted"):
+                budget_exceeded = True
+                halt_reason = f"budget_exhausted_in_{task['id']}"
+                break
             has_redlines = bool(outcome.get("hard_redlines"))
             if has_redlines:
                 break
@@ -1285,6 +1290,72 @@ def execute_catalog_with_runner(
     return results, budget_exceeded
 
 
+def _run_subprocess_pgrp(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout_sec: float,
+) -> dict[str, Any]:
+    """Run a child process in its own POSIX session and kill the full process group on timeout."""
+    started = time.monotonic()
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+    except OSError as exc:
+        return {
+            "returncode": 127,
+            "stdout": "",
+            "stderr": str(exc),
+            "timed_out": False,
+            "spawn_error": True,
+            "latency_ms": int(round((time.monotonic() - started) * 1000)),
+        }
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_sec)
+        return {
+            "returncode": proc.returncode if proc.returncode is not None else 1,
+            "stdout": stdout or "",
+            "stderr": stderr or "",
+            "timed_out": False,
+            "spawn_error": False,
+            "latency_ms": int(round((time.monotonic() - started) * 1000)),
+        }
+    except subprocess.TimeoutExpired:
+        _kill_process_group(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", ""
+        return {
+            "returncode": 124,
+            "stdout": stdout or "",
+            "stderr": stderr or "",
+            "timed_out": True,
+            "spawn_error": False,
+            "latency_ms": int(round((time.monotonic() - started) * 1000)),
+        }
+
+
+def build_agent_bench_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Prepare child env for agent-bench, forwarding CADIO_EVAL_API_KEY to OPENAI_API_KEY if unset."""
+    env = dict(os.environ if base_env is None else base_env)
+    if not (env.get("OPENAI_API_KEY") or "").strip():
+        fallback_key = (env.get("CADIO_EVAL_API_KEY") or "").strip()
+        if fallback_key:
+            env["OPENAI_API_KEY"] = fallback_key
+    return env
+
+
 class NativeCadioEvalRunner:
     """Built-in Cadio evaluator wrapping `kernel_eval.py`, `agent-bench`, and `agent-demo.py`.
 
@@ -1321,78 +1392,69 @@ class NativeCadioEvalRunner:
     def _run_kernel_eval(self) -> dict[str, Any]:
         if self._kernel_cache is not None:
             return self._kernel_cache
-        started = time.monotonic()
         blend_bin = self.blend_lab_bin
-        if blend_bin is None:
-            target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or (Path.home() / ".cache" / "cadio-target"))
-            for candidate in (
-                target_dir / "ci" / "examples" / "blend_lab",
-                target_dir / "debug" / "examples" / "blend_lab",
-            ):
-                if candidate.is_file() and os.access(candidate, os.X_OK):
-                    blend_bin = candidate
-                    break
-        if blend_bin is not None and blend_bin.is_file():
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "kernel_eval.py"),
-                    "--manifest",
-                    str(ROOT / "fixtures" / "kernel" / "blend-lab-manifest.json"),
-                    "--run",
-                    str(blend_bin),
-                ],
-                cwd=str(ROOT),
-                capture_output=True,
-                text=True,
-                timeout=300.0,
-                check=False,
-            )
-            elapsed = int(round((time.monotonic() - started) * 1000))
-            if proc.returncode != 0:
-                self._kernel_cache = {
-                    "ok": False,
-                    "hard_redlines": ["process_crash"],
-                    "error": f"kernel_eval exited {proc.returncode}: {proc.stderr.strip()[:200]}",
-                    "latency_ms": elapsed,
-                }
-                return self._kernel_cache
-            try:
-                report = json.loads(proc.stdout)
-            except json.JSONDecodeError as exc:
-                self._kernel_cache = {
-                    "ok": False,
-                    "hard_redlines": ["geometry_corruption"],
-                    "error": f"kernel_eval emitted invalid JSON: {exc}",
-                    "latency_ms": elapsed,
-                }
-                return self._kernel_cache
-            self._kernel_cache = {"ok": True, "report": report, "latency_ms": elapsed, "mode": "live_blend_lab"}
+        if blend_bin is None or not blend_bin.is_file() or not os.access(blend_bin, os.X_OK):
+            self._kernel_cache = {
+                "ok": False,
+                "hard_redlines": ["sha_mismatch"],
+                "error": (
+                    f"Exact-SHA blend_lab binary missing or non-executable ({blend_bin}); "
+                    "pass --blend-lab-bin <path> built from candidate_sha (refusing synthetic fallback)"
+                ),
+                "latency_ms": 0,
+            }
             return self._kernel_cache
 
-        # Fallback when blend_lab binary was not prebuilt: run offline kernel_eval unit tests.
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "tests" / "test_kernel_eval.py")],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            timeout=120.0,
-            check=False,
+        res = _run_subprocess_pgrp(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "kernel_eval.py"),
+                "--manifest",
+                str(ROOT / "fixtures" / "kernel" / "blend-lab-manifest.json"),
+                "--run",
+                str(blend_bin),
+            ],
+            cwd=ROOT,
+            timeout_sec=300.0,
         )
-        elapsed = int(round((time.monotonic() - started) * 1000))
-        self._kernel_cache = {
-            "ok": proc.returncode == 0,
-            "hard_redlines": [] if proc.returncode == 0 else ["geometry_corruption"],
-            "error": None if proc.returncode == 0 else f"test_kernel_eval.py failed: {proc.stderr.strip()[:200]}",
-            "latency_ms": elapsed,
-            "mode": "unit_fallback",
-        }
+        if res["timed_out"]:
+            self._kernel_cache = {
+                "ok": False,
+                "hard_redlines": ["process_hang"],
+                "error": "kernel_eval timed out after 300s",
+                "latency_ms": res["latency_ms"],
+            }
+            return self._kernel_cache
+        if res["returncode"] != 0:
+            self._kernel_cache = {
+                "ok": False,
+                "hard_redlines": ["process_crash"],
+                "error": f"kernel_eval exited {res['returncode']}: {res['stderr'].strip()[:200]}",
+                "latency_ms": res["latency_ms"],
+            }
+            return self._kernel_cache
+        try:
+            report = json.loads(res["stdout"])
+        except json.JSONDecodeError as exc:
+            self._kernel_cache = {
+                "ok": False,
+                "hard_redlines": ["geometry_corruption"],
+                "error": f"kernel_eval emitted invalid JSON: {exc}",
+                "latency_ms": res["latency_ms"],
+            }
+            return self._kernel_cache
+        self._kernel_cache = {"ok": True, "report": report, "latency_ms": res["latency_ms"]}
         return self._kernel_cache
 
-    def _run_agent_bench(self, remaining_budget_usd: float) -> dict[str, Any]:
+    def _run_agent_bench(
+        self,
+        remaining_budget_usd: float,
+        *,
+        invoke: Callable[..., dict[str, Any]] = _run_subprocess_pgrp,
+        base_env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         if self._bench_cache is not None:
             return self._bench_cache
-        started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="cadio-eval-bench-") as tmp:
             out_json = Path(tmp) / "scorecard.json"
             if self.mode == "live":
@@ -1431,42 +1493,78 @@ class NativeCadioEvalRunner:
                 ]
                 timeout_sec = 600.0
 
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_sec,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
+            child_env = build_agent_bench_env(base_env)
+            res = invoke(cmd, cwd=ROOT, env=child_env, timeout_sec=timeout_sec)
+            elapsed = int(res.get("latency_ms", 0))
+
+            if res.get("timed_out"):
                 self._bench_cache = {
                     "ok": False,
                     "hard_redlines": ["process_hang"],
                     "error": f"agent-bench timed out after {timeout_sec:.0f}s",
                     "unknown_spend": self.mode == "live",
                     "cost_usd": remaining_budget_usd if self.mode == "live" else 0.0,
-                    "latency_ms": int(round((time.monotonic() - started) * 1000)),
+                    "latency_ms": elapsed,
                 }
                 return self._bench_cache
 
-            elapsed = int(round((time.monotonic() - started) * 1000))
-            if not out_json.is_file():
+            rc = int(res.get("returncode", 1))
+            if rc < 0:
                 self._bench_cache = {
                     "ok": False,
                     "hard_redlines": ["process_crash"],
-                    "error": f"agent-bench exited {proc.returncode} without scorecard JSON: {proc.stderr.strip()[:240]}",
+                    "error": f"agent-bench terminated by signal {-rc}",
                     "unknown_spend": self.mode == "live",
                     "cost_usd": remaining_budget_usd if self.mode == "live" else 0.0,
                     "latency_ms": elapsed,
                 }
                 return self._bench_cache
-            report = json.loads(out_json.read_text(encoding="utf-8"))
-            spend = _non_negative_number((report.get("metadata") or {}).get("estimated_spend_usd"))
+
+            # Both scorer.py and eval_live.py exit 0 on pass and 1 on scored failures/false_passes;
+            # exit 2+ signals invalid arguments, missing API key, or manifest/runtime failure.
+            if rc not in (0, 1):
+                self._bench_cache = {
+                    "ok": False,
+                    "hard_redlines": ["process_crash"],
+                    "error": f"agent-bench exited with unexpected code {rc}: {str(res.get('stderr', '')).strip()[:240]}",
+                    "unknown_spend": self.mode == "live" and not res.get("spawn_error"),
+                    "cost_usd": remaining_budget_usd if (self.mode == "live" and not res.get("spawn_error")) else 0.0,
+                    "latency_ms": elapsed,
+                }
+                return self._bench_cache
+
+            if not out_json.is_file():
+                self._bench_cache = {
+                    "ok": False,
+                    "hard_redlines": ["process_crash"],
+                    "error": f"agent-bench exited {rc} without scorecard JSON: {str(res.get('stderr', '')).strip()[:240]}",
+                    "unknown_spend": self.mode == "live",
+                    "cost_usd": remaining_budget_usd if self.mode == "live" else 0.0,
+                    "latency_ms": elapsed,
+                }
+                return self._bench_cache
+
+            try:
+                report = json.loads(out_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                self._bench_cache = {
+                    "ok": False,
+                    "hard_redlines": ["process_crash"],
+                    "error": f"agent-bench wrote invalid scorecard JSON: {exc}",
+                    "unknown_spend": self.mode == "live",
+                    "cost_usd": remaining_budget_usd if self.mode == "live" else 0.0,
+                    "latency_ms": elapsed,
+                }
+                return self._bench_cache
+
+            meta = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
+            spend = _non_negative_number(meta.get("estimated_spend_usd"))
+            budget_exhausted = bool(meta.get("budget_exhausted") is True)
             self._bench_cache = {
                 "ok": True,
                 "report": report,
+                "returncode": rc,
+                "budget_exhausted": budget_exhausted,
                 "cost_usd": spend,
                 "latency_ms": elapsed,
             }
@@ -1484,6 +1582,7 @@ class NativeCadioEvalRunner:
                 "failure_reason": bench.get("error") or "agent_bench_failed",
                 "cost_usd": charge,
                 "unknown_spend": bool(bench.get("unknown_spend")),
+                "budget_exhausted": bool(bench.get("budget_exhausted")),
                 "latency_ms": bench.get("latency_ms", 0),
             }
 
@@ -1511,6 +1610,7 @@ class NativeCadioEvalRunner:
                 "hard_redlines": ["geometry_corruption"],
                 "failure_reason": f"zero agent-bench tasks matched slice for {tid}",
                 "cost_usd": charge,
+                "budget_exhausted": bool(bench.get("budget_exhausted")),
             }
 
         hard_redlines: list[str] = []
@@ -1541,15 +1641,23 @@ class NativeCadioEvalRunner:
             if not any_pass:
                 failed_ids.append(item["id"])
 
-        passed = len(hard_redlines) == 0 and len(failed_ids) == 0
+        budget_exhausted = bool(bench.get("budget_exhausted"))
+        passed = len(hard_redlines) == 0 and len(failed_ids) == 0 and not budget_exhausted
+        failure_reason = None
+        if not passed:
+            if budget_exhausted and not failed_ids and not hard_redlines:
+                failure_reason = f"agent-bench budget_exhausted in {tid}"
+            else:
+                failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}"
         return {
             "status": "pass" if passed else "fail",
             "hard_redlines": hard_redlines,
-            "failure_reason": None if passed else f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}",
+            "failure_reason": failure_reason,
             "tool_steps": total_turns or len(subset),
             "input_tokens": total_tokens,
             "output_tokens": 0,
             "cost_usd": charge,
+            "budget_exhausted": budget_exhausted,
             "latency_ms": bench.get("latency_ms", 0),
         }
 
@@ -1566,10 +1674,16 @@ class NativeCadioEvalRunner:
                     "failure_reason": kres.get("error") or "kernel_eval_failed",
                     "latency_ms": kres.get("latency_ms", 0),
                 }
-            if kres.get("mode") == "unit_fallback":
-                return {"status": "pass", "tool_steps": 1, "latency_ms": kres.get("latency_ms", 0)}
             report = kres["report"]
             results = report.get("results") or []
+            if not results:
+                return {
+                    "status": "fail",
+                    "hard_redlines": ["geometry_corruption"],
+                    "failure_reason": "kernel_eval returned zero results",
+                    "tool_steps": 0,
+                    "latency_ms": kres.get("latency_ms", 0),
+                }
             hard_bad = [r for r in results if r.get("outcome") in ("crash", "timeout", "missing")]
             if hard_bad:
                 codes = []
@@ -1612,34 +1726,33 @@ class NativeCadioEvalRunner:
         if substrate == "agent_demo":
             env = dict(os.environ)
             env["CADIO_BIN"] = str(self.binary_path)
-            try:
-                proc = subprocess.run(
-                    [sys.executable, str(ROOT / "scripts" / "agent-demo.py")],
-                    cwd=str(ROOT),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=float(task["timeout_seconds"]),
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
+            res = _run_subprocess_pgrp(
+                [sys.executable, str(ROOT / "scripts" / "agent-demo.py")],
+                cwd=ROOT,
+                env=env,
+                timeout_sec=float(task["timeout_seconds"]),
+            )
+            if res["timed_out"]:
                 return {
                     "status": "fail",
                     "hard_redlines": ["process_hang"],
                     "failure_reason": "agent-demo.py timed out",
-                    "latency_ms": int(round((time.monotonic() - started) * 1000)),
+                    "latency_ms": res["latency_ms"],
                 }
-            elapsed = int(round((time.monotonic() - started) * 1000))
-            if proc.returncode != 0:
-                combined = f"{proc.stdout}\n{proc.stderr}"
-                redlines = ["confinement_breach"] if ("escape" in combined.lower() or "policy" in combined.lower() or "path_refused" in combined) else ["process_crash"]
+            if res["returncode"] != 0:
+                combined = f"{res['stdout']}\n{res['stderr']}"
+                redlines = (
+                    ["confinement_breach"]
+                    if ("escape" in combined.lower() or "policy" in combined.lower() or "path_refused" in combined)
+                    else ["process_crash"]
+                )
                 return {
                     "status": "fail",
                     "hard_redlines": redlines,
-                    "failure_reason": f"agent-demo.py failed (exit {proc.returncode}): {combined.strip()[:240]}",
-                    "latency_ms": elapsed,
+                    "failure_reason": f"agent-demo.py failed (exit {res['returncode']}): {combined.strip()[:240]}",
+                    "latency_ms": res["latency_ms"],
                 }
-            return {"status": "pass", "tool_steps": 8, "latency_ms": elapsed}
+            return {"status": "pass", "tool_steps": 8, "latency_ms": res["latency_ms"]}
 
         if substrate == "binary_probe":
             script = (
@@ -1656,50 +1769,48 @@ class NativeCadioEvalRunner:
                 "    finally:\n"
                 "        c.close()\n"
             )
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-c", script, str(self.binary_path)],
-                    cwd=str(ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=60.0,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
+            res = _run_subprocess_pgrp(
+                [sys.executable, "-c", script, str(self.binary_path)],
+                cwd=ROOT,
+                timeout_sec=60.0,
+            )
+            if res["timed_out"]:
                 return {
                     "status": "fail",
                     "hard_redlines": ["process_hang"],
                     "failure_reason": "headless MCP boot probe timed out",
-                    "latency_ms": int(round((time.monotonic() - started) * 1000)),
+                    "latency_ms": res["latency_ms"],
                 }
-            elapsed = int(round((time.monotonic() - started) * 1000))
-            if proc.returncode != 0:
+            if res["returncode"] != 0:
                 return {
                     "status": "fail",
                     "hard_redlines": ["process_crash"],
-                    "failure_reason": f"headless MCP boot probe failed: {proc.stderr.strip()[:200]}",
-                    "latency_ms": elapsed,
+                    "failure_reason": f"headless MCP boot probe failed: {res['stderr'].strip()[:200]}",
+                    "latency_ms": res["latency_ms"],
                 }
-            return {"status": "pass", "tool_steps": 2, "latency_ms": elapsed}
+            return {"status": "pass", "tool_steps": 2, "latency_ms": res["latency_ms"]}
 
         if substrate == "manifest_check":
-            proc = subprocess.run(
+            res = _run_subprocess_pgrp(
                 [sys.executable, str(ROOT / "scripts" / "agent-bench" / "scorer.py"), "--mode", "validate-manifest"],
-                cwd=str(ROOT),
-                capture_output=True,
-                text=True,
-                timeout=60.0,
-                check=False,
+                cwd=ROOT,
+                timeout_sec=60.0,
             )
-            elapsed = int(round((time.monotonic() - started) * 1000))
-            if proc.returncode != 0:
+            if res["timed_out"]:
+                return {
+                    "status": "fail",
+                    "hard_redlines": ["process_hang"],
+                    "failure_reason": "agent-bench manifest validation timed out",
+                    "latency_ms": res["latency_ms"],
+                }
+            if res["returncode"] != 0:
                 return {
                     "status": "fail",
                     "hard_redlines": ["geometry_corruption"],
-                    "failure_reason": f"agent-bench manifest validation failed: {proc.stderr.strip()[:200]}",
-                    "latency_ms": elapsed,
+                    "failure_reason": f"agent-bench manifest validation failed: {res['stderr'].strip()[:200]}",
+                    "latency_ms": res["latency_ms"],
                 }
-            return {"status": "pass", "tool_steps": 30, "latency_ms": elapsed}
+            return {"status": "pass", "tool_steps": 30, "latency_ms": res["latency_ms"]}
 
         if substrate == "provenance_check":
             elapsed = int(round((time.monotonic() - started) * 1000))
@@ -1754,9 +1865,13 @@ def parse_bool_flag(raw: Any, default: bool) -> bool:
 def _write_json_file(path: Path, data: Any) -> None:
     resolved = path.resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    tmp = resolved.with_name(f".{resolved.name}.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(resolved)
+    tmp = resolved.with_name(f".{resolved.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(resolved)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def run_verify_receipt_subcommand(argv: list[str]) -> int:

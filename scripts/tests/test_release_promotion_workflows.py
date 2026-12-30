@@ -172,6 +172,13 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("name: eval-receipt-${{ needs.prepare.outputs.candidate_sha }}", daily)
         self.assertIn("name: eval-regression-candidates-${{ needs.prepare.outputs.candidate_sha }}", daily)
 
+        # Dry-run MUST take precedence over CADIO_EVAL_RUNNER, and live/offline runs fail closed if blend_lab is missing.
+        self.assertLess(
+            daily.index('if [ "$DRY_RUN" = "true" ]; then'),
+            daily.index('elif [ -n "${CADIO_EVAL_RUNNER:-}" ]; then'),
+        )
+        self.assertIn("exact-SHA blend_lab binary missing or non-executable", daily)
+
         # Handoff to promote-stable.yml with require_eval_receipt: true.
         self.assertRegex(
             daily,
@@ -191,8 +198,14 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
 
     def test_justfile_exposes_e2e_and_eval_recipes(self):
         text = JUSTFILE.read_text(encoding="utf-8")
-        self.assertRegex(text, r"(?m)^e2e \*args:\n\s+python3 scripts/run_golden_e2e\.py \{\{args\}\}")
-        self.assertRegex(text, r"(?m)^eval \*args:\n\s+python3 scripts/run_eval_scorecard\.py \{\{args\}\}")
+        self.assertRegex(
+            text,
+            r'(?m)^\[positional-arguments\]\ne2e \*args:\n\s+@exec python3 scripts/run_golden_e2e\.py "\$@"',
+        )
+        self.assertRegex(
+            text,
+            r'(?m)^\[positional-arguments\]\neval \*args:\n\s+@exec python3 scripts/run_eval_scorecard\.py "\$@"',
+        )
 
     def test_beta_debounce_path_classification_and_repo_behavior(self):
         # Ignored non-packaged paths

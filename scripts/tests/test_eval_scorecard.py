@@ -449,6 +449,77 @@ class EvalScorecardUnitTest(unittest.TestCase):
             self.assertEqual(verify_ok.returncode, 0, verify_ok.stderr)
             self.assertTrue(json.loads(verify_ok.stdout)["ok"])
 
+    def test_native_runner_fails_closed_on_missing_blend_lab_forwards_api_key_and_propagates_budget_exhausted(self):
+        sha = "f" * 40
+        with tempfile.TemporaryDirectory(prefix="cadio-native-runner-") as tmp:
+            root = Path(tmp)
+            bin_path, _ = make_stub_binary(root, sha)
+
+            # 1. Missing blend_lab_bin MUST fail closed (never silently pass via unit tests).
+            runner = sc.NativeCadioEvalRunner(
+                mode="offline",
+                binary_path=bin_path,
+                candidate_sha=sha,
+                blend_lab_bin=None,
+            )
+            kres = runner._run_kernel_eval()
+            self.assertFalse(kres["ok"])
+            self.assertIn("sha_mismatch", kres["hard_redlines"])
+            self.assertIn("blend_lab", kres["error"])
+
+            # 2. build_agent_bench_env forwards CADIO_EVAL_API_KEY -> OPENAI_API_KEY when unset,
+            #    without overwriting an explicit OPENAI_API_KEY.
+            fwd = sc.build_agent_bench_env({"CADIO_EVAL_API_KEY": "sk-eval-only"})
+            self.assertEqual(fwd.get("OPENAI_API_KEY"), "sk-eval-only")
+            keep = sc.build_agent_bench_env({"OPENAI_API_KEY": "sk-direct", "CADIO_EVAL_API_KEY": "sk-eval-only"})
+            self.assertEqual(keep.get("OPENAI_API_KEY"), "sk-direct")
+
+            # 3. _run_agent_bench fails closed on unexpected exit code (e.g. 2) even if JSON exists.
+            def exit2_invoke(cmd, *, cwd, env, timeout_sec):
+                out_idx = cmd.index("--json-out") + 1
+                Path(cmd[out_idx]).write_text(json.dumps({"tasks": [], "metadata": {}}), encoding="utf-8")
+                return {"returncode": 2, "stdout": "", "stderr": "bad args", "timed_out": False, "spawn_error": False, "latency_ms": 5}
+
+            runner2 = sc.NativeCadioEvalRunner(mode="live", binary_path=bin_path, candidate_sha=sha)
+            res2 = runner2._run_agent_bench(5.0, invoke=exit2_invoke, base_env={"CADIO_EVAL_API_KEY": "sk-k"})
+            self.assertFalse(res2["ok"])
+            self.assertIn("process_crash", res2["hard_redlines"])
+            self.assertIn("unexpected code 2", res2["error"])
+
+            # 4. metadata.budget_exhausted propagates to budget_exceeded even if spend <= max_budget_usd.
+            def exhausted_invoke(cmd, *, cwd, env, timeout_sec):
+                self.assertEqual(env.get("OPENAI_API_KEY"), "sk-forwarded")
+                out_idx = cmd.index("--json-out") + 1
+                payload = {
+                    "metadata": {"estimated_spend_usd": 0.40, "budget_exhausted": True},
+                    "tasks": [
+                        {
+                            "id": "np_01_bored_plate",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [{"passed": True, "turns": 2, "tokens": 100}],
+                        }
+                    ],
+                }
+                Path(cmd[out_idx]).write_text(json.dumps(payload), encoding="utf-8")
+                return {"returncode": 0, "stdout": "", "stderr": "", "timed_out": False, "spawn_error": False, "latency_ms": 10}
+
+            runner3 = sc.NativeCadioEvalRunner(mode="live", binary_path=bin_path, candidate_sha=sha)
+            bench3 = runner3._run_agent_bench(5.0, invoke=exhausted_invoke, base_env={"CADIO_EVAL_API_KEY": "sk-forwarded"})
+            self.assertTrue(bench3["ok"])
+            self.assertTrue(bench3["budget_exhausted"])
+            c3_task = next(t for t in sc.EVAL_CATALOG if t["id"] == "c3-agent-bench-new-part")
+            results, budget_exceeded = sc.execute_catalog_with_runner(
+                catalog=[c3_task],
+                runner=lambda t, _ctx: runner3._slice_agent_bench(t, bench3),
+                binary_path=bin_path,
+                candidate_sha=sha,
+                max_budget_usd=5.0,
+            )
+            self.assertTrue(budget_exceeded)
+            self.assertEqual(results[0]["status"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()

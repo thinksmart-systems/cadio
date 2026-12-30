@@ -315,7 +315,13 @@ jobs:
             --receipt-out "$receipt"
             --regression-out "$regressions"
           )
-          if [ -x "target/ci/examples/blend_lab" ]; then
+          if [ "$DRY_RUN" != "true" ]; then
+            if [ ! -x "target/ci/examples/blend_lab" ]; then
+              echo "error: exact-SHA blend_lab binary missing or non-executable at target/ci/examples/blend_lab" >&2
+              exit 1
+            fi
+            cmd+=(--blend-lab-bin "target/ci/examples/blend_lab")
+          elif [ -x "target/ci/examples/blend_lab" ]; then
             cmd+=(--blend-lab-bin "target/ci/examples/blend_lab")
           fi
           if [ -n "${BASELINE_RECEIPT:-}" ] && [ -f "$BASELINE_RECEIPT" ]; then
@@ -323,11 +329,11 @@ jobs:
           fi
 
           set +e
-          if [ -n "${CADIO_EVAL_RUNNER:-}" ]; then
-            "${cmd[@]}" --runner "$CADIO_EVAL_RUNNER"
-            rc=$?
-          elif [ "$DRY_RUN" = "true" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
             "${cmd[@]}" --dry-run
+            rc=$?
+          elif [ -n "${CADIO_EVAL_RUNNER:-}" ]; then
+            "${cmd[@]}" --runner "$CADIO_EVAL_RUNNER"
             rc=$?
           elif [ "${CADIO_EVAL_LIVE:-false}" = "true" ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${CADIO_EVAL_API_KEY:-}" ]; }; then
             "${cmd[@]}" --live --i-accept-live-api-spend
