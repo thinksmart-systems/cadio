@@ -311,17 +311,94 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
-/// Conservative axis-aligned bounding box of `surface` over `u_range × v_range`.
+/// Conservative oriented bounding box aligned with an orthonormal frame `(axes[0], axes[1], axes[2])`.
+#[derive(Clone, Copy)]
+pub(crate) struct ControlObb {
+    pub(crate) origin: Point3,
+    pub(crate) axes: [Vector3; 3],
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
+}
+
+/// Insert knot `t` into a 1D homogeneous B-spline curve until its multiplicity reaches `degree`
+/// (Piegl & Tiller A5.1). Preserves the rational curve identically while splitting its control
+/// polygon at `t` so sub-intervals have exact, non-overlapping convex hulls.
+fn insert_knot_to_degree(
+    knots: &mut Vec<f64>,
+    rows: &mut Vec<Vec<[f64; 4]>>,
+    degree: usize,
+    t: f64,
+) {
+    let n = rows.len();
+    if n <= degree || knots.len() != n + degree + 1 {
+        return;
+    }
+    let lo = knots[degree];
+    let hi = knots[n];
+    let span = (hi - lo).abs();
+    if span <= 0.0 || t <= lo + 1e-12 * span || t >= hi - 1e-12 * span {
+        return;
+    }
+    // Snap to an existing knot within 1e-12 * span so we never create a degenerate zero-width span.
+    let snap = 1e-12 * span;
+    let t = knots
+        .iter()
+        .copied()
+        .find(|&k| (k - t).abs() <= snap)
+        .unwrap_or(t);
+    let existing = knots.iter().filter(|&&k| k == t).count();
+    let needed = degree.saturating_sub(existing);
+    if needed == 0 {
+        return;
+    }
+    let cols = rows[0].len();
+    for _ in 0..needed {
+        let cur_n = rows.len();
+        let k = find_span(knots, degree, cur_n, t);
+        let mut next_rows = Vec::with_capacity(cur_n + 1);
+        for row in &rows[..=k - degree] {
+            next_rows.push(row.clone());
+        }
+        for i in (k - degree + 1)..=k {
+            let denom = knots[i + degree] - knots[i];
+            let alpha = if denom > 0.0 {
+                ((t - knots[i]) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let one_minus = 1.0 - alpha;
+            let mut blended = Vec::with_capacity(cols);
+            for j in 0..cols {
+                let a = rows[i - 1][j];
+                let b = rows[i][j];
+                blended.push([
+                    one_minus * a[0] + alpha * b[0],
+                    one_minus * a[1] + alpha * b[1],
+                    one_minus * a[2] + alpha * b[2],
+                    one_minus * a[3] + alpha * b[3],
+                ]);
+            }
+            next_rows.push(blended);
+        }
+        for row in &rows[k..] {
+            next_rows.push(row.clone());
+        }
+        *rows = next_rows;
+        knots.insert(k + 1, t);
+    }
+}
+
+/// Produce an equivalent `NurbsSurface` with `u_splits` and `v_splits` inserted up to `C^0`
+/// multiplicity (`degree_u` / `degree_v`) via exact homogeneous Boehm knot insertion.
 ///
-/// Because `evaluate` clamps parameters into `surface.domain()` and rational B-splines with
-/// positive weights satisfy the convex-hull property on every knot span, the box of all control
-/// points whose basis support overlaps the clamped parameter rectangle strictly encloses every
-/// surface point in that rectangle, including interior bulges between sampling stations.
-pub(crate) fn active_control_bounds(
+/// Subpatch bounding volumes (`active_control_bounds` / `active_control_obb`) evaluated on the
+/// refined surface remain 100% mathematically conservative while eliminating span leakage across
+/// grid boundaries (e.g. single-span degree-1 ruled wings).
+pub(crate) fn refine_for_grid(
     surface: &NurbsSurface,
-    u_range: (f64, f64),
-    v_range: (f64, f64),
-) -> Option<crate::spatial::Aabb3> {
+    u_splits: &[f64],
+    v_splits: &[f64],
+) -> Option<NurbsSurface> {
     let n_u = surface.control.len();
     let n_v = surface.control.first().map_or(0, Vec::len);
     if n_u == 0
@@ -331,6 +408,102 @@ pub(crate) fn active_control_bounds(
         || surface.knots_u.len() != n_u + surface.degree_u + 1
         || surface.knots_v.len() != n_v + surface.degree_v + 1
         || surface.weights.len() != n_u
+        || !surface
+            .knots_u
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+        || !surface
+            .knots_v
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+    {
+        return None;
+    }
+    let mut hom: Vec<Vec<[f64; 4]>> = Vec::with_capacity(n_u);
+    for i in 0..n_u {
+        if surface.control[i].len() != n_v || surface.weights[i].len() != n_v {
+            return None;
+        }
+        let mut row = Vec::with_capacity(n_v);
+        for j in 0..n_v {
+            let w = surface.weights[i][j];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+            let p = surface.control[i][j];
+            row.push([p.x * w, p.y * w, p.z * w, w]);
+        }
+        hom.push(row);
+    }
+
+    let mut knots_u = surface.knots_u.clone();
+    for &u in u_splits {
+        insert_knot_to_degree(&mut knots_u, &mut hom, surface.degree_u, u);
+    }
+
+    // Transpose to refine along v with the same 1D routine, then transpose back.
+    let cur_u = hom.len();
+    let mut hom_t: Vec<Vec<[f64; 4]>> = (0..n_v)
+        .map(|j| (0..cur_u).map(|i| hom[i][j]).collect())
+        .collect();
+    let mut knots_v = surface.knots_v.clone();
+    for &v in v_splits {
+        insert_knot_to_degree(&mut knots_v, &mut hom_t, surface.degree_v, v);
+    }
+
+    let final_v = hom_t.len();
+    let mut control = Vec::with_capacity(cur_u);
+    let mut weights = Vec::with_capacity(cur_u);
+    for i in 0..cur_u {
+        let mut c_row = Vec::with_capacity(final_v);
+        let mut w_row = Vec::with_capacity(final_v);
+        for row_v in &hom_t {
+            let h = row_v[i];
+            let w = h[3];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+            c_row.push(Point3::new(h[0] / w, h[1] / w, h[2] / w));
+            w_row.push(w);
+        }
+        control.push(c_row);
+        weights.push(w_row);
+    }
+    Some(NurbsSurface {
+        degree_u: surface.degree_u,
+        degree_v: surface.degree_v,
+        control,
+        weights,
+        knots_u,
+        knots_v,
+    })
+}
+
+/// Active control-point index ranges `((i_lo, i_hi), (j_lo, j_hi))` whose basis support overlaps
+/// the clamped `u_range × v_range`, verified to have valid knot vectors and strictly positive
+/// finite weights so the NURBS convex-hull property holds unconditionally.
+fn active_control_range(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+) -> Option<((usize, usize), (usize, usize))> {
+    let n_u = surface.control.len();
+    let n_v = surface.control.first().map_or(0, Vec::len);
+    if n_u == 0
+        || n_v == 0
+        || surface.degree_u >= n_u
+        || surface.degree_v >= n_v
+        || surface.knots_u.len() != n_u + surface.degree_u + 1
+        || surface.knots_v.len() != n_v + surface.degree_v + 1
+        || surface.weights.len() != n_u
+        || !surface
+            .knots_u
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+        || !surface
+            .knots_v
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
     {
         return None;
     }
@@ -343,28 +516,58 @@ pub(crate) fn active_control_bounds(
         v_range.0.min(v_range.1).clamp(dom_v[0], dom_v[1]),
         v_range.0.max(v_range.1).clamp(dom_v[0], dom_v[1]),
     );
+    // When `t_hi > t_lo` lands on a knot of multiplicity <= degree, the last span strictly inside
+    // `[t_lo, t_hi]` already bounds the continuous limit at `t_hi` without leaking into the next
+    // subpatch. Only if a knot has discontinuous multiplicity > degree do we fall back to `find_span`.
+    let span_hi_for = |knots: &[f64], degree: usize, count: usize, lo: f64, hi: f64| -> usize {
+        if hi > lo
+            && let Some(idx) = knots[degree..count].iter().rposition(|&k| k < hi)
+        {
+            let span = degree + idx;
+            if knots.get(span + 1 + degree).copied() != Some(hi) {
+                return span;
+            }
+        }
+        find_span(knots, degree, count, hi)
+    };
     let span_u_lo = find_span(&surface.knots_u, surface.degree_u, n_u, u_lo);
-    let span_u_hi = find_span(&surface.knots_u, surface.degree_u, n_u, u_hi);
+    let span_u_hi = span_hi_for(&surface.knots_u, surface.degree_u, n_u, u_lo, u_hi);
     let span_v_lo = find_span(&surface.knots_v, surface.degree_v, n_v, v_lo);
-    let span_v_hi = find_span(&surface.knots_v, surface.degree_v, n_v, v_hi);
+    let span_v_hi = span_hi_for(&surface.knots_v, surface.degree_v, n_v, v_lo, v_hi);
     let i_lo = span_u_lo.saturating_sub(surface.degree_u);
     let i_hi = span_u_hi.min(n_u - 1);
     let j_lo = span_v_lo.saturating_sub(surface.degree_v);
     let j_hi = span_v_hi.min(n_v - 1);
-    let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for i in i_lo..=i_hi {
-        let row = &surface.control[i];
-        let w_row = &surface.weights[i];
-        if row.len() != n_v || w_row.len() != n_v {
+        if surface.control[i].len() != n_v || surface.weights[i].len() != n_v {
             return None;
         }
         for j in j_lo..=j_hi {
-            let w = w_row[j];
+            let w = surface.weights[i][j];
             if !w.is_finite() || w <= 0.0 {
                 return None;
             }
-            let pt = row[j];
+        }
+    }
+    Some(((i_lo, i_hi), (j_lo, j_hi)))
+}
+
+/// Conservative axis-aligned bounding box of `surface` over `u_range × v_range`.
+///
+/// Because `evaluate` clamps parameters into `surface.domain()` and rational B-splines with
+/// positive weights satisfy the convex-hull property on every knot span, the box of all control
+/// points whose basis support overlaps the clamped parameter rectangle strictly encloses every
+/// surface point in that rectangle, including interior bulges between sampling stations.
+pub(crate) fn active_control_bounds(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+) -> Option<crate::spatial::Aabb3> {
+    let ((i_lo, i_hi), (j_lo, j_hi)) = active_control_range(surface, u_range, v_range)?;
+    let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for row in &surface.control[i_lo..=i_hi] {
+        for pt in &row[j_lo..=j_hi] {
             min = Point3::new(min.x.min(pt.x), min.y.min(pt.y), min.z.min(pt.z));
             max = Point3::new(max.x.max(pt.x), max.y.max(pt.y), max.z.max(pt.z));
         }
@@ -372,6 +575,46 @@ pub(crate) fn active_control_bounds(
     min.x
         .is_finite()
         .then(|| crate::spatial::Aabb3::new(min, max))
+}
+
+/// Conservative oriented bounding box of `surface` over `u_range × v_range` in `axes`.
+///
+/// Every surface point is a convex combination of active control points, so projecting the active
+/// control points onto any orthonormal frame yields a mathematically conservative tight slab.
+pub(crate) fn active_control_obb(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+    origin: Point3,
+    axes: [Vector3; 3],
+    pad: f64,
+) -> Option<ControlObb> {
+    let ((i_lo, i_hi), (j_lo, j_hi)) = active_control_range(surface, u_range, v_range)?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for row in &surface.control[i_lo..=i_hi] {
+        for &pt in &row[j_lo..=j_hi] {
+            let d = pt - origin;
+            for k in 0..3 {
+                let proj = d.dot(axes[k]);
+                min[k] = min[k].min(proj);
+                max[k] = max[k].max(proj);
+            }
+        }
+    }
+    if !min[0].is_finite() {
+        return None;
+    }
+    for k in 0..3 {
+        min[k] -= pad;
+        max[k] += pad;
+    }
+    Some(ControlObb {
+        origin,
+        axes,
+        min,
+        max,
+    })
 }
 
 /// (Span, start, half-width) for Gauss integration in native knot space.
