@@ -793,6 +793,9 @@ impl Workbench {
             "focus:params:tab:configs" => {
                 self.focus_params_tab = FocusParamsTab::Configs;
             }
+            "focus:rail:custom_params" => {
+                self.open_focus_custom_feature_params();
+            }
             "workspace:parameters" | "focus:parameters:close" => {
                 self.start = false;
                 let will_open = if self.workspace.focus {
@@ -963,5 +966,18 @@ impl Workbench {
         }
         self.ribbon_menu = None;
         true
+    }
+
+    pub(in crate::shell_nsh) fn open_focus_custom_feature_params(&mut self) {
+        self.start = false;
+        self.close_focus_popovers();
+        self.dismiss_focus_task_card();
+        self.close_focus_drawer();
+        self.workspace.agent_bar_expanded = false;
+        self.workspace.agent_bar_refine = false;
+        self.tabs[self.active].panels.pin_mode = false;
+        self.focus_params_tab = FocusParamsTab::Params;
+        self.workspace.focus = true;
+        self.workspace.focus_parameters = true;
     }
 }

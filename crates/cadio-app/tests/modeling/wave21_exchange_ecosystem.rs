@@ -143,6 +143,7 @@ fn wave21_scoped_commands_schemas_and_channel_path_policy() {
         "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_svg",
+        "doc.register_custom_feature",
         "design.open",
         "design.add",
         "design.append",

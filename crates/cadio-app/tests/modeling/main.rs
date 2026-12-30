@@ -11,6 +11,7 @@ mod class_a_surfacing;
 mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;
+mod custom_feature_packages;
 mod custom_features;
 mod drawing_import;
 mod drawing_polish;

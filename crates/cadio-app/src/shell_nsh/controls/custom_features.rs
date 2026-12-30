@@ -17,10 +17,7 @@ pub(super) fn inspector_panel(w: Window) -> View {
             let doc = s.session();
             let selected = doc.selected_feature_id()?;
             let inst = doc.custom_feature_owner(selected)?.clone();
-            let schema = doc
-                .custom_feature_registry()
-                .get(&inst.type_id)
-                .map(|f| f.schema());
+            let schema = doc.custom_feature_schema(&inst.type_id);
             let friendly_targets: BTreeMap<String, String> = doc
                 .custom_features()
                 .iter()

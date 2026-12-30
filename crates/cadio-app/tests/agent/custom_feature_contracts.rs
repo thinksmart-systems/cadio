@@ -3,6 +3,23 @@ use serde_json::json;
 
 use super::command_contract_matrix::{ContractSpec, SeedKind, UndoContract};
 
+const SAMPLE_DSL_PACKAGE: &str = r#"//! @cadio-feature
+//! type_id: cadio.test/matrix_block
+//! version: 1.0.0
+//! display_name: Matrix Block
+//! category: test
+//! summary: Minimal open-source .rs DSL custom feature for contract matrix verification.
+//!
+//! @param width | Width | length | min=4 | max=100 | default=20 | unit=mm
+
+#[param(range = 4.0..=100.0)]
+const width: f64 = 20.0;
+
+pub fn matrix_block() -> Part {
+    Part::new("matrix_block").box_("body", mm(width), mm(12.0), mm(4.0), mm(4.0))
+}
+"#;
+
 pub(super) fn seed(registry: &Registry, session: &mut Session) {
     let ui = UiSnapshot::default();
     let _ = registry.call(
@@ -21,8 +38,28 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             undo: UndoContract::ReadOnly,
             valid_params: |_| json!({}),
             invalid_params: |_| json!({ "unknown": true }),
-            expect_result_keys: &["features"],
-            result_check: Some(|r| r["features"].as_array().is_some_and(|arr| !arr.is_empty())),
+            expect_result_keys: &["features", "packages"],
+            result_check: Some(|r| {
+                r["features"].as_array().is_some_and(|arr| !arr.is_empty())
+                    && r["packages"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|p| p["runtime"] == json!("dsl")))
+                    && r["packages"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|p| p["runtime"] == json!("wasm")))
+            }),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
+            id: "doc.register_custom_feature",
+            seed: SeedKind::Empty,
+            undo: UndoContract::NaUiOrStaging,
+            valid_params: |_| json!({ "source": SAMPLE_DSL_PACKAGE }),
+            invalid_params: |_| json!({}),
+            expect_result_keys: &["type_id", "version", "display_name", "runtime", "sha256"],
+            result_check: Some(|r| {
+                r["type_id"] == json!("cadio.test/matrix_block") && r["runtime"] == json!("dsl")
+            }),
             needs_allow_paths: false,
         },
         ContractSpec {

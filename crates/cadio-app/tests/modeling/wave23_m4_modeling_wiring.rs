@@ -132,6 +132,7 @@ fn m4_schemas_are_closed_path_free_and_preserve_scoped_commands() {
         "doc.open",
         "doc.patch",
         "doc.recover",
+        "doc.register_custom_feature",
         "doc.save",
         "observe.review_sheet",
         "view.material",

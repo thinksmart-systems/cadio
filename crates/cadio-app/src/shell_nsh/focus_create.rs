@@ -7,9 +7,12 @@
 //! - Quiet horizontal empty-document starter strip floating above the resting Agent Bar when
 //!   the active document has 0 solid bodies.
 
+use cadio_model::CustomFeatureParamKind;
 use nsh_core::{PointerEvents, prelude::*};
 use nsh_ui_sdk::{ButtonPartsConfig, PopoverPartsConfig, use_button_parts, use_popover_parts};
 use serde_json::{Value, json};
+
+use crate::plugins::PackageRuntime;
 
 use super::controls::{Window, named, pane};
 use super::state::Workbench;
@@ -23,6 +26,14 @@ struct CreateAction {
     params: Value,
     enabled: bool,
     divider_before: bool,
+}
+
+#[derive(Clone)]
+struct CustomFeatureCreateAction {
+    type_id: String,
+    label: String,
+    runtime_badge: &'static str,
+    enabled: bool,
 }
 
 fn create_actions(wb: &Workbench) -> Vec<CreateAction> {
@@ -143,6 +154,47 @@ fn more_shape_actions(wb: &Workbench) -> Vec<CreateAction> {
             },
         )
         .collect()
+}
+
+fn custom_feature_actions(wb: &Workbench) -> Vec<CustomFeatureCreateAction> {
+    let session = wb.session();
+    let mut items: Vec<(u8, String, CustomFeatureCreateAction)> = session
+        .list_custom_feature_schemas()
+        .into_iter()
+        .filter(|schema| {
+            // Standalone custom features can be inserted with one click on an empty document.
+            !schema.params.iter().any(|p| {
+                p.kind == CustomFeatureParamKind::BodyRef
+                    && p.default.as_str().unwrap_or_default().is_empty()
+                    && !p.label.to_ascii_lowercase().contains("optional")
+            })
+        })
+        .map(|schema| {
+            let runtime = session
+                .custom_feature_runtime(&schema.type_id)
+                .unwrap_or(PackageRuntime::Builtin);
+            let order = match runtime {
+                PackageRuntime::Dsl => 0,
+                PackageRuntime::Wasm => 1,
+                PackageRuntime::Builtin => 2,
+            };
+            let params = json!({"type_id": schema.type_id, "params": {}});
+            let enabled = wb.control_available("doc.apply_custom_feature", Some(&params));
+            let sort_key = schema.display_name.clone();
+            (
+                order,
+                sort_key,
+                CustomFeatureCreateAction {
+                    type_id: schema.type_id,
+                    label: schema.display_name,
+                    runtime_badge: runtime.badge(),
+                    enabled,
+                },
+            )
+        })
+        .collect();
+    items.sort_by(|a, b| (a.0, &a.1, &a.2.type_id).cmp(&(b.0, &b.1, &b.2.type_id)));
+    items.into_iter().map(|(_, _, action)| action).collect()
 }
 
 /// Whether the active document currently contains at least one non-suppressed solid body feature.
@@ -337,6 +389,105 @@ fn popover_row(w: Window, action: CreateAction, more_open: Signal<bool>, compact
     )
 }
 
+fn custom_feature_row(
+    w: Window,
+    action: CustomFeatureCreateAction,
+    more_open: Signal<bool>,
+) -> View {
+    let t = w.colors();
+    let name = format!("focus:create:cf:{}", action.type_id);
+    let params = json!({"type_id": action.type_id, "params": {}});
+    let enabled = action.enabled;
+    let parts = use_button_parts(
+        ButtonPartsConfig::new(format!("cadio.{name}"), action.label.clone(), {
+            let params = params.clone();
+            move || {
+                if !enabled {
+                    return Err("action unavailable".into());
+                }
+                let _ = more_open.try_set(false);
+                w.workbench_event(|s| {
+                    s.focus_create = false;
+                    Ok(())
+                });
+                w.run("doc.apply_custom_feature", params.clone())?;
+                w.workbench_event(|s| {
+                    if let Some(inst_id) =
+                        s.session().custom_features().last().map(|c| c.id.clone())
+                        && let Some(primary) = s.session().custom_feature_primary_output(&inst_id)
+                        && let Some(pick) = s.session().pick_entity(&primary)
+                    {
+                        s.session_mut().view_mut().selection_mut().hover(Some(pick));
+                        s.session_mut().view_mut().selection_mut().click(false);
+                    }
+                    s.open_focus_custom_feature_params();
+                    Ok(())
+                });
+                Ok(())
+            }
+        })
+        .disabled_fn(move || !enabled),
+    );
+    let row = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .w_full()
+        .h(px(26.))
+        .px(px(10.))
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(move |v| {
+            if enabled {
+                v.bg(crate::theme::nsh::secondary)
+            } else {
+                v
+            }
+        })
+        .active(move |v| {
+            if enabled {
+                v.bg(crate::theme::nsh::pressed)
+            } else {
+                v
+            }
+        })
+        .opacity(if enabled { 1.0_f32 } else { 0.5_f32 })
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .child(
+            text(action.label)
+                .truncate()
+                .min_w_0()
+                .text_size(px(t.text_caption))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if enabled {
+                        crate::theme::nsh::foreground()
+                    } else {
+                        crate::theme::nsh::dim()
+                    }
+                }),
+        )
+        .child(
+            text(action.runtime_badge)
+                .flex_shrink_0()
+                .font_family("monospace")
+                .text_size(px(t.text_micro))
+                .text_color(crate::theme::nsh::muted_foreground),
+        );
+    named(
+        w,
+        name,
+        Some("doc.apply_custom_feature".to_owned()),
+        Some(params),
+        parts.bind_trigger(row),
+    )
+}
+
 fn chevron_icon(expanded: bool, color: crate::theme::Rgba) -> View {
     let markup = if expanded {
         crate::icons::FocusIcon::ChevronDown.markup(color)
@@ -436,15 +587,23 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         }
         let expanded = more_open.get();
         let t = w.colors();
-        let popover_w = 180.0_f32;
-        let collapsed_h = 160.0_f32;
-        let expanded_natural_h = 356.0_f32;
+        let actions = w.read(create_actions);
+        let custom_features = w.read(custom_feature_actions);
+        let cf_section_h = if custom_features.is_empty() {
+            0.0_f32
+        } else {
+            28.0 + (custom_features.len() as f32) * 26.0
+        };
+        let popover_w = 196.0_f32;
+        let max_compact_h = 368.0_f32;
+        let collapsed_h = 162.0_f32 + cf_section_h;
+        let expanded_natural_h = 351.0_f32 + cf_section_h;
         let (x, y, max_popover_h) = w.read(|s| {
             let vp_h = s.session().view().viewport().height;
             let avail_h = if vp_h > 32.0 {
-                (vp_h - 16.0).max(120.0)
+                (vp_h - 16.0).max(120.0).min(max_compact_h)
             } else {
-                expanded_natural_h
+                max_compact_h
             };
             let target_h = if expanded {
                 expanded_natural_h.min(avail_h)
@@ -476,13 +635,56 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 });
             (px_x, px_y, avail_h)
         });
-        let actions = w.read(create_actions);
         let divider = || {
             view()
                 .w_full()
                 .h(px(1.))
                 .my(px(3.))
                 .bg(crate::theme::nsh::border)
+        };
+        let mut body = view().flex().flex_col().w_full().pb(px(2.));
+        for action in actions {
+            if action.divider_before {
+                body = body.child(divider());
+            }
+            body = body.child(popover_row(w, action, more_open, false));
+        }
+        body = body
+            .child(divider())
+            .child(more_toggle_row(w, more_open, expanded));
+        if expanded {
+            let shapes = w.read(more_shape_actions);
+            body = body.child(divider());
+            for action in shapes {
+                if action.divider_before {
+                    body = body.child(divider());
+                }
+                body = body.child(popover_row(w, action, more_open, true));
+            }
+        }
+        if !custom_features.is_empty() {
+            body = body.child(divider()).child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(20.))
+                    .px(px(10.))
+                    .child(
+                        text("Custom features")
+                            .text_size(px(t.text_micro))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(crate::theme::nsh::muted_foreground),
+                    ),
+            );
+            for cf in custom_features {
+                body = body.child(custom_feature_row(w, cf, more_open));
+            }
+        }
+        let natural_h = if expanded {
+            expanded_natural_h
+        } else {
+            collapsed_h
         };
         let mut menu = view()
             .absolute()
@@ -498,25 +700,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
             .bg(crate::theme::nsh::card)
             .border(px(1.))
             .border_color(crate::theme::nsh::border);
-        if expanded && max_popover_h < 256.0 {
-            let shapes = w.read(more_shape_actions);
-            let mut body = view().flex().flex_col().w_full().pb(px(2.));
-            for action in actions {
-                if action.divider_before {
-                    body = body.child(divider());
-                }
-                body = body.child(popover_row(w, action, more_open, false));
-            }
-            body = body
-                .child(divider())
-                .child(more_toggle_row(w, more_open, expanded))
-                .child(divider());
-            for action in shapes {
-                if action.divider_before {
-                    body = body.child(divider());
-                }
-                body = body.child(popover_row(w, action, more_open, true));
-            }
+        if natural_h > max_popover_h - 8.0 {
             menu = menu.child(
                 scroll()
                     .max_h(px((max_popover_h - 8.0).max(64.0)))
@@ -524,29 +708,7 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                     .child(body),
             );
         } else {
-            for action in actions {
-                if action.divider_before {
-                    menu = menu.child(divider());
-                }
-                menu = menu.child(popover_row(w, action, more_open, false));
-            }
-            menu = menu
-                .child(divider())
-                .child(more_toggle_row(w, more_open, expanded));
-            if expanded {
-                let shapes = w.read(more_shape_actions);
-                let mut extra = view().flex().flex_col().w_full().pb(px(2.));
-                for action in shapes {
-                    if action.divider_before {
-                        extra = extra.child(divider());
-                    }
-                    extra = extra.child(popover_row(w, action, more_open, true));
-                }
-                let scroll_max_h = (max_popover_h - collapsed_h - 10.0).max(48.0);
-                menu = menu
-                    .child(divider())
-                    .child(scroll().max_h(px(scroll_max_h)).min_h(px(0.)).child(extra));
-            }
+            menu = menu.child(body);
         }
         let card = popover.bind_content(menu);
         view()

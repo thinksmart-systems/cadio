@@ -348,6 +348,7 @@ fn the_scoped_commands_are_the_reviewed_ones() {
         "doc.import_drawing",
         "doc.import_dxf",
         "doc.import_svg",
+        "doc.register_custom_feature",
         "design.open",
         "design.add",
         "design.append",
