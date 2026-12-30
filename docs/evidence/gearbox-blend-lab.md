@@ -1,7 +1,7 @@
 # Gearbox Blend Lab — Independent Evidence Report (`blend-lab-v2`)
 
 This report records the reproducible offline evaluation for
-[`openspec/changes/evaluate-blend-intent/`](../../openspec/changes/evaluate-blend-intent/proposal.md)
+[`openspec/changes/archive/2026-12-31-evaluate-blend-intent/`](../../openspec/changes/archive/2026-12-31-evaluate-blend-intent/proposal.md)
 across the original parametric gearbox housing, frozen tolerances and budget, extended geometric
 evidence, three competing blend strategies (`one_shot`, `bounded_search`, `joint_overlap`),
 pinned external STEP unseen holdout families, and the standalone native Rust vs.

@@ -249,7 +249,7 @@ A cellular Boolean SHALL NOT weld coedges from one operand onto an already-close
 
 ### Requirement: Plate cutting supports blind cylindrical pockets uniformly
 
-`boolean::cut` and `boolean::cut_journalled` SHALL support blind cylindrical pockets on unmodified rectangular plates consistently with previously drilled plates and `fuse::general_fuse` removal, producing closed validated solids with exact analytic volumes. Documented plate-drilling admission refusals (non-cylinder tool, outside tool, side-wall tangency or exit, cap-coincident end, and unsupported surface pairs) SHALL remain unchanged.
+`boolean::cut` and `boolean::cut_journalled` SHALL support blind cylindrical pockets on unmodified rectangular plates consistently with previously drilled plates and `fuse::general_fuse` removal, producing closed validated solids with exact analytic volumes. Documented plate-drilling admission refusals (non-cylinder tool, outside tool, side-wall tangency or exit, and unsupported surface pairs) SHALL remain unchanged.
 
 #### Scenario: Blind cylindrical pockets succeed on pristine and modified plates
 
@@ -261,6 +261,12 @@ A cellular Boolean SHALL NOT weld coedges from one operand onto an already-close
 
 - **WHEN** `cut` is invoked on a pristine rectangular plate with a non-cylinder box tool, an outside tool that removes nothing, a tool tangent to a side wall, or a conical tool outside the intersection closure
 - **THEN** the kernel refuses with the documented typed `KernelError::Unsupported` reason without altering existing admission contracts
+
+#### Scenario: A finite drill ends on a plate cap
+
+- **WHEN** an admitted cylindrical tool ends on either or both plate caps and removes material
+- **THEN** the cut SHALL produce the same validated body and topology journal as cellular removal of the actual finite tool
+- **AND** a tool that only touches a cap from outside SHALL be refused as removing no material
 
 ### Requirement: Single-part linear-elastic stress estimation is deterministic and explicitly scoped as early-warning only
 
@@ -697,3 +703,39 @@ independently of operand order.
 - **WHEN** a third solid contains both tangent solids in a many-body union
 - **THEN** the union preserves the enclosing solid and its volume
 - **AND** a third solid wholly inside the shaft leaves the exposed pinch subject to refusal
+
+### Requirement: A blend evaluation separates construction from intent
+
+An evaluation SHALL record the request, units, hard limits, adjustable targets
+and tolerance before solving. It SHALL report solid validity, measured deviations
+and any unmeasured requirement separately. A strict rolling-ball fillet SHALL
+require the specified radius and contact on the specified supports within
+tolerance. A design blend MAY move contacts only within declared freedoms and
+SHALL report the adjustment. A sampled check SHALL state its coverage.
+
+#### Scenario: Rollover changes the effective radius
+
+- **WHEN** a kernel builds a closed 1 mm full round for a strict 2.5 mm request with a 0.001 mm tolerance
+- **THEN** construction succeeds and the radius requirement fails with the measured deviation, even if the display mesh is closed
+
+#### Scenario: A protected flange moves
+
+- **WHEN** a design blend may vary its width but displaces the mounting face beyond its declared tolerance
+- **THEN** the candidate fails the protected-face check even if both seams meet their continuity target
+
+### Requirement: Comparisons preserve the problem and the denominator
+
+The evaluator SHALL keep one outcome per scheduled case and strategy, including
+unavailable inputs, refusals, failures and budget exhaustion. It SHALL score
+only like contracts together and SHALL require independent checks and
+deterministic replay before accepting a candidate for review.
+
+#### Scenario: Only the second order builds
+
+- **WHEN** the first operation order fails and the second meets all requirements
+- **THEN** the search has one successful case with two recorded attempts and the selected recipe replays without search
+
+#### Scenario: Imported topology cannot identify the requested edge
+
+- **WHEN** STEP import succeeds but the benchmark's selector is ambiguous
+- **THEN** report the import outcome and the unresolved selection, keeping the case in the scheduled count without awarding a blend pass

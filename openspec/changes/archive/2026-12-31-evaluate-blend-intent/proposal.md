@@ -1,7 +1,7 @@
 ## Why
 
 A valid solid can violate a dimension. On the 2 mm stock in
-[Blend Lab](../../../docs/product/blend-lab.md), a requested 2.5 mm rollover
+[Blend Lab](../../../../docs/product/blend-lab.md), a requested 2.5 mm rollover
 produces a 1 mm full round. This may be a useful design choice. An agent
 needs to distinguish that choice from satisfying a specified tool radius.
 
