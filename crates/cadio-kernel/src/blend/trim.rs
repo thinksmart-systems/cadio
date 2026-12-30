@@ -213,13 +213,65 @@ impl<'a> Cutter<'a> {
                 });
             };
             let slack = self.sink.tolerance.linear() * 8.0;
-            if crate::validate::distance_to_curve(curve, point) > slack
-                || frame.height(point).abs() > slack
-            {
+            if frame.height(point).abs() > slack {
                 return Err(refuse(
                     "a face beside the blend is not square to the edge it ends on, so the trim \
                      would land off it",
                 ));
+            }
+            if crate::validate::distance_to_curve(curve, point) > slack {
+                // A concave blend grows the transverse end face it meets, extending a straight
+                // boundary edge collinearly across the adjacent support face (`other`) whenever
+                // the extension stays strictly inside `other`.
+                let concave_collinear_extend = self.model.knots.get(&vertex)
+                    == Some(&Knot::Terminal)
+                    && self
+                        .crossing(vertex)
+                        .ok()
+                        .is_some_and(|pos| !self.plans[pos].convex)
+                    && match curve {
+                        CurveDef::Line {
+                            origin,
+                            direction,
+                            length,
+                        } => direction.normalized().is_some_and(|dir| {
+                            let span = Vector3::from(point) - Vector3::from(*origin);
+                            let off_line = (span - dir * span.dot(dir)).length();
+                            off_line <= slack
+                                && self.point_of(vertex).ok().is_some_and(|v_pt| {
+                                    let t_v = (v_pt - *origin).dot(dir);
+                                    let t_p = (point - *origin).dot(dir);
+                                    let extends_outward = (t_v <= 0.5 * *length && t_p < t_v)
+                                        || (t_v >= 0.5 * *length && t_p > t_v);
+                                    extends_outward
+                                        && self
+                                            .model
+                                            .frames
+                                            .get(&other.value())
+                                            .copied()
+                                            .is_some_and(|other_frame| {
+                                                let seg_slack = self.sink.tolerance.linear() * 16.0;
+                                                [0.25_f64, 0.5, 0.75, 1.0].iter().all(|&s| {
+                                                    let sample = v_pt + (point - v_pt) * s;
+                                                    inside_face(
+                                                        self.body,
+                                                        other,
+                                                        other_frame,
+                                                        sample,
+                                                        seg_slack,
+                                                    )
+                                                })
+                                            })
+                                })
+                        }),
+                        _ => false,
+                    };
+                if !concave_collinear_extend {
+                    return Err(refuse(
+                        "a face beside the blend is not square to the edge it ends on, so the trim \
+                         would land off it",
+                    ));
+                }
             }
             return Ok(point);
         };

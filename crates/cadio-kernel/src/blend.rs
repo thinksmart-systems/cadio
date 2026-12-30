@@ -105,7 +105,7 @@ use patches::{
     extrapolate_surface_if_low_span, fit_uniform_cubic, g1_hermite_coons_patch, line_between,
     uniform_cubic_knots,
 };
-use periodic::split_periodic_cyl_face;
+use periodic::split_periodic_face;
 use plan::{
     Corner, Knot, Model, Plan, TangentCap, cross_in_frame, inside_face, inward_of, model, plan_of,
     trim_point,
@@ -121,7 +121,7 @@ use ribbon::{
     solve_ribbon_data_with_continuity,
 };
 use rims::{rims, split_tangent_seam_faces};
-use rolling_ball::{PartedRibbon, part_ribbon};
+use rolling_ball::{AnalyticCyl, PartedRibbon, part_ribbon, try_analytic_cyl_end_arcs};
 use ruled::{Cutter, Piece, PieceUse, Sink, loop_domain, ruled, wind_outward};
 pub use setback::VertexEdgeSetback;
 use setback::{finalize_blend_body, vertex_setback_blend, vertex_setback_blend_per_edge};

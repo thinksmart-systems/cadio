@@ -578,7 +578,7 @@ fn rim(
     let wall_vertex = place(seam, rim_radius, height);
     let plane_vertex = place(seam, ball_radius, 0.0);
     let group_set: BTreeSet<u64> = group.iter().map(|eid| eid.value()).collect();
-    let multi_wall_rim = walls.len() > 1;
+    let split_panel_rim = walls.len() > 1 || group.len() > 1;
     if old_vertices.len() > 1 {
         let mut attached: BTreeSet<u64> = BTreeSet::new();
         for edge in &body.edges {
@@ -592,7 +592,7 @@ fn rim(
             if !touches_old {
                 continue;
             }
-            if multi_wall_rim {
+            if split_panel_rim {
                 let edge_faces = index.faces_of_edge(edge.id);
                 if edge_faces.is_empty()
                     || !edge_faces.iter().all(|f| wall_seen.contains(&f.value()))
@@ -610,7 +610,7 @@ fn rim(
                 }
             }
         }
-        if !multi_wall_rim
+        if !split_panel_rim
             && (attached.len() > 1 || attached.iter().any(|v| *v != old_vertex.value()))
         {
             return Err(refuse(
@@ -693,7 +693,7 @@ fn rim(
     };
     let mut occupants: Vec<Vec<Face>> = vec![Vec::new(); body.shells.len()];
     let mut blend_shell = 0usize;
-    if !multi_wall_rim {
+    if !split_panel_rim {
         let wall_id = sink.vertex_at(wall_vertex);
         let plane_id = sink.vertex_at(plane_vertex);
         let wall_circle = sink.push_edge(

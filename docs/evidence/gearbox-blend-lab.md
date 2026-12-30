@@ -168,3 +168,48 @@ outside the Cadio workspace, compiled identically to native Rust (`x86_64-unknow
 
 1. **General geometric rules belong natively in `cadio-kernel`**: Trim-region overlap clustering (`cluster_overlapping_trim_regions`) transferred directly to unseen families (`100%` unseen design-blend met in `1` attempt vs `5` for search, `75%` unseen strict met) with zero marshalling overhead (`49.0 µs` direct vs `293.1 µs` Wasm batch — `6.0×` faster than full NURBS wire marshalling + Wasm solve) and full access to exact B-Rep topology.
 2. **Sandbox feasibility is proven if third-party solvers are needed later**: The experiment confirms that `#![forbid(unsafe_code)]` Rust compiles cleanly to `wasm32-unknown-unknown` with `0` ambient imports, `0.0 mm` IEEE-754 deviation, byte-identical replay, deterministic trap/OOM/timeout isolation, and `12×` fewer host calls under batched linear-memory marshalling. If Cadio later needs untrusted external design solvers, propose a dedicated sandboxed plugin-host ADR requiring: (a) explicit user opt-in (never auto-run on document open), (b) batched versioned linear-memory ABI with zero ambient I/O, (c) hard memory + fuel/deadline budgets, and (d) Cadio-owned entity identity, trimming, sewing, validation, and rule checking.
+
+---
+
+## 7. Phase 2 Kernel Fixes & Before-vs-After Evidence
+
+Phase 2 resolved all three real kernel blend failures documented in Section 5 inside `crates/cadio-kernel/src/blend/` without modifying the frozen manifest (`SHA-256: c4bcfaa45e62363e7fe336a0ee43b17fc480c84495bde6dbeb0b617bc4173168`), tolerances, budget, or scorer:
+
+1. **Vertical rib-to-boss junction (`gearbox_rib_to_boss_junction_strict_r1_50`)**:
+   - **Root cause**: `rolling_ball` retired the 4-face upper vertex `Vertex(523)` at `z = 14` where a surviving 4th edge (`Edge(609)` between rib top and upper boss wall) did not belong to either side face, leaving an `open loop` topology error, and approximated the straight parallel plane–cylinder fillet as NURBS.
+   - **Fix**: Preserved 4-face vertices carrying a surviving non-side-face edge via the setback triangular cap path (`rolling_ball.rs` + `stitch.rs`), and added closed-form `solve_analytic_parallel_plane_cylinder` + `try_analytic_cyl_end_arcs` for straight constant-radius plane–parallel-cylinder fillets.
+   - **Measured after**: `met` across **3/3** strategies in `1` attempt (`curved_faces = 1`, exact analytic `SurfaceDef::Cylinder`, `radius = [1.500000, 1.500000] mm`, `sampled = false`, `g0 = 1.42e-15 mm`, `g1 = 0.0°`, protected mounting/bore `0.0 / 0.0 mm`, `replay.identities_equal = true`, watertight mesh, and OCCT 7.9.3 STEP readback verified).
+2. **Split-circle boss rim (`gearbox_boss_rim_and_ribs_strict_r1_50` & `_design_r1_50`)**:
+   - **Root cause**: `rims::rim` only activated its multi-panel analytic torus path when `walls.len() > 1`, refusing a 2-arc split circular rim sitting on a single cylindrical boss wall with one seam edge and routing it to NURBS (`0.0042 mm` chord deviation, `g1 = 0.297°`).
+   - **Fix**: Generalized `rims::rim` (`split_panel_rim = walls.len() > 1 || group.len() > 1`) and `imported_fillet::is_closed_circular_rim` to handle split circular rims on single or multiple coaxial cylinder walls analytically.
+   - **Measured after**: `met` in **`1` attempt** under `joint_overlap` (`strict_fillet` and `design_blend`) and **`2` attempts** under `bounded_search` (`strict_fillet`) — `curved_faces = 4` (`2` analytic `SurfaceDef::Torus` panels + `2` rib cylinders), exact `radius = [1.500000, 1.500000] mm`, `sampled = false`, `g0 = 5.02e-15 mm`, `g1 = 1.21e-6°`, `land = 3.000000 mm`, protected mounting/bore `0.0 / 0.0 mm`, watertight mesh, and OCCT 7.9.3 STEP readback verified. (`one_shot` intentionally stays `mismatch` on mixed rim+ribs passed in a single call, preserving the mixed-cluster experimental contrast.)
+3. **Mid-face island ribs (`unseen_island_ribs_midface_strict_r1_50` & `unseen_island_ribs.step`)**:
+   - **Root cause**: Concave blends at terminal mid-face vertices lengthen the straight transverse boundary edge collinearly across the shared support floor, which `trim.rs` rejected using finite-segment curve distance.
+   - **Fix**: Permitted outward collinear line extension at concave terminal vertices in `blend::trim` when the extended segment stays strictly inside the adjacent planar support face, paired with `validate_rebuilt_planar_loops` in `blend::ruled` to refuse colliding or outer-boundary-escaping internal loops.
+   - **Measured after**: `met` across **3/3** strategies in `1` attempt (`curved_faces = 2`, exact analytic cylinders `[1.500000, 1.500000] mm`, `sampled = false`, `land = 2.000000 mm`, `g0 = 0.0 mm`, `g1 = 0.0°`, watertight mesh, deterministic replay, STEP round-trip, and OCCT 7.9.3 readback verified on imported `unseen_island_ribs.step`). Negative colliding (`r = 2.6 mm`) and boundary-escaping (`r = 8.0 mm`) island-rib trials are cleanly refused (`0` false acceptances).
+
+### 7.1 Frozen Suite Before-vs-After Summary (`just kernel-eval`, 96 Scheduled Evaluations)
+
+| Split · Contract · Control | Strategy | Phase 1 Met | Phase 2 Met | Phase 1 Family-Balanced | Phase 2 Family-Balanced | False Acceptances | Phase 2 Mean Attempts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dev` · `strict_fillet` · `nominal` | `one_shot` | `8 / 10` | **`9 / 10`** | `88.9%` | **`94.4%`** | `—` | `1.00` |
+| `dev` · `strict_fillet` · `nominal` | `bounded_search` | `8 / 10` | **`10 / 10`** | `88.9%` | **`100.0%`** | `—` | `1.10` |
+| `dev` · `strict_fillet` · `nominal` | `joint_overlap` | `8 / 10` | **`10 / 10`** | `88.9%` | **`100.0%`** | `—` | **`1.00`** |
+| `dev` · `strict_fillet` · `negative` | `joint_overlap` | `0 / 6` | `0 / 6` | `0.0%` | `0.0%` | **`0`** (`6/6` refused) | `1.00` |
+| `dev` · `design_blend` · `nominal` | `joint_overlap` | `5 / 5` | **`5 / 5`** | `100.0%` | **`100.0%`** | `—` | **`1.00`** |
+| `unseen` · `strict_fillet` · `nominal` | `one_shot` | `3 / 5` | **`4 / 5`** | `50.0%` | **`75.0%`** | `—` | `1.00` |
+| `unseen` · `strict_fillet` · `nominal` | `bounded_search` | `4 / 5` | **`5 / 5`** | `75.0%` | **`100.0%`** | `—` | `1.20` |
+| `unseen` · `strict_fillet` · `nominal` | `joint_overlap` | `4 / 5` | **`5 / 5`** | `75.0%` | **`100.0%`** | `—` | **`1.00`** |
+| `unseen` · `strict_fillet` · `negative` | `joint_overlap` | `0 / 3` | `0 / 3` | `0.0%` | `0.0%` | **`0`** (`3/3` refused) | `0.67` |
+| `unseen` · `design_blend` · `nominal` | `joint_overlap` | `3 / 3` | **`3 / 3`** | `100.0%` | **`100.0%`** | `—` | **`1.00`** |
+
+Passing candidates entering the separate `shape_reviews` queue increased from **`52`** to **`60`** (`+8`), with **`0` false acceptances** and **`0` regressions** across all 32 frozen cases.
+
+### 7.2 Bonus External STEP Toroidal Rim & Pre-Filleted Part Probes (`W16`, `W17`, `H02`)
+
+- **`W16` (`fixtures/exchange/wild-step/16_elbow_pipe_90deg.step`, bonus unlocked in `blend/`)**:
+  Added local torus surface-tolerance grading (`sync_blend_pcurves`) and exact non-periodic half-torus splitting (`split_periodic_torus_face` in `blend/periodic.rs`). **Both** circular torus–plane rims (`Edge(4)` and `Edge(6)`, `r = 0.5 mm`) now pass `validate()`, tessellate watertight (`is_closed = true`), reduce solid volume as expected, round-trip through Cadio STEP export/import, and pass live OCCT 7.9.3 `BRepCheck_Analyzer` + volume parity readback.
+- **`W17` (`fixtures/exchange/wild-step/17_hollow_elbow_tube.step`, bonus unlocked in `blend/`)**:
+  Combined `split_periodic_torus_face`, internal-hole loop preservation (`try_relimit_internal_hole_loop`), and untouched loop-sense preservation (`rebuild_subface`). **All 4** rims (`Edge(6)`, `Edge(7)`, `Edge(9)`, `Edge(11)`, `r = 0.5 mm`) now build and pass `validate()`; both outer rims (`Edge(6)`, `Edge(9)`) and inner bore rim `Edge(11)` tessellate watertight (`is_closed = true`) and pass live OCCT 7.9.3 STEP readback (`Edge(7)` on the reversed-sense planar cap validates cleanly, while its tessellation closure remains an open follow-up outside `blend/`).
+- **`H02` (`fixtures/exchange/open-hardware-step/02_so101_4040_base_mount.step`, honest open boundary)**:
+  All 6 remaining sharp edges (`Edge(387, 388, 423, 540, 543, 577)`) sit on short pre-filleted 5-sided NURBS/Cylinder junction faces (`Face(658, 668, 738, 753)`) where `face_split::split_face` (outside `crates/cadio-kernel/src/blend/`) refuses open-face parting relimitation at both `r = 0.15 mm` and `r = 0.30 mm`. Left honestly refused rather than violating module boundaries.
