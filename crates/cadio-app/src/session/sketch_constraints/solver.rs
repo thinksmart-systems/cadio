@@ -477,7 +477,49 @@ pub fn solve_mixed_system2(
                     ensure_line(&mut sys, &mut seg_lines, line, points, arcs),
                     arc_circles.get(&arc),
                 ) {
-                    let _ = sys.tangent_line_circle(lid, cid);
+                    // When the tangent line shares exactly one endpoint `shared_v` with the arc,
+                    // `PointOnCircle(shared_v, cid)` already holds. At exact tangency, the
+                    // `dist(center, line) - r = 0` residual has zero first derivative w.r.t. line
+                    // angle (its gradient matches `PointOnCircle(shared_v, cid)`), causing a
+                    // rank-deficient Jacobian. Enforcing `line ⊥ radius(center, shared_v)` is
+                    // geometrically equivalent (`|V - O| = r` and `L ⊥ OV` iff `dist(O, L) = r`)
+                    // while preserving full first-order rank and accurate DOF counting.
+                    let shared_vertex = sys
+                        .line(lid)
+                        .ok()
+                        .map(|l| l.endpoints())
+                        .zip(segment_vertex_indices(arc, points, arcs))
+                        .and_then(|((la, lb), (aa, ab))| {
+                            let a_shared = la == aa || la == ab;
+                            let b_shared = lb == aa || lb == ab;
+                            match (a_shared, b_shared) {
+                                (true, false) => Some(la),
+                                (false, true) => Some(lb),
+                                _ => None,
+                            }
+                        });
+                    if let Some(shared_v) = shared_vertex {
+                        let center_pt = if let Some(&pt_id) = circle_centers.get(&cid) {
+                            Some(pt_id)
+                        } else if let Ok(c_data) = sys.circle(cid)
+                            && let Ok(pt_id) = sys.add_point(c_data.cx, c_data.cy)
+                        {
+                            attach_circle_center(&mut sys, cid, pt_id);
+                            circle_centers.insert(cid, pt_id);
+                            Some(pt_id)
+                        } else {
+                            None
+                        };
+                        if let Some(center_pt) = center_pt
+                            && let Ok(rad_line) = sys.add_line(center_pt, shared_v)
+                        {
+                            let _ = sys.perpendicular(lid, rad_line);
+                        } else {
+                            had_non_finite = true;
+                        }
+                    } else {
+                        let _ = sys.tangent_line_circle(lid, cid);
+                    }
                 } else {
                     had_non_finite = true;
                 }

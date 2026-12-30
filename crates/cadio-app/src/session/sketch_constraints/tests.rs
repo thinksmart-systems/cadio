@@ -843,3 +843,37 @@ fn explicit_lines_angle_residual_uses_explicit_endpoints_not_contour_segments() 
     assert_eq!(report.status, ConstraintStatus::UnderConstrained(7));
     assert!(report.residual < 1e-9, "unexpected residual: {report:?}");
 }
+
+#[test]
+fn adjacent_tangents_on_both_arc_ends_stay_full_rank_and_reduce_dof() {
+    let mut pts = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(12.0, 0.0),
+        Point2::new(12.0, 6.0),
+        Point2::new(2.0, 6.0),
+    ];
+    let mut arcs = vec![(1, Point2::new(15.0, 3.0))];
+    let one_tangent = vec![
+        SketchConstraint::new(ConstraintKind::Fixed {
+            vertex: 0,
+            x: 0.0,
+            y: 0.0,
+        }),
+        SketchConstraint::new(ConstraintKind::Horizontal { segment: 0 }),
+        SketchConstraint::new(ConstraintKind::Tangent { line: 0, arc: 1 }),
+    ];
+    let before = solve_constraints(&mut pts, &mut arcs, &one_tangent, &[], None);
+    assert_eq!(before.status, ConstraintStatus::UnderConstrained(5));
+    assert!(before.redundant_constraints.is_empty());
+
+    let mut both_tangents = one_tangent;
+    both_tangents.push(SketchConstraint::new(ConstraintKind::Tangent {
+        line: 2,
+        arc: 1,
+    }));
+    let after = solve_constraints(&mut pts, &mut arcs, &both_tangents, &[], None);
+    assert_eq!(after.status, ConstraintStatus::UnderConstrained(4));
+    assert_eq!(after.rank, before.rank + 1);
+    assert!(after.redundant_constraints.is_empty());
+    assert!(after.residual < 1e-9, "unexpected residual: {after:?}");
+}

@@ -267,6 +267,17 @@ pub(super) fn overlay(w: Window) -> View {
             d.badges(v.camera(), v.viewport())
         })
     });
+    let live_cues = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            let Some(d) = s.sketch_draft() else {
+                return Vec::new();
+            };
+            w.camera_rev.get();
+            let v = s.session().view();
+            d.live_cue_badges(v.camera(), v.viewport())
+        })
+    });
     let dimension = computed(move || {
         w.changed.get();
         w.read(|s| {
@@ -339,6 +350,48 @@ pub(super) fn overlay(w: Window) -> View {
                         .absolute()
                         .left(px(badge.x + 4.))
                         .top(px(badge.y + 4.)),
+                );
+            }
+            for (idx, cue) in live_cues.get().into_iter().enumerate() {
+                let t = w.colors();
+                let commits = cue.commits;
+                let pill = view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .h(px(18.))
+                    .px(px(5.))
+                    .rounded(ely_nsh_base::tokens::radius::NONE)
+                    .bg(if commits {
+                        crate::theme::nsh::accent_soft
+                    } else {
+                        crate::theme::nsh::card
+                    })
+                    .border(px(1.))
+                    .border_color(if commits {
+                        crate::theme::nsh::accent
+                    } else {
+                        crate::theme::nsh::border
+                    })
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .child(
+                        text(cue.glyph)
+                            .font_family("monospace")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(t.text_micro))
+                            .text_color(if commits {
+                                crate::theme::nsh::accent_ink
+                            } else {
+                                crate::theme::nsh::dim
+                            }),
+                    );
+                layer = layer.child(
+                    pane(w, format!("sketch:live_cue:{idx}"), pill)
+                        .absolute()
+                        .left(px(cue.x + 8.))
+                        .top(px(cue.y - 22.))
+                        .pointer_events(nsh_core::PointerEvents::None),
                 );
             }
             layer
@@ -451,11 +504,116 @@ pub(super) fn paint(w: Window) -> Painter {
             .arc(x, y, 2.8, 0., std::f32::consts::TAU)
             .fill();
     }
+    for guide in hud.guides {
+        use crate::shell_nsh::state::HudGuide;
+        match guide {
+            HudGuide::Line {
+                from,
+                to,
+                secondary,
+            } => {
+                p = p
+                    .begin_path()
+                    .line_width(if secondary { 1. } else { 1.25 })
+                    .line_dash(&[px(4.), px(3.)])
+                    .stroke_color(if secondary {
+                        color!(t, dim)
+                    } else {
+                        color!(t, ok)
+                    })
+                    .move_to(from[0], from[1])
+                    .line_to(to[0], to[1])
+                    .stroke()
+                    .line_dash(&[]);
+            }
+            HudGuide::ReferenceSegment { from, to } => {
+                p = p
+                    .begin_path()
+                    .line_width(2.)
+                    .stroke_color(color!(t, ok))
+                    .move_to(from[0], from[1])
+                    .line_to(to[0], to[1])
+                    .stroke();
+            }
+            HudGuide::PerpendicularCorner {
+                corner: _,
+                leg_a,
+                leg_b,
+                tip,
+            } => {
+                p = p
+                    .begin_path()
+                    .line_width(1.25)
+                    .stroke_color(color!(t, ok))
+                    .move_to(leg_a[0], leg_a[1])
+                    .line_to(tip[0], tip[1])
+                    .line_to(leg_b[0], leg_b[1])
+                    .stroke();
+            }
+            HudGuide::MidpointMarker { pos: [x, y] } => {
+                p = p
+                    .begin_path()
+                    .line_width(1.5)
+                    .stroke_color(color!(t, ok))
+                    .move_to(x, y - 5.5)
+                    .line_to(x + 5.0, y + 4.0)
+                    .line_to(x - 5.0, y + 4.0)
+                    .close_path()
+                    .stroke();
+            }
+            HudGuide::CoincidentMarker { pos: [x, y] } => {
+                p = p
+                    .begin_path()
+                    .line_width(1.5)
+                    .stroke_color(color!(t, ok))
+                    .arc(x, y, 6.5, 0., std::f32::consts::TAU)
+                    .stroke()
+                    .begin_path()
+                    .fill_color(color!(t, ok))
+                    .arc(x, y, 2.5, 0., std::f32::consts::TAU)
+                    .fill();
+            }
+            HudGuide::ConcentricMarker {
+                center: [x, y],
+                radius_px,
+            } => {
+                p = p
+                    .begin_path()
+                    .line_width(1.25)
+                    .stroke_color(color!(t, ok))
+                    .arc(x, y, 4.0, 0., std::f32::consts::TAU)
+                    .stroke()
+                    .begin_path()
+                    .arc(x, y, 8.0, 0., std::f32::consts::TAU)
+                    .stroke()
+                    .begin_path()
+                    .move_to(x - 10., y)
+                    .line_to(x + 10., y)
+                    .move_to(x, y - 10.)
+                    .line_to(x, y + 10.)
+                    .stroke();
+                if let Some(r) = radius_px
+                    && r.is_finite()
+                    && r > 2.0
+                {
+                    p = p
+                        .begin_path()
+                        .line_width(1.25)
+                        .line_dash(&[px(4.), px(3.)])
+                        .stroke_color(color!(t, ok))
+                        .arc(x, y, r, 0., std::f32::consts::TAU)
+                        .stroke()
+                        .line_dash(&[]);
+                }
+            }
+        }
+    }
     if let Some([x, y]) = hud.cursor
         && hud.snapped
     {
         p = p
             .stroke_color(color!(t, ok))
+            .line_width(1.25)
             .begin_path()
             .arc(x, y, 6., 0., std::f32::consts::TAU)
             .stroke();

@@ -369,7 +369,12 @@ pub(super) fn parts_card(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let vp = s.session().view().viewport();
-            let max_h = (vp.height * 0.65).clamp(240.0, 560.0);
+            let safe_h = if vp.height > 0.0 {
+                (vp.height - 84.0).max(160.0)
+            } else {
+                560.0
+            };
+            let max_h = (vp.height * 0.65).clamp(240.0, 560.0).min(safe_h);
             let (rows, isolated) = collect_parts(s);
             (rows, isolated, max_h, vp.width.round())
         })
@@ -685,7 +690,13 @@ pub(super) fn history_card(w: Window) -> View {
     let snapshot = computed(move || {
         w.changed.get();
         w.read(|s| {
-            let max_h = (s.session().view().viewport().height * 0.65).clamp(240.0, 560.0);
+            let vp_h = s.session().view().viewport().height;
+            let safe_h = if vp_h > 0.0 {
+                (vp_h - 84.0).max(160.0)
+            } else {
+                560.0
+            };
+            let max_h = (vp_h * 0.65).clamp(240.0, 560.0).min(safe_h);
             let (rollback, total, steps) = collect_history(s);
             let can_undo = s.control_available("edit.undo", None);
             let can_redo = s.control_available("doc.redo", None);

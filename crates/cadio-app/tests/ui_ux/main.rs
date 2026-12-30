@@ -71,6 +71,9 @@ mod native_focus_parity_p2;
 mod native_focus_dogfood;
 
 #[cfg(feature = "nsh-workbench")]
+mod native_focus_sketch_inference;
+
+#[cfg(feature = "nsh-workbench")]
 mod native_focus_slider;
 
 #[cfg(feature = "nsh-workbench")]

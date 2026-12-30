@@ -647,7 +647,7 @@ struct Interaction {
 }
 
 impl Interaction {
-    fn pick(&self, point: [f32; 2], click: bool, shift: bool) {
+    fn pick(&self, point: [f32; 2], click: bool, shift: bool, alt: bool) {
         if self.state.borrow().previewed_task().is_some() {
             return;
         }
@@ -656,7 +656,7 @@ impl Interaction {
                 &self.state,
                 self.changed,
                 if click { "sketch.add" } else { "sketch.hover" },
-                json!({"x":point[0],"y":point[1],"shift":shift}),
+                json!({"x":point[0],"y":point[1],"shift":shift,"alt":alt}),
             );
             return;
         }
@@ -1110,7 +1110,7 @@ pub(super) fn viewport(
                 if move_input.state.borrow_mut().update_viewport_gizmo_hover(p) {
                     changed.update(|n| *n = n.wrapping_add(1));
                 }
-                move_input.pick(p, false, e.modifiers.shift);
+                move_input.pick(p, false, e.modifiers.shift, e.modifiers.alt);
             }
             _ => {}
         }
@@ -1163,7 +1163,7 @@ pub(super) fn viewport(
             );
         }
     });
-    let finish_release = Rc::new(move |point: [f32; 2], shift: bool| {
+    let finish_release = Rc::new(move |point: [f32; 2], shift: bool, alt: bool| {
         marquee.set(None);
         let was_interacting = {
             let mut m = input.frame.lock().unwrap_or_else(|e| e.into_inner());
@@ -1190,7 +1190,7 @@ pub(super) fn viewport(
         }
         let release = up_pointer.borrow_mut().up(point, shift);
         match release {
-            Some(Release::Pick(p, additive)) => input.pick(p, true, additive),
+            Some(Release::Pick(p, additive)) => input.pick(p, true, additive, alt),
             Some(Release::Vertex(index, point)) => {
                 let mut state = input.state.borrow_mut();
                 if let Err(e) = state.move_sketch_vertex_at(index, point) {
@@ -1213,7 +1213,11 @@ pub(super) fn viewport(
     let mouse_up_drag = drag_active.clone();
     let gpu = gpu.on_mouse_up(move |e: &MouseEvent| {
         mouse_up_drag.set(false);
-        mouse_up_release([e.position.x.0, e.position.y.0], e.modifiers.shift);
+        mouse_up_release(
+            [e.position.x.0, e.position.y.0],
+            e.modifiers.shift,
+            e.modifiers.alt,
+        );
     });
     let press_up_state = state.clone();
     let gpu = gpu.on_press_up(move |e: &PressEvent| {
@@ -1227,7 +1231,11 @@ pub(super) fn viewport(
         {
             return;
         }
-        finish_release([e.position.x.0, e.position.y.0], e.modifiers.shift);
+        finish_release(
+            [e.position.x.0, e.position.y.0],
+            e.modifiers.shift,
+            e.modifiers.alt,
+        );
     });
     let schedule_settle = {
         let frame = frame.clone();

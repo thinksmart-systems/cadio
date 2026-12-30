@@ -98,128 +98,33 @@ pub enum SketchSnapKind {
     Parallel,
     Perpendicular,
     Tangent,
+    Concentric,
     Coincident,
     Grid,
 }
 
-pub(crate) fn clean_sketch_zero(value: f64) -> f64 {
-    if value == 0.0 { 0.0 } else { value }
+impl SketchSnapKind {
+    /// Short human-readable label for the Focus telemetry pill.
+    pub(crate) fn telemetry_label(self) -> &'static str {
+        match self {
+            Self::CloseLoop => "Close loop ●",
+            Self::Endpoint => "Coincident ●",
+            Self::Midpoint => "Midpoint △",
+            Self::Origin => "Origin ●",
+            Self::Horizontal => "Horizontal H",
+            Self::Vertical => "Vertical V",
+            Self::Parallel => "Parallel ∥",
+            Self::Perpendicular => "Perpendicular ⊥",
+            Self::Tangent => "Tangent T",
+            Self::Concentric => "Concentric ◎",
+            Self::Coincident => "Coincident ●",
+            Self::Grid => "Grid",
+        }
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_sketch_snap_with_refs(
-    raw: cadio_model::Point2,
-    screen: (f32, f32),
-    first_screen: Option<(f32, f32)>,
-    points: &[cadio_model::Point2],
-    arc_armed: bool,
-    shift: bool,
-    grid_snap: bool,
-    ref_endpoints: &[(cadio_model::Point2, Option<(f32, f32)>)],
-    ref_midpoints: &[(cadio_model::Point2, Option<(f32, f32)>)],
-    plane_snap_tol: f64,
-) -> (cadio_model::Point2, Option<SketchSnapKind>) {
-    let quantize = |value: f64| {
-        let rounded = if grid_snap {
-            value.round()
-        } else {
-            (value * 10.0).round() / 10.0
-        };
-        clean_sketch_zero(rounded)
-    };
-
-    if !arc_armed
-        && points.len() >= 3
-        && let Some((fx, fy)) = first_screen
-        && (fx - screen.0).hypot(fy - screen.1) <= 12.0
-    {
-        return (points[0], Some(SketchSnapKind::CloseLoop));
-    }
-
-    let find_best_ref = |refs: &[(cadio_model::Point2, Option<(f32, f32)>)]| {
-        let mut best: Option<(f64, cadio_model::Point2)> = None;
-        for &(pt, pt_screen) in refs {
-            let screen_hit =
-                pt_screen.is_some_and(|(sx, sy)| (sx - screen.0).hypot(sy - screen.1) <= 10.0);
-            let plane_dist = pt.distance(raw);
-            if screen_hit || plane_dist <= plane_snap_tol {
-                let score = pt_screen
-                    .map(|(sx, sy)| f64::from((sx - screen.0).hypot(sy - screen.1)))
-                    .unwrap_or(plane_dist * 50.0);
-                if best.is_none_or(|(best_score, _)| score < best_score) {
-                    best = Some((score, pt));
-                }
-            }
-        }
-        best.map(|(_, pt)| {
-            cadio_model::Point2::new(clean_sketch_zero(pt.x), clean_sketch_zero(pt.y))
-        })
-    };
-
-    if let Some(hit) = find_best_ref(ref_endpoints) {
-        return (hit, Some(SketchSnapKind::Endpoint));
-    }
-
-    if let Some(hit) = find_best_ref(ref_midpoints) {
-        return (hit, Some(SketchSnapKind::Midpoint));
-    }
-
-    if raw.x.hypot(raw.y) <= 0.15 {
-        return (
-            cadio_model::Point2::new(0.0, 0.0),
-            Some(SketchSnapKind::Origin),
-        );
-    }
-
-    if !arc_armed
-        && let Some(prev) = points.last().copied()
-        && (raw.x - prev.x).hypot(raw.y - prev.y) >= 0.2
-    {
-        let dx = raw.x - prev.x;
-        let dy = raw.y - prev.y;
-        if shift {
-            if dy.abs() <= dx.abs() {
-                return (
-                    cadio_model::Point2::new(quantize(raw.x), clean_sketch_zero(prev.y)),
-                    Some(SketchSnapKind::Horizontal),
-                );
-            }
-            return (
-                cadio_model::Point2::new(clean_sketch_zero(prev.x), quantize(raw.y)),
-                Some(SketchSnapKind::Vertical),
-            );
-        }
-        if dy.abs() <= 0.08 && dx.abs() > 0.08 {
-            return (
-                cadio_model::Point2::new(quantize(raw.x), clean_sketch_zero(prev.y)),
-                Some(SketchSnapKind::Horizontal),
-            );
-        }
-        if dx.abs() <= 0.08 && dy.abs() > 0.08 {
-            return (
-                cadio_model::Point2::new(clean_sketch_zero(prev.x), quantize(raw.y)),
-                Some(SketchSnapKind::Vertical),
-            );
-        }
-    }
-
-    if grid_snap {
-        return (
-            cadio_model::Point2::new(
-                clean_sketch_zero(raw.x.round()),
-                clean_sketch_zero(raw.y.round()),
-            ),
-            Some(SketchSnapKind::Grid),
-        );
-    }
-
-    (
-        cadio_model::Point2::new(
-            clean_sketch_zero((raw.x * 10.0).round() / 10.0),
-            clean_sketch_zero((raw.y * 10.0).round() / 10.0),
-        ),
-        None,
-    )
+pub(crate) fn clean_sketch_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 pub(crate) fn points_span(points: &[cadio_model::Point2]) -> (f64, f64) {

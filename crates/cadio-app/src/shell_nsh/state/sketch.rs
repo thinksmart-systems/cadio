@@ -9,6 +9,7 @@ pub(in crate::shell_nsh) mod adaptive;
 mod dimensions;
 mod freeform;
 mod hud;
+pub(in crate::shell_nsh) mod live_inference;
 use freeform::Freeform;
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ pub(in crate::shell_nsh) struct Draft {
     selected_segments: Vec<usize>,
     projected_edges: Vec<crate::sketch_tools::projection::ProjectedEdgeRef>,
     projected_circles: Vec<Point2>,
+    projected_circle_radii: Vec<f64>,
     links: Vec<cadio_model::ProjectedEdgeLink>,
     plane_name: String,
     offset: f64,
@@ -33,8 +35,12 @@ pub(in crate::shell_nsh) struct Draft {
     points: Vec<Point2>,
     arcs: Vec<(usize, Point2)>,
     anchor: Option<Point2>,
+    anchor_target: Option<crate::sketch_tools::snap::InferredSnapTarget>,
     cursor: Option<Point2>,
     snap: Option<crate::sketch_tools::SketchSnapKind>,
+    live_cues: Vec<crate::sketch_tools::snap::LiveConstraintCue>,
+    live_guides: Vec<crate::sketch_tools::snap::SnapGuide>,
+    inference_suppressed: bool,
     previous_camera: CameraState,
     preview_camera: Option<CameraState>,
     history: std::collections::VecDeque<Step>,
@@ -48,11 +54,13 @@ struct Step {
     links: Vec<cadio_model::ProjectedEdgeLink>,
     edges: Vec<crate::sketch_tools::projection::ProjectedEdgeRef>,
     circles: Vec<Point2>,
+    circle_radii: Vec<f64>,
     freeform: Freeform,
     points: Vec<Point2>,
     constraints: Vec<crate::session::sketch_constraints::SketchConstraint>,
     arcs: Vec<(usize, Point2)>,
     anchor: Option<Point2>,
+    anchor_target: Option<crate::sketch_tools::snap::InferredSnapTarget>,
 }
 impl Draft {
     fn inference(&self) -> crate::sketch_tools::inference::Inference<'_> {
@@ -194,11 +202,13 @@ impl Draft {
             links: self.links.clone(),
             edges: self.projected_edges.clone(),
             circles: self.projected_circles.clone(),
+            circle_radii: self.projected_circle_radii.clone(),
             freeform: self.freeform.clone(),
             points: self.points.clone(),
             constraints: self.constraints.clone(),
             arcs: self.arcs.clone(),
             anchor: self.anchor,
+            anchor_target: self.anchor_target,
         }
     }
     fn remember(&mut self, step: Step) {
@@ -228,13 +238,18 @@ impl Draft {
         self.links = step.links;
         self.projected_edges = step.edges;
         self.projected_circles = step.circles;
+        self.projected_circle_radii = step.circle_radii;
         self.freeform = step.freeform;
         self.points = step.points;
         self.constraints = step.constraints;
         self.arcs = step.arcs;
         self.anchor = step.anchor;
+        self.anchor_target = step.anchor_target;
         self.cursor = None;
         self.snap = None;
+        self.live_cues.clear();
+        self.live_guides.clear();
+        self.inference_suppressed = false;
     }
     fn contour(&self) -> crate::sketch_tools::constraints::Contour<'_> {
         crate::sketch_tools::constraints::Contour {
@@ -317,7 +332,11 @@ impl Draft {
         self.freeform.projection = None;
         tool.clone_into(&mut self.tool);
         self.anchor = None;
+        self.anchor_target = None;
         self.snap = None;
+        self.live_cues.clear();
+        self.live_guides.clear();
+        self.inference_suppressed = false;
         self.freeform.slot_end = None;
         self.freeform.last = None;
         self.freeform.armed = false;
@@ -576,25 +595,43 @@ impl Draft {
                 .iter()
                 .any(|(after, _)| *after + 1 == self.points.len());
         let mut points = freeform::sample_outline(&self.points, &self.arcs, closed);
-        if let Some(q) = self.freeform.through {
-            points.push(q);
-        }
-        if let (Some(a), Some(b), Some(cursor)) = (self.anchor, self.freeform.slot_end, self.cursor)
-            && self.tool == "slot"
+        if self.freeform.armed
+            && let (Some(from), Some(q)) = (self.points.last().copied(), self.freeform.through)
         {
-            let radius = freeform::line_distance(a, b, cursor);
-            if let Ok((path, arcs)) = crate::session::sketch_constraints::slot_profile(a, b, radius)
+            if let Some(cursor) = self.cursor
+                && cadio_model::Segment::arc_through(from, q, cursor).is_ok()
             {
-                points.extend(freeform::sample_outline(&path, &arcs, true));
+                let sampled = freeform::sample_outline(&[from, cursor], &[(0, q)], false);
+                points.extend(sampled.into_iter().skip(1));
+            } else {
+                points.push(q);
+                if let Some(cursor) = self.cursor {
+                    points.push(cursor);
+                }
             }
-        }
-        if let Some(anchor) = self.anchor {
-            points.push(anchor);
-        }
-        if let Some(cursor) = self.cursor
-            && ((!closed && self.tool == "line") || self.anchor.is_some())
-        {
-            points.push(cursor);
+        } else {
+            if let Some(q) = self.freeform.through {
+                points.push(q);
+            }
+            if let (Some(a), Some(b), Some(cursor)) =
+                (self.anchor, self.freeform.slot_end, self.cursor)
+                && self.tool == "slot"
+            {
+                let radius = freeform::line_distance(a, b, cursor);
+                if let Ok((path, arcs)) =
+                    crate::session::sketch_constraints::slot_profile(a, b, radius)
+                {
+                    points.extend(freeform::sample_outline(&path, &arcs, true));
+                }
+            }
+            if let Some(anchor) = self.anchor {
+                points.push(anchor);
+            }
+            if let Some(cursor) = self.cursor
+                && ((!closed && self.tool == "line") || self.anchor.is_some())
+            {
+                points.push(cursor);
+            }
         }
         points
             .into_iter()
@@ -691,7 +728,7 @@ impl Workbench {
             let r = d.measure_constraints();
             for (key,value) in [
               ("constraints",json!(d.constraints.iter().map(|c|json!({"kind":crate::sketch_tools::constraints::constraint_kind_name(c.kind),"label":c.glyph_label()})).collect::<Vec<_>>())),
-              ("vertices",json!(d.points.iter().map(|p| [p.x,p.y]).collect::<Vec<_>>())),("arcs",json!(d.arcs.iter().map(|(segment,p)| json!({"segment":segment,"through":[p.x,p.y]})).collect::<Vec<_>>())),("selected_segments",json!(d.selected_segments)),("cursor",json!(d.cursor)),("snap",json!(d.snap.map(|s|format!("{s:?}").to_lowercase()))),("editing_dimension",json!(d.freeform.editing)),("selected_projection",json!(d.freeform.projection)),("projected_edge_links",json!(d.links)),("constraint_bindings",json!(d.freeform.bindings)),("auto_constrain",json!(d.auto_constrain)),("tool",json!(d.tool)),("plane",json!(d.plane_name)),("point_count",json!(d.points.len())),("extra_contours",json!(d.freeform.copies.len())),("construction",json!(d.freeform.lines.len())),("projected",json!(d.projected_edges.len())),("edit_target",json!(d.edit_id)),
+              ("vertices",json!(d.points.iter().map(|p| [p.x,p.y]).collect::<Vec<_>>())),("arcs",json!(d.arcs.iter().map(|(segment,p)| json!({"segment":segment,"through":[p.x,p.y]})).collect::<Vec<_>>())),("selected_segments",json!(d.selected_segments)),("cursor",json!(d.cursor)),("snap",json!(d.snap.map(|s|format!("{s:?}").to_lowercase()))),("inferred_cues",json!(d.live_cues.iter().map(|c| json!({"kind":c.kind,"glyph":c.glyph,"label":c.label,"commits":c.commits})).collect::<Vec<_>>())),("snap_guide_count",json!(d.live_guides.len())),("inference_suppressed",json!(d.inference_suppressed)),("projected_circles",json!(d.projected_circles.iter().map(|p| [p.x,p.y]).collect::<Vec<_>>())),("editing_dimension",json!(d.freeform.editing)),("selected_projection",json!(d.freeform.projection)),("projected_edge_links",json!(d.links)),("constraint_bindings",json!(d.freeform.bindings)),("auto_constrain",json!(d.auto_constrain)),("tool",json!(d.tool)),("plane",json!(d.plane_name)),("point_count",json!(d.points.len())),("extra_contours",json!(d.freeform.copies.len())),("construction",json!(d.freeform.lines.len())),("projected",json!(d.projected_edges.len())),("edit_target",json!(d.edit_id)),
               ("constraint_status",json!(crate::sketch_tools::inference::status_text(r.status))),
               ("dof",json!(r.dof)),("rank",json!(r.rank)),("iterations",json!(r.iterations)),("conflicting_constraints",json!(r.conflicting_constraints)),("splines",json!(d.freeform.splines.len())),("projected_links",json!(d.links.len()))
             ]{out.result[key]=value;}
@@ -868,6 +905,10 @@ impl Workbench {
                 .as_deref()
                 .map(|id| dimensions::existing_bindings(&tab.session, id))
                 .unwrap_or_default();
+            let (projected_circles, projected_circle_radii) = host
+                .as_ref()
+                .map(|h| live_inference::harvest_host_face_circles(&tab.session, &h.entity, plane))
+                .unwrap_or_default();
             tab.sketch = Some(Draft {
                 constraints,
                 status: None,
@@ -882,7 +923,8 @@ impl Workbench {
                     ..Default::default()
                 },
                 projected_edges,
-                projected_circles: vec![],
+                projected_circles,
+                projected_circle_radii,
                 links,
                 plane,
                 plane_name: name.into(),
@@ -894,8 +936,12 @@ impl Workbench {
                 points: initial_points,
                 arcs: initial_arcs,
                 anchor: None,
+                anchor_target: None,
                 cursor: None,
                 snap: None,
+                live_cues: vec![],
+                live_guides: vec![],
+                inference_suppressed: false,
                 previous_camera,
                 preview_camera: tab
                     .session
@@ -1023,7 +1069,7 @@ impl Workbench {
                 ));
             }
             "sketch.add" | "sketch.hover" => {
-                let super::builtin::SketchAddParams { x, y, shift } = super::parsed(params)?;
+                let super::builtin::SketchAddParams { x, y, shift, alt } = super::parsed(params)?;
                 let p = cadio_viewer::Point2::new(x as f32, y as f32);
                 if id == "sketch.add"
                     && draft.freeform.closed
@@ -1059,90 +1105,30 @@ impl Workbench {
                     Err(_) if id == "sketch.hover" => {
                         draft.cursor = None;
                         draft.snap = None;
+                        draft.live_cues.clear();
+                        draft.live_guides.clear();
+                        draft.inference_suppressed = false;
                         return Ok(out);
                     }
                     Err(e) => return Err(e),
                 };
-                let first = draft
-                    .points
-                    .first()
-                    .and_then(|q| {
-                        tab.session.view().camera().project(
-                            world(draft.plane.point_at(q.x, q.y, 0.)),
-                            tab.session.view().viewport(),
-                        )
-                    })
-                    .map(|q| (q.screen.x, q.screen.y));
-                let project = |q: Point2| {
-                    tab.session
-                        .view()
-                        .camera()
-                        .project(
-                            world(draft.plane.point_at(q.x, q.y, 0.)),
-                            tab.session.view().viewport(),
-                        )
-                        .map(|p| (p.screen.x, p.screen.y))
-                };
-                let mut ends = vec![];
-                let mut mids = vec![];
-                let mut segments = vec![];
-                for &(a, b) in &draft.freeform.lines {
-                    ends.push((a, project(a)));
-                    ends.push((b, project(b)));
-                    let mid = a.midpoint(b);
-                    mids.push((mid, project(mid)));
-                    segments.push((a, b));
-                }
-                for i in 0..draft.points.len() {
-                    let a = draft.points[i];
-                    ends.push((a, project(a)));
-                    if let Some(n) = draft
-                        .points
-                        .get(i + 1)
-                        .or_else(|| draft.freeform.closed.then(|| &draft.points[0]))
-                    {
-                        let mid = a.midpoint(*n);
-                        mids.push((mid, project(mid)));
-                        segments.push((a, *n));
-                    }
-                }
-                for r in &draft.projected_edges {
-                    for pts in r.points.windows(2) {
-                        let (a, b) = (pts[0], pts[1]);
-                        let mid = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-                        ends.push((a, project(a)));
-                        ends.push((b, project(b)));
-                        mids.push((mid, project(mid)));
-                        segments.push((a, b));
-                    }
-                }
-                let (local, snap, target) = crate::sketch_tools::snap::resolve_sketch_snap_detailed(
+                let outcome = draft.resolve_pointer_snap(
                     local,
                     (p.x, p.y),
-                    if !draft.freeform.closed && !draft.freeform.construction {
-                        first
-                    } else {
-                        None
-                    },
-                    if draft.freeform.construction {
-                        draft.freeform.last.as_slice()
-                    } else {
-                        &draft.points
-                    },
-                    &draft.arcs,
-                    draft.freeform.armed,
-                    draft.freeform.armed
-                        || draft.tool != "line"
-                        || (draft.freeform.closed && !draft.freeform.construction),
+                    tab.session.view().camera(),
+                    tab.session.view().viewport(),
                     shift,
+                    alt,
                     self.sketch_grid_snap,
-                    &ends,
-                    &mids,
-                    &segments,
-                    0.2,
                 );
+                let local = outcome.point;
+                let snap = outcome.kind;
+                let target = outcome.target;
                 draft.snap = snap;
+                draft.inference_suppressed = outcome.suppressed;
                 if id == "sketch.add" {
+                    draft.live_cues.clear();
+                    draft.live_guides.clear();
                     if draft.tool == "line"
                         && !draft.freeform.armed
                         && !draft.freeform.construction
@@ -1151,26 +1137,34 @@ impl Workbench {
                         return self.sketch_command("sketch.close", json!({}), policy);
                     }
                     let step = draft.step();
+                    let tool_before = draft.tool.clone();
+                    let was_arc_armed = draft.freeform.armed;
+                    let had_arc_through = draft.freeform.through.is_some();
+                    let anchor_before = draft.anchor;
+                    let anchor_target_before = draft.anchor_target;
                     let previous = draft.points.len();
-                    let line = draft.tool == "line"
-                        && !draft.freeform.construction
-                        && !draft.freeform.armed;
                     draft.add(local)?;
-                    if line && draft.points.len() > previous && target.is_some() {
-                        let mut inference = draft.inference();
-                        inference.apply_inferred_snap_constraints(
-                            previous.checked_sub(1),
-                            previous,
-                            target,
-                        );
-                        if inference.constraints.len() != draft.constraints.len() {
-                            draft.constraints = inference.constraints;
-                            draft.solve(None);
-                        }
+                    if anchor_before.is_none() && draft.anchor.is_some() {
+                        draft.anchor_target = (!outcome.suppressed).then_some(target).flatten();
+                    } else if draft.anchor.is_none() {
+                        draft.anchor_target = None;
                     }
+                    draft.commit_inferred_for_pointer_add(
+                        &tool_before,
+                        was_arc_armed,
+                        had_arc_through,
+                        anchor_before,
+                        anchor_target_before,
+                        previous,
+                        local,
+                        target,
+                        outcome.suppressed,
+                    );
                     draft.remember(step);
                 } else {
                     draft.cursor = Some(local);
+                    draft.live_cues = outcome.cues;
+                    draft.live_guides = outcome.guides;
                 }
             }
             "sketch.input" => {

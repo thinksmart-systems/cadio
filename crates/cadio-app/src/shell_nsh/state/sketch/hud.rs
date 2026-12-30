@@ -1,4 +1,5 @@
 //! Logical window-space sketch geometry. Viewport images and GPU attachments never cross this boundary.
+use super::live_inference::HudGuide;
 use super::*;
 pub(in crate::shell_nsh) type Path = Vec<[f32; 2]>;
 #[derive(Default)]
@@ -7,6 +8,7 @@ pub(in crate::shell_nsh) struct Hud {
     pub(in crate::shell_nsh) reference: Vec<Path>,
     pub(in crate::shell_nsh) selected: Vec<Path>,
     pub(in crate::shell_nsh) vertices: Path,
+    pub(in crate::shell_nsh) guides: Vec<HudGuide>,
     pub(in crate::shell_nsh) cursor: Option<[f32; 2]>,
     pub(in crate::shell_nsh) snapped: bool,
 }
@@ -136,6 +138,7 @@ impl Draft {
                 .iter()
                 .filter_map(|&p| self.screen(p, c, v))
                 .collect(),
+            guides: self.project_live_guides(c, v),
             cursor: self.cursor.and_then(|p| self.screen(p, c, v)),
             snapped: self.snap.is_some(),
         }
@@ -181,13 +184,15 @@ impl Draft {
                 "Select a constraint to locate it, or undo the last change.".into()
             }
             "conflicts" => String::new(),
-            _ => self
-                .snap
-                .map(|snap| match snap {
-                    crate::sketch_tools::SketchSnapKind::CloseLoop => "Close loop".to_owned(),
-                    kind => format!("{kind:?}"),
-                })
-                .unwrap_or_default(),
+            _ => {
+                if self.inference_suppressed {
+                    "Free (Alt)".to_owned()
+                } else {
+                    self.snap
+                        .map(|snap| snap.telemetry_label().to_owned())
+                        .unwrap_or_default()
+                }
+            }
         }
     }
     pub(in crate::shell_nsh) fn dimension_label(
@@ -207,10 +212,12 @@ impl Draft {
         if len <= 1e-6 || self.freeform.closed {
             return None;
         }
-        Some((
-            self.screen(a.midpoint(cursor), c, v)?,
-            format!("{len:.2} mm"),
-        ))
+        let text = if self.tool == "circle" && self.anchor.is_some() {
+            format!("R {len:.2} mm")
+        } else {
+            format!("{len:.2} mm")
+        };
+        Some((self.screen(a.midpoint(cursor), c, v)?, text))
     }
     pub(in crate::shell_nsh) fn depth(&self) -> f64 {
         self.depth
