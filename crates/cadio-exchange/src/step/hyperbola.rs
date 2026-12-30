@@ -234,8 +234,238 @@ pub(super) fn hyperbola_nurbs_2d(
         .map_err(|error| StepError::Unsupported(format!("2D HYPERBOLA #{number}: {error}")))
 }
 
+/// Solve `a_coef * cosh(t) + b_coef * sinh(t) = rhs` for all real roots `t` via the exact
+/// quadratic `(a_coef + b_coef) * u^2 - 2 * rhs * u + (a_coef - b_coef) = 0` in `u = exp(t) > 0`.
+fn solve_hyperbolic_linear(a_coef: f64, b_coef: f64, rhs: f64) -> Vec<f64> {
+    let mut roots = Vec::with_capacity(2);
+    let q_a = a_coef + b_coef;
+    let q_b = -2.0 * rhs;
+    let q_c = a_coef - b_coef;
+    let scale = a_coef.abs().max(b_coef.abs()).max(rhs.abs()).max(1.0);
+    if q_a.abs() <= 1e-14 * scale {
+        if q_b.abs() > 1e-14 * scale {
+            let u = -q_c / q_b;
+            if u.is_finite() && u > 0.0 {
+                roots.push(u.ln());
+            }
+        }
+        return roots;
+    }
+    let mut disc = q_b * q_b - 4.0 * q_a * q_c;
+    if disc < 0.0 && disc > -1e-7 * scale * scale {
+        disc = 0.0;
+    }
+    if disc < 0.0 || !disc.is_finite() {
+        return roots;
+    }
+    let sqrt_d = disc.sqrt();
+    for u in [(-q_b - sqrt_d) / (2.0 * q_a), (-q_b + sqrt_d) / (2.0 * q_a)] {
+        if u.is_finite() && u > 0.0 {
+            let t = u.ln();
+            if t.is_finite() && !roots.iter().any(|&prev: &f64| (prev - t).abs() <= 1e-12) {
+                roots.push(t);
+            }
+        }
+    }
+    roots
+}
+
+/// Recover generator parameter `t` of a `HYPERBOLA` revolved around `(axis_origin, axis_dir)` from
+/// a face vertex `pt`, using the revolution invariants `(z_v, r_v)`.
+#[allow(clippy::too_many_arguments)]
+fn invert_revolved_hyperbola(
+    origin: Point3,
+    x_axis: Vector3,
+    y_axis: Vector3,
+    a: f64,
+    b: f64,
+    axis_origin: Point3,
+    axis_dir: Vector3,
+    pt: Point3,
+) -> Option<f64> {
+    let rel_v = pt - axis_origin;
+    let z_v = rel_v.dot(axis_dir);
+    let r_v = (rel_v - axis_dir * z_v).length();
+    let rad_at = |t: f64| {
+        let p = eval_hyperbola_3d(origin, x_axis, y_axis, a, b, t);
+        let off = p - axis_origin;
+        let z = off.dot(axis_dir);
+        (off - axis_dir * z).length()
+    };
+    let pick_best = |candidates: &[f64]| -> Option<f64> {
+        let tol = 1e-7 * r_v.max(a).max(b).max(1.0);
+        let mut best: Option<(f64, f64, f64)> = None;
+        for &t in candidates {
+            if !t.is_finite() {
+                continue;
+            }
+            let r_err = (rad_at(t) - r_v).abs();
+            let d_pt = eval_hyperbola_3d(origin, x_axis, y_axis, a, b, t).distance(pt);
+            if !(r_err.is_finite() && d_pt.is_finite()) {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some((b_r, b_d, b_t)) => {
+                    if (r_err - b_r).abs() > tol {
+                        r_err < b_r
+                    } else if (d_pt - b_d).abs() > tol {
+                        d_pt < b_d
+                    } else {
+                        t >= 0.0 && b_t < 0.0
+                    }
+                }
+            };
+            if replace {
+                best = Some((r_err, d_pt, t));
+            }
+        }
+        best.map(|(_, _, t)| t)
+    };
+
+    let c_a = a * x_axis.dot(axis_dir);
+    let c_b = b * y_axis.dot(axis_dir);
+    let c_rhs = z_v - (origin - axis_origin).dot(axis_dir);
+    if c_a * c_a + c_b * c_b > 1e-18 {
+        let roots = solve_hyperbolic_linear(c_a, c_b, c_rhs);
+        if let Some(best) = pick_best(&roots) {
+            return Some(best);
+        }
+    }
+
+    // Fallback when the hyperbola plane is perpendicular to the revolution axis (constant z):
+    // minimize `(rad(t) - r_v)^2` from analytic radial seeds.
+    let off0 = (origin - axis_origin).length();
+    let seed_y = ((r_v + off0) / b).asinh();
+    let seed_x = ((r_v + off0) / a).max(1.0).acosh();
+    let (t_direct, _) = invert_hyperbola_3d(origin, x_axis, y_axis, a, b, pt);
+    let mut refined = Vec::new();
+    for seed in [0.0, seed_y, -seed_y, seed_x, -seed_x, t_direct] {
+        if !seed.is_finite() {
+            continue;
+        }
+        let mut t = seed;
+        let mut err = (rad_at(t) - r_v).abs();
+        for _ in 0..16 {
+            let h = 1e-6;
+            let f0 = rad_at(t) - r_v;
+            let df = (rad_at(t + h) - rad_at(t - h)) / (2.0 * h);
+            if !(f0.is_finite() && df.is_finite() && df.abs() > 1e-12) {
+                break;
+            }
+            let step = (f0 / df).clamp(-1.0, 1.0);
+            let cand = t - step;
+            let cand_err = (rad_at(cand) - r_v).abs();
+            if cand_err.is_finite() && cand_err < err {
+                t = cand;
+                err = cand_err;
+                if err <= 1e-12 {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        refined.push(t);
+    }
+    pick_best(&refined)
+}
+
+/// Evaluate the ISO 10303-42 `OFFSET_CURVE_3D` of `HYPERBOLA(O, X, Y, a, b)` at parameter `t`:
+/// `P_off(t) = P(t) + d * (ref_dir × T(t)).normalized()`.
+#[allow(clippy::too_many_arguments)]
+fn eval_offset_hyperbola_3d(
+    origin: Point3,
+    x_axis: Vector3,
+    y_axis: Vector3,
+    a: f64,
+    b: f64,
+    d: f64,
+    ref_dir: Vector3,
+    t: f64,
+) -> Option<Point3> {
+    let (sh, ch) = (t.sinh(), t.cosh());
+    let p = origin + x_axis * (a * ch) + y_axis * (b * sh);
+    let dp = x_axis * (a * sh) + y_axis * (b * ch);
+    let tan = dp.normalized()?;
+    let off = if d.abs() <= 1e-12 {
+        Vector3::new(0.0, 0.0, 0.0)
+    } else {
+        ref_dir.cross(tan).normalized()? * d
+    };
+    let res = p + off;
+    (res.x.is_finite() && res.y.is_finite() && res.z.is_finite()).then_some(res)
+}
+
+/// Invert a 3D point `pt` onto the offset curve `P_off(t)` of a hyperbola using the exact
+/// enclosure `|b * sinh(t) - (pt - O)·Y| <= |d|` followed by multi-seed golden-section search.
+#[allow(clippy::too_many_arguments)]
+fn invert_offset_hyperbola_3d(
+    origin: Point3,
+    x_axis: Vector3,
+    y_axis: Vector3,
+    a: f64,
+    b: f64,
+    d: f64,
+    ref_dir: Vector3,
+    pt: Point3,
+) -> Option<(f64, f64)> {
+    let y_rel = (pt - origin).dot(y_axis);
+    let pad = d.abs() + a.max(b) * 1e-2 + 1e-2;
+    let t_lo = ((y_rel - pad) / b).asinh();
+    let t_hi = ((y_rel + pad) / b).asinh();
+    if !(t_lo.is_finite() && t_hi.is_finite() && t_hi > t_lo) {
+        return None;
+    }
+    let dist_at = |t: f64| -> f64 {
+        eval_offset_hyperbola_3d(origin, x_axis, y_axis, a, b, d, ref_dir, t)
+            .map_or(f64::INFINITY, |p| p.distance(pt))
+    };
+    const SAMPLES: usize = 64;
+    let mut grid = [f64::INFINITY; SAMPLES + 1];
+    for (i, slot) in grid.iter_mut().enumerate() {
+        let t = t_lo + (t_hi - t_lo) * (i as f64 / SAMPLES as f64);
+        *slot = dist_at(t);
+    }
+    let mut seeds = Vec::new();
+    for i in 0..=SAMPLES {
+        if !grid[i].is_finite() {
+            continue;
+        }
+        let is_min = (i == 0 || grid[i] <= grid[i - 1]) && (i == SAMPLES || grid[i] <= grid[i + 1]);
+        if is_min {
+            seeds.push(i);
+        }
+    }
+    if seeds.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f64, f64)> = None;
+    for idx in seeds {
+        let mut left = t_lo + (t_hi - t_lo) * (idx.saturating_sub(1) as f64 / SAMPLES as f64);
+        let mut right = t_lo + (t_hi - t_lo) * ((idx + 1).min(SAMPLES) as f64 / SAMPLES as f64);
+        for _ in 0..64 {
+            let third = (right - left) / 3.0;
+            let m1 = left + third;
+            let m2 = right - third;
+            if dist_at(m1) <= dist_at(m2) {
+                right = m2;
+            } else {
+                left = m1;
+            }
+        }
+        let t = 0.5 * (left + right);
+        let dist = dist_at(t);
+        if dist.is_finite() && best.is_none_or(|(_, bd)| dist < bd) {
+            best = Some((t, dist));
+        }
+    }
+    best
+}
+
 impl Part21 {
-    /// Infer `[t0, t1]` for an untrimmed `HYPERBOLA` used as a surface generator from face vertices.
+    /// Infer `[t0, t1]` for an untrimmed `HYPERBOLA` used as a surface generator by undoing each
+    /// owning `SURFACE_OF_LINEAR_EXTRUSION` / `SURFACE_OF_REVOLUTION` sweep on its face vertices.
     pub(super) fn infer_hyperbola_generator_range(
         &self,
         curve_ref: u64,
@@ -252,29 +482,88 @@ impl Part21 {
                 "HYPERBOLA #{curve_ref} has invalid semi-axes ({semi_axis}, {semi_imag_axis})"
             )));
         }
-        let matching_surfaces: BTreeSet<u64> = self
-            .surfaces
-            .iter()
-            .filter_map(|(sid, s)| match s {
+        let mut matching_surfaces: BTreeMap<u64, SurfaceEntity> = BTreeMap::new();
+        for (sid, s) in &self.surfaces {
+            match s {
                 SurfaceEntity::Extrusion { generator, .. }
                 | SurfaceEntity::Revolution { generator, .. }
-                    if *generator == curve_ref =>
+                    if self.unwrap_curve_alias(*generator).ok() == Some(curve_ref) =>
                 {
-                    Some(*sid)
+                    matching_surfaces.insert(*sid, s.clone());
                 }
-                _ => None,
-            })
-            .collect();
+                _ => {}
+            }
+        }
         let mut t_min = f64::INFINITY;
         let mut t_max = f64::NEG_INFINITY;
-        for face in self.faces.values() {
-            if !matching_surfaces.contains(&face.surface) {
-                continue;
+        let mut record_vertex = |surf: &SurfaceEntity, pt: Point3| {
+            let t_opt = match surf {
+                SurfaceEntity::Extrusion { direction, .. } => {
+                    self.vector_direction(*direction).ok().and_then(|dir| {
+                        let denom = dir.dot(normal);
+                        if denom.abs() > 1e-9 {
+                            let s = (pt - origin).dot(normal) / denom;
+                            let gen_pt = pt + dir * (-s);
+                            let (t, _) = invert_hyperbola_3d(origin, x_axis, y_axis, a, b, gen_pt);
+                            t.is_finite().then_some(t)
+                        } else {
+                            let perp = normal.cross(dir);
+                            let roots = solve_hyperbolic_linear(
+                                a * x_axis.dot(perp),
+                                b * y_axis.dot(perp),
+                                (pt - origin).dot(perp),
+                            );
+                            roots.into_iter().min_by(|&t1, &t2| {
+                                let d1 = (eval_hyperbola_3d(origin, x_axis, y_axis, a, b, t1) - pt)
+                                    .cross(dir)
+                                    .length();
+                                let d2 = (eval_hyperbola_3d(origin, x_axis, y_axis, a, b, t2) - pt)
+                                    .cross(dir)
+                                    .length();
+                                d1.partial_cmp(&d2).unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                        }
+                    })
+                }
+                SurfaceEntity::Revolution { axis, .. } => self
+                    .axis1_at(*axis, scale)
+                    .ok()
+                    .and_then(|(axis_origin, axis_dir)| {
+                        invert_revolved_hyperbola(
+                            origin,
+                            x_axis,
+                            y_axis,
+                            a,
+                            b,
+                            axis_origin,
+                            axis_dir,
+                            pt,
+                        )
+                    }),
+                _ => None,
+            };
+            if let Some(t) = t_opt
+                && t.is_finite()
+            {
+                t_min = t_min.min(t);
+                t_max = t_max.max(t);
             }
+        };
+        for face in self.faces.values() {
+            let Some(surf) = matching_surfaces.get(&face.surface) else {
+                continue;
+            };
             for bound_ref in &face.bounds {
                 let Some(bound) = self.bounds.get(bound_ref) else {
                     continue;
                 };
+                if let Some(&v_ref) = self.vertex_loops.get(&bound.loop_of_coedges)
+                    && let Some((_, pt_ref)) = self.vertices.iter().find(|(v, _)| *v == v_ref)
+                    && let Ok(pt) = self.point_at(*pt_ref, scale)
+                {
+                    record_vertex(surf, pt);
+                    continue;
+                }
                 let Some(oriented_refs) = self.loops.get(&bound.loop_of_coedges) else {
                     continue;
                 };
@@ -291,11 +580,7 @@ impl Part21 {
                             continue;
                         };
                         if let Ok(pt) = self.point_at(*pt_ref, scale) {
-                            let (t, _) = invert_hyperbola_3d(origin, x_axis, y_axis, a, b, pt);
-                            if t.is_finite() {
-                                t_min = t_min.min(t);
-                                t_max = t_max.max(t);
-                            }
+                            record_vertex(surf, pt);
                         }
                     }
                 }
@@ -305,6 +590,160 @@ impl Part21 {
             Ok((t_min, t_max))
         } else {
             Ok((-1.0, 1.0))
+        }
+    }
+
+    /// Resolve a `TRIMMED_CURVE` on an `OFFSET_CURVE_3D` whose basis is an untrimmed `HYPERBOLA`
+    /// by bounding the hyperbola directly from parameter and/or Cartesian offset trim points
+    /// before fitting the 3D offset curve.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_trimmed_offset_hyperbola_3d(
+        &self,
+        item_ref: u64,
+        offset_ref: u64,
+        basis_ref: u64,
+        placement: u64,
+        semi_axis: f64,
+        semi_imag_axis: f64,
+        distance: f64,
+        ref_direction: u64,
+        trims: [Option<f64>; 2],
+        points: [Option<Point3>; 2],
+        sense: bool,
+        scale: f64,
+    ) -> Result<CurveDef, StepError> {
+        if !distance.is_finite() {
+            return Err(StepError::Unsupported(format!(
+                "OFFSET_CURVE_3D #{offset_ref} has non-finite offset distance"
+            )));
+        }
+        let ref_dir = self.axis_at(ref_direction)?;
+        let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
+        let y_axis = normal.cross(x_axis);
+        let (a, b, d) = (semi_axis / scale, semi_imag_axis / scale, distance / scale);
+        if !(a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && d.is_finite()) {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has invalid \
+                 HYPERBOLA #{basis_ref} parameters"
+            )));
+        }
+        let pt_tol = (a.max(b).max(d.abs()) * 1e-3).max(1e-4);
+        let resolve_end = |pt_opt: Option<Point3>,
+                           param_opt: Option<f64>,
+                           label: &str|
+         -> Result<f64, StepError> {
+            if let Some(pt) = pt_opt {
+                let Some((t, residual)) =
+                    invert_offset_hyperbola_3d(origin, x_axis, y_axis, a, b, d, ref_dir, pt)
+                else {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} {label} \
+                         point could not be inverted onto offset HYPERBOLA #{basis_ref}"
+                    )));
+                };
+                if !(t.is_finite() && residual.is_finite() && residual <= pt_tol) {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} {label} \
+                         point lies {residual} off offset HYPERBOLA #{basis_ref}"
+                    )));
+                }
+                Ok(t)
+            } else if let Some(v) = param_opt {
+                if !v.is_finite() {
+                    return Err(StepError::Unsupported(format!(
+                        "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has \
+                         non-finite {label} trim parameter"
+                    )));
+                }
+                Ok(v)
+            } else {
+                Err(StepError::Unsupported(format!(
+                    "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has no {label} \
+                     trim"
+                )))
+            }
+        };
+        let t0 = resolve_end(points[0], trims[0], "start")?;
+        let t1 = resolve_end(points[1], trims[1], "end")?;
+        if (t1 - t0).abs() <= 1e-12 {
+            return Err(StepError::Unsupported(format!(
+                "TRIMMED_CURVE #{item_ref} on OFFSET_CURVE_3D #{offset_ref} has degenerate \
+                 zero-length trim"
+            )));
+        }
+        let (lo, hi) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+        let trimmed_basis = hyperbola_nurbs_3d(basis_ref, origin, x_axis, y_axis, a, b, lo, hi)?;
+        let offset_sub = cadio_kernel::nurbs_ops::offset_curve_3d(&trimmed_basis, d, ref_dir)
+            .map_err(|e| StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}")))?;
+        if sense {
+            Ok(offset_sub)
+        } else {
+            reverse_curve_def(&offset_sub, 1e-6)
+        }
+    }
+
+    /// Resolve a direct `EDGE_CURVE` on an `OFFSET_CURVE_3D` whose basis is an untrimmed
+    /// `HYPERBOLA`, bounding the hyperbola directly from the edge endpoints `[from, to]`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_edge_offset_hyperbola_3d(
+        &self,
+        edge_number: u64,
+        offset_ref: u64,
+        basis_ref: u64,
+        placement: u64,
+        semi_axis: f64,
+        semi_imag_axis: f64,
+        distance: f64,
+        ref_direction: u64,
+        from: Point3,
+        to: Point3,
+        scale: f64,
+        bounded_tol: f64,
+    ) -> Result<CurveDef, StepError> {
+        if !distance.is_finite() {
+            return Err(StepError::Unsupported(format!(
+                "OFFSET_CURVE_3D #{offset_ref} has non-finite offset distance"
+            )));
+        }
+        let ref_dir = self.axis_at(ref_direction)?;
+        let (origin, normal, x_axis) = self.frame_at(placement, scale)?;
+        let y_axis = normal.cross(x_axis);
+        let (a, b, d) = (semi_axis / scale, semi_imag_axis / scale, distance / scale);
+        if !(a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && d.is_finite()) {
+            return Err(StepError::Unsupported(format!(
+                "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{offset_ref}: invalid HYPERBOLA \
+                 #{basis_ref} parameters"
+            )));
+        }
+        let (t0, res0) = invert_offset_hyperbola_3d(origin, x_axis, y_axis, a, b, d, ref_dir, from)
+            .ok_or_else(|| {
+                StepError::Unsupported(format!(
+                    "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{offset_ref}: start vertex could \
+                     not be inverted onto offset HYPERBOLA #{basis_ref}"
+                ))
+            })?;
+        let (t1, res1) = invert_offset_hyperbola_3d(origin, x_axis, y_axis, a, b, d, ref_dir, to)
+            .ok_or_else(|| {
+            StepError::Unsupported(format!(
+                "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{offset_ref}: end vertex could \
+                     not be inverted onto offset HYPERBOLA #{basis_ref}"
+            ))
+        })?;
+        if res0 > bounded_tol || res1 > bounded_tol {
+            return Err(StepError::Unsupported(format!(
+                "EDGE_CURVE #{edge_number} OFFSET_CURVE_3D #{offset_ref}: vertex lies \
+                 {:.6} off offset HYPERBOLA #{basis_ref} (tolerance {bounded_tol:.6})",
+                res0.max(res1)
+            )));
+        }
+        let (lo, hi) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+        let trimmed_basis = hyperbola_nurbs_3d(basis_ref, origin, x_axis, y_axis, a, b, lo, hi)?;
+        let offset_sub = cadio_kernel::nurbs_ops::offset_curve_3d(&trimmed_basis, d, ref_dir)
+            .map_err(|e| StepError::Unsupported(format!("OFFSET_CURVE_3D #{offset_ref}: {e}")))?;
+        if t0 <= t1 {
+            Ok(offset_sub)
+        } else {
+            reverse_curve_def(&offset_sub, bounded_tol)
         }
     }
 

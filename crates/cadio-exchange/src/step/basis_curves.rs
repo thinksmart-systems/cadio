@@ -517,6 +517,27 @@ impl Part21 {
         let Some(base_entity) = self.curve_entity(base_id).cloned() else {
             return Err(Self::missing(base_id, "OFFSET_CURVE_3D basis curve"));
         };
+        if let CurveEntity::Hyperbola {
+            placement,
+            semi_axis,
+            semi_imag_axis,
+        } = base_entity
+        {
+            return self.resolve_trimmed_offset_hyperbola_3d(
+                item_ref,
+                offset_ref,
+                base_id,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                distance,
+                ref_direction,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+            );
+        }
         let offset_def = self.resolve_offset_curve_3d(
             offset_ref,
             off_basis,
@@ -721,6 +742,38 @@ impl Part21 {
         scale: f64,
         bounded_tol: f64,
     ) -> Result<(CurveDef, Option<f64>), StepError> {
+        let base_id = self.unwrap_curve_alias(basis)?;
+        if let Some(CurveEntity::Hyperbola {
+            placement,
+            semi_axis,
+            semi_imag_axis,
+        }) = self.curve_entity(base_id).cloned()
+        {
+            let raw = self.resolve_edge_offset_hyperbola_3d(
+                edge_number,
+                curve_ref,
+                base_id,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                distance,
+                ref_direction,
+                from,
+                to,
+                scale,
+                bounded_tol,
+            )?;
+            return bound_edge_curve_def(
+                edge_number,
+                curve_ref,
+                "OFFSET_CURVE_3D",
+                raw,
+                true,
+                from,
+                to,
+                bounded_tol,
+            );
+        }
         let raw =
             self.resolve_offset_curve_3d(curve_ref, basis, distance, ref_direction, scale, 0)?;
         bound_edge_curve_def(
