@@ -581,6 +581,263 @@ class EvalScorecardUnitTest(unittest.TestCase):
                 out = clean_runner.run_task(c1_task, {"remaining_budget_usd": 5.0})
                 self.assertEqual(out["status"], "pass", out)
 
+    def test_offline_agent_bench_geometric_failures_promote_to_hard_redlines_without_false_live_redlines(self):
+        sha = "9" * 40
+        with tempfile.TemporaryDirectory(prefix="cadio-bench-redlines-") as tmp:
+            root = Path(tmp)
+            bin_path, _ = make_stub_binary(root, sha)
+
+            # 1. Offline mode: a single dev-split volume regression on np_01_bored_plate
+            #    (passed=False, false_pass=False, checks.volume=False) MUST emit a
+            #    geometry_corruption hard redline and fail the full 12-task scorecard even
+            #    at 11/12 (0.916667 >= 0.90) with no baseline.
+            offline_runner = sc.NativeCadioEvalRunner(mode="offline", binary_path=bin_path, candidate_sha=sha)
+            offline_bench = {
+                "ok": True,
+                "latency_ms": 50,
+                "cost_usd": 0.0,
+                "budget_exhausted": False,
+                "report": {
+                    "mode": "offline_replay",
+                    "tasks": [
+                        {
+                            "id": "np_01_bored_plate",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "failed",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "missing_check": False,
+                                    "reopen_survived": False,
+                                    "independent_readback_ok": False,
+                                    "checks": {
+                                        "volume": False,
+                                        "bodies": True,
+                                        "extents": True,
+                                        "reopen_survival": False,
+                                        "reopened_volume": False,
+                                        "independent_readback": False,
+                                        "step_volume": False,
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "id": "np_02_bolted_flange_blank",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "passed",
+                                    "passed": True,
+                                    "false_pass": False,
+                                    "checks": {"volume": True, "bodies": True},
+                                }
+                            ],
+                        },
+                    ],
+                },
+            }
+            c3_task = next(t for t in sc.EVAL_CATALOG if t["id"] == "c3-agent-bench-new-part")
+            c3_out = offline_runner._slice_agent_bench(c3_task, offline_bench)
+            self.assertEqual(c3_out["status"], "fail")
+            self.assertEqual(c3_out["hard_redlines"], ["geometry_corruption"])
+            self.assertIn("np_01_bored_plate(volume", c3_out["failure_reason"])
+
+            full_tasks = passing_results()
+            for idx, entry in enumerate(full_tasks):
+                if entry["id"] == "c3-agent-bench-new-part":
+                    full_tasks[idx] = {**entry, **c3_out, "attempts": 1, "retries": 0}
+            receipt = sc.evaluate_scorecard(
+                candidate_sha=sha,
+                beta_version="0.1.2-beta.20261230.10",
+                task_results=full_tasks,
+                baseline_receipt=None,
+                min_pass_rate=0.90,
+            )
+            self.assertEqual(receipt["summary"]["passed_tasks"], 11)
+            self.assertFalse(receipt["passed"])
+            self.assertFalse(receipt["hard_redlines_passed"])
+            self.assertIn("hard_redlines_failed:geometry_corruption", receipt["failure_reasons"])
+
+            # 2. Offline mode: STEP-only readback failure on new_part emits step_corruption;
+            #    step_local_edit failure emits step_corruption.
+            step_only_bench = {
+                "ok": True,
+                "latency_ms": 20,
+                "cost_usd": 0.0,
+                "budget_exhausted": False,
+                "report": {
+                    "mode": "offline_replay",
+                    "tasks": [
+                        {
+                            "id": "np_01_bored_plate",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "failed",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "reopen_survived": True,
+                                    "independent_readback_ok": False,
+                                    "checks": {
+                                        "volume": True,
+                                        "bodies": True,
+                                        "reopen_survival": True,
+                                        "independent_readback": False,
+                                        "step_volume": False,
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "id": "se_01_bspline_cap_through_bore",
+                            "group": "step_local_edit",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "failed",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "checks": {"volume": False, "bodies": True},
+                                }
+                            ],
+                        },
+                    ],
+                },
+            }
+            c3_step_out = offline_runner._slice_agent_bench(c3_task, step_only_bench)
+            self.assertEqual(c3_step_out["hard_redlines"], ["step_corruption"])
+            c2_task = next(t for t in sc.EVAL_CATALOG if t["id"] == "c2-agent-bench-step-local-edit")
+            c2_out = offline_runner._slice_agent_bench(c2_task, step_only_bench)
+            self.assertEqual(c2_out["hard_redlines"], ["step_corruption"])
+
+            # 3. Offline mode: healthy "draft" edit (all geometric checks True, clashing stock)
+            #    fails the slice (not credited as passed) without a spurious corruption redline.
+            draft_bench = {
+                "ok": True,
+                "latency_ms": 20,
+                "cost_usd": 0.0,
+                "budget_exhausted": False,
+                "report": {
+                    "mode": "offline_replay",
+                    "tasks": [
+                        {
+                            "id": "ee_06_bolted_flange_bore_18",
+                            "group": "existing_edit",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "draft",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "missing_check": False,
+                                    "reopen_survived": True,
+                                    "independent_readback_ok": True,
+                                    "checks": {
+                                        "volume": True,
+                                        "bodies": True,
+                                        "lint_observed": True,
+                                        "reopen_survival": True,
+                                        "independent_readback": True,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+            c4_task = next(t for t in sc.EVAL_CATALOG if t["id"] == "c4-agent-bench-existing-edit")
+            c4_draft = offline_runner._slice_agent_bench(c4_task, draft_bench)
+            self.assertEqual(c4_draft["status"], "fail")
+            self.assertEqual(c4_draft["hard_redlines"], [])
+
+            # 4. Live mode: an ordinary LLM modeling error (live checks.volume=False) fails the
+            #    task without a geometry_corruption redline, whereas STEP readback failing AFTER
+            #    valid live geometry DOES trigger step_corruption.
+            live_runner = sc.NativeCadioEvalRunner(mode="live", binary_path=bin_path, candidate_sha=sha)
+            live_llm_miss = {
+                "ok": True,
+                "latency_ms": 30,
+                "cost_usd": 0.1,
+                "budget_exhausted": False,
+                "report": {
+                    "mode": "live_trial",
+                    "tasks": [
+                        {
+                            "id": "np_01_bored_plate",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "failed",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "reopen_survived": False,
+                                    "independent_readback_ok": False,
+                                    "checks": {
+                                        "volume": False,
+                                        "bodies": True,
+                                        "reopen_survival": False,
+                                        "independent_readback": False,
+                                        "step_volume": False,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+            live_miss_out = live_runner._slice_agent_bench(c3_task, live_llm_miss)
+            self.assertEqual(live_miss_out["status"], "fail")
+            self.assertEqual(live_miss_out["hard_redlines"], [])
+
+            live_step_corrupt = {
+                "ok": True,
+                "latency_ms": 30,
+                "cost_usd": 0.1,
+                "budget_exhausted": False,
+                "report": {
+                    "mode": "live_trial",
+                    "tasks": [
+                        {
+                            "id": "np_01_bored_plate",
+                            "group": "new_part",
+                            "split": "dev",
+                            "expect_refusal": False,
+                            "trials": [
+                                {
+                                    "status": "failed",
+                                    "passed": False,
+                                    "false_pass": False,
+                                    "reopen_survived": True,
+                                    "independent_readback_ok": False,
+                                    "checks": {
+                                        "volume": True,
+                                        "bodies": True,
+                                        "reopen_survival": True,
+                                        "independent_readback": False,
+                                        "step_volume": False,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+            live_step_out = live_runner._slice_agent_bench(c3_task, live_step_corrupt)
+            self.assertEqual(live_step_out["status"], "fail")
+            self.assertEqual(live_step_out["hard_redlines"], ["step_corruption"])
+
 
 if __name__ == "__main__":
     unittest.main()
