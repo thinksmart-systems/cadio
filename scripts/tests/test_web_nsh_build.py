@@ -24,10 +24,22 @@ class WebNshBuildTests(unittest.TestCase):
     def test_adapt_wasm_bindgen_glue_adds_nsh_exports_idempotently(self) -> None:
         mod = load_builder()
         sample = (
-            "function __wbg_get_imports() { return {}; }\n"
+            'import * as import1 from "nsh"\n'
+            'import * as import2 from "nsh";\n'
+            "function __wbg_get_imports() {\n"
+            "  return {\n"
+            '    "./cadio_app_bg.js": import0,\n'
+            '    "nsh": import1,\n'
+            '    "nsh": import2,\n'
+            "  };\n"
+            "}\n"
             "function __wbg_finalize_init(instance, module) { return instance; }\n"
         )
         adapted = mod.adapt_wasm_bindgen_glue(sample)
+        self.assertNotIn('from "nsh"', adapted)
+        self.assertNotIn('"nsh": import1', adapted)
+        self.assertNotIn('"nsh": import2', adapted)
+        self.assertIn('"./cadio_app_bg.js": import0,', adapted)
         self.assertIn("export function __nsh_imports()", adapted)
         self.assertIn("export function __nsh_finalize(instance, module)", adapted)
         # Re-adapting must not duplicate the NSH adapter trailer.

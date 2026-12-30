@@ -74,6 +74,22 @@ def adapt_wasm_bindgen_glue(raw_js: str) -> str:
         "",
         raw_js,
     )
+    # `wasm-bindgen --target web` emits bare ES module imports (`import * as import1 from "nsh"`)
+    # and `"nsh": import1,` entries for `nsh-platform-web`'s `extern "C"` host imports. The
+    # browser cannot resolve bare specifier `"nsh"`, and `nsh.js` already injects its own `"nsh"`
+    # import object before merging `__nsh_imports()`. Strip them cleanly.
+    cleaned = re.sub(
+        r'^import \* as import\d+ from "nsh";?\r?\n',
+        "",
+        cleaned,
+        flags=re.MULTILINE,
+    )
+    cleaned = re.sub(
+        r'^\s*"nsh": import\d+,\r?\n',
+        "",
+        cleaned,
+        flags=re.MULTILINE,
+    )
     adapter = (
         "\n// --- NSH bindgen adapter ---\n"
         "export function __nsh_imports() {\n"
