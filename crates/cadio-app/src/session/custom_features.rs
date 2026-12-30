@@ -253,7 +253,6 @@ impl Session {
             .ok_or_else(|| format!("unknown custom feature instance `{instance_id}`"))?
             .clone();
 
-        let old_primary = self.custom_feature_primary_output(instance_id);
         let was_selected_member = self
             .selected_feature_id()
             .is_some_and(|sel| existing.member_records.iter().any(|m| m == sel));
@@ -282,6 +281,13 @@ impl Session {
         let mut doc = save(self);
         let old_members: BTreeSet<&str> =
             existing.member_records.iter().map(String::as_str).collect();
+        let old_program_records: Vec<&Record> = doc
+            .program
+            .iter()
+            .filter(|r| old_members.contains(r.id.as_str()))
+            .collect();
+        let old_primary = primary_solid_record_id_refs(&old_program_records)
+            .or_else(|| self.custom_feature_primary_output(instance_id));
         let insert_at = doc
             .program
             .iter()
@@ -484,38 +490,59 @@ fn strip_prefix_in_value(value: &mut Value) {
     }
 }
 
+fn is_solid_creating_record(rec: &Record) -> bool {
+    use cadio_model::commands;
+    !rec.resolved.contains_key("target")
+        && matches!(
+            rec.command.as_str(),
+            commands::CREATE_BODY
+                | cadio_design::CREATE_CYLINDER
+                | commands::CREATE_PROFILE
+                | cadio_design::CREATE_SLOT
+                | commands::TORUS
+                | cadio_design::REVOLVE
+                | commands::SWEEP
+                | commands::LOFT
+                | commands::EXTRUDE_TO_LIMIT
+                | commands::BOOLEAN
+                | commands::CUT
+                | "doc.union"
+                | "doc.subtract"
+                | "doc.intersect"
+                | commands::MIRROR
+        )
+}
+
 fn primary_solid_record_id(records: &[Record]) -> Option<String> {
     records
         .iter()
         .rev()
-        .find(|rec| {
-            matches!(
-                rec.command.as_str(),
-                "doc.create_body"
-                    | "doc.create_cylinder"
-                    | "doc.profile_extrude"
-                    | "doc.boolean"
-                    | "doc.cut"
-                    | "doc.create_slot"
-                    | "doc.revolve"
-                    | "doc.sweep"
-                    | "doc.loft"
-                    | "doc.extrude_to_limit"
-            )
-        })
+        .find(|rec| is_solid_creating_record(rec))
+        .map(|rec| rec.id.clone())
+}
+
+fn primary_solid_record_id_refs(records: &[&Record]) -> Option<String> {
+    records
+        .iter()
+        .rev()
+        .copied()
+        .find(|rec| is_solid_creating_record(rec))
         .map(|rec| rec.id.clone())
 }
 
 fn is_missing_or_consumed_in_records(records: &[Record], id: &str) -> bool {
+    use cadio_model::commands;
     if !records.iter().any(|r| r.id == id) {
         return true;
     }
     records.iter().any(|r| {
-        matches!(r.command.as_str(), "doc.boolean" | "doc.cut")
-            && (r.params.get("target").and_then(Value::as_str) == Some(id)
-                || r.params.get("tool").and_then(Value::as_str) == Some(id)
-                || r.params.get("a").and_then(Value::as_str) == Some(id)
-                || r.params.get("b").and_then(Value::as_str) == Some(id))
+        matches!(
+            r.command.as_str(),
+            commands::BOOLEAN | commands::CUT | "doc.union" | "doc.subtract" | "doc.intersect"
+        ) && (r.params.get("target").and_then(Value::as_str) == Some(id)
+            || r.params.get("tool").and_then(Value::as_str) == Some(id)
+            || r.params.get("a").and_then(Value::as_str) == Some(id)
+            || r.params.get("b").and_then(Value::as_str) == Some(id))
     })
 }
 

@@ -894,6 +894,113 @@ pub fn shifting_block() -> Part {
             .and_then(|f| f.body.as_ref())
             .is_some()
     );
+
+    // 4. Switching final output from a box to a `doc.create_profile` extrusion while retaining an
+    //    earlier box must remap downstream references to the profile output (not the earlier box).
+    let profile_branch_dsl = r#"//! @cadio-feature
+//! type_id: acme.dsl/box_or_profile
+//! version: 1.0.0
+//! display_name: Box Or Profile
+//! category: test
+//! summary: Retains an initial box and switches final output between a box and a profile extrusion.
+//! @param use_profile | Use Profile | bool | default=false
+
+const use_profile: bool = false;
+
+pub fn box_or_profile() -> Part {
+    let mut part = Part::new("box_or_profile")
+        .box_("anchor_box", 10.0, 10.0, 5.0, 5.0)
+        .place_feature("anchor_place", "anchor_box", Placement::at(mm(-60.0), mm(0.0), mm(0.0)));
+    if use_profile {
+        let prof = Sketch::on(Plane::XY)
+            .closed_loop(vec![[-20.0, -15.0], [20.0, -15.0], [20.0, 15.0], [-20.0, 15.0]])
+            .extrude_symmetric(mm(12.0));
+        part = part.sketch("profile_out", prof);
+    } else {
+        part = part.box_("box_out", 40.0, 30.0, 6.0, 6.0);
+    }
+    part
+}
+"#;
+    let mut prof_session = Session::new();
+    registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": profile_branch_dsl }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect("register box_or_profile");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "acme.dsl/box_or_profile",
+                "id": "bp1",
+                "params": { "use_profile": false }
+            }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect("apply box_or_profile");
+    let bp_tool = registry
+        .call(
+            "doc.create_cylinder",
+            json!({ "radius": 3.0, "height": 20.0 }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect("create downstream tool for box_or_profile")
+        .result["id"]
+        .as_str()
+        .expect("bp_tool id")
+        .to_owned();
+    registry
+        .call(
+            "doc.place",
+            json!({ "id": bp_tool, "x": 0.0, "y": 0.0, "z": 0.0 }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect("place downstream tool at origin");
+    let bp_cut = registry
+        .call(
+            "doc.cut",
+            json!({ "target": "bp1__box_out", "tool": bp_tool }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect("downstream cut on bp1__box_out")
+        .result["id"]
+        .as_str()
+        .expect("bp_cut id")
+        .to_owned();
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "bp1", "params": { "use_profile": true } }),
+            &mut prof_session,
+            &ui,
+        )
+        .expect(
+            "switching final output to doc.create_profile must remap downstream cut to profile_out",
+        );
+    let cut_body = prof_session
+        .document_feature(&bp_cut)
+        .and_then(|f| f.body.as_ref())
+        .expect("remapped downstream cut solid must exist");
+    let expected_vol = 40.0 * 30.0 * 12.0 - PI * 3.0 * 3.0 * 12.0;
+    let actual_vol = mass::volume(cut_body);
+    assert!(
+        (actual_vol - expected_vol).abs() < 0.5,
+        "downstream cut must target bp1__profile_out (expected vol {expected_vol}, got {actual_vol})"
+    );
+    assert!(
+        prof_session
+            .document_feature("bp1__anchor_box")
+            .is_some_and(|f| !f.suppressed),
+        "earlier anchor_box must stay unconsumed (not mistakenly remapped)"
+    );
 }
 
 #[test]
