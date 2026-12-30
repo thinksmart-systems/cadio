@@ -5,9 +5,9 @@ The experiment starts with two analytical sections and now extends to the full
 parametric gearbox housing, frozen tolerances and budget, family-level unseen
 holdouts, three comparative strategies, external STEP transfer, and an out-of-product
 Rust vs. WebAssembly solver comparison. See the
-[proposal](../../openspec/changes/evaluate-blend-intent/proposal.md),
-[evaluation requirements](../../openspec/changes/evaluate-blend-intent/specs/cad-kernel/spec.md),
-[implementation tasks](../../openspec/changes/evaluate-blend-intent/tasks.md),
+[archived proposal](../../openspec/changes/archive/2026-12-31-evaluate-blend-intent/proposal.md),
+[evaluation requirements](../../openspec/changes/archive/2026-12-31-evaluate-blend-intent/specs/cad-kernel/spec.md),
+[completed tasks](../../openspec/changes/archive/2026-12-31-evaluate-blend-intent/tasks.md),
 [frozen manifest](../../fixtures/kernel/blend-lab-manifest.json), and
 [Gearbox Blend Lab evidence report](../evidence/gearbox-blend-lab.md).
 
