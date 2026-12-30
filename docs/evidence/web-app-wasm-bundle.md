@@ -56,21 +56,47 @@ Large `.wasm` build artifacts are **never committed to Git** (`website/.gitignor
    - When absent from `env.ASSETS` (standard Cloudflare Workers Builds from Git), streams cleanly in O(1) Worker memory from `env.CADIO_WEB_APP_ORIGIN` (optional `https://` override, e.g. R2/CDN) or `https://github.com/thinksmart-systems/cadio/releases/download/web-app/<asset>` (`x-cadio-web-origin: upstream`), rewriting `Content-Type: application/wasm` so browsers activate `WebAssembly.compileStreaming` while Cloudflare's edge applies Brotli/Gzip transfer compression.
    - When the upstream release asset is not yet published (`404`), returns `404` (`x-cadio-web-origin: unavailable`) so `website/public/app/index.html` renders a clean CADIO fallback card linking to `/#download`, GitHub Releases, and local `just web-build`.
 
+## Automated CI Release Workflow (`.github/workflows/release-web-app.yml`)
+
+Production assets for `https://usecad.io/app/` are built, verified, and published to the rolling
+`web-app` GitHub Release by `.github/workflows/release-web-app.yml`:
+
+- **Triggers & safety**:
+  - Runs automatically on `push` to `main` when `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/**`, `examples/gallery/**`, `fixtures/exchange/assembly-two-plates.step`, `scripts/build-web-nsh.py`, or `.github/workflows/release-web-app.yml` changes.
+  - Supports manual `workflow_dispatch` with `dry_run` defaulting to `true` (matching `.github/workflows/release-beta.yml`); publishing with `dry_run: false` is refused outside `refs/heads/main`.
+  - Uses `permissions: contents: write` and concurrency group `release-web-app-${{ github.ref }}` (`cancel-in-progress: true`).
+- **Deterministic toolchain & Binaryen optimization**:
+  - Sets `CARGO_TARGET_DIR: ${{ github.workspace }}/target` so `Swatinem/rust-cache@v2` caches `wasm-release` incremental artifacts across runs, then prefetches dependencies (`cargo fetch --locked --offline || cargo fetch --locked`) before invoking `scripts/build-web-nsh.py` offline.
+  - Resolves the exact `wasm-bindgen` crate version dynamically from `Cargo.lock` (`python3 scripts/build-web-nsh.py --print-wasm-bindgen-version`) and installs the matching `wasm-bindgen-cli` via `taiki-e/install-action@v2` (verified against `wasm-bindgen --version`).
+  - Installs `brotli` and SHA-256-verified Binaryen (`version_133`, `wasm-opt -Oz`), and passes `--require-tools` so CI fails closed if `nsh.js`, `wasm-bindgen`, or `wasm-opt` is absent.
+- **Automated bundle verification (`--verify-only --require-wasm-opt --write-checksums`)**:
+  - Asserts all four required assets (`cadio_app.wasm`, `nsh.js`, `nsh-bindgen.js`, `web-manifest.json`) exist as non-empty regular files matching `web-manifest.json` sizes and SHA-256 digests, with `wasm_bindgen: true` and `wasm_opt: true`.
+  - Asserts `cadio_app.wasm` starts with the WebAssembly v1 magic header and fits within Cloudflare's `25 MiB` static asset cap (`<= 26,214,400 B`).
+  - Compiles `dist/web-app/cadio_app.wasm` with Node.js `new WebAssembly.Module(...)` and asserts required NSH exports (`memory`, `nsh_app_init`, `nsh_start_rust`, `nsh_alloc`, `nsh_dealloc`) are present.
+  - Asserts `dist/web-app/nsh.js` exports `createPlayer` and `dist/web-app/nsh-bindgen.js` contains zero bare `"nsh"` ES imports or `"nsh":` import-map entries while exporting `__nsh_imports` and `__nsh_finalize`.
+  - Generates and verifies `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt`) and uploads `dist/web-app/` as a workflow artifact (`cadio-web-app-<short-sha>`).
+- **Atomic rolling `web-app` release publication (`--publish-release`)**:
+  - Re-verifies the staged bundle and `SHA256SUMS.txt` before touching GitHub and blocks stale reruns from regressing `refs/tags/web-app` to an older ancestor commit.
+  - Creates initial releases as `--draft --prerelease --latest=false`, uploads assets in safe order (`cadio_app.wasm`, `nsh-bindgen.js`, `nsh.js`, `web-manifest.json`, `SHA256SUMS.txt`) with `--clobber`, syncs `refs/tags/web-app` to the built commit SHA, writes commit SHA and size summary release notes, and keeps `--prerelease --latest=false` so desktop `releases/latest` is never hijacked.
+
 ## Reproducible Verification Commands
 
 ```bash
 # Build optimized wasm-release bundle, stage to website/public/app/, emit web-manifest.json & size report
 just web-build
 
+# Verify staged bundle (4 assets, <= 25 MiB cap, Node.js WebAssembly.Module exports, JS glue, SHA256SUMS.txt)
+python3 scripts/build-web-nsh.py --out website/public/app --verify-only --write-checksums
+
 # Verify zero-warning wasm32 compilation (core + full app)
 just wasm-check && just web-check
 
-# Verify bundler unit tests and website Worker + Cloudflare build output
+# Verify bundler/publisher unit tests, workflow YAML contract, and website Worker + Cloudflare build output
 python3 -m unittest scripts/tests/test_web_nsh_build.py -v
 (cd website && pnpm test && pnpm build)
 ```
 
 ## Residual Scope & Optional Further Reduction
 
-- Running Binaryen `wasm-opt -Oz` (wired automatically into `scripts/build-web-nsh.py` whenever `wasm-opt` is installed in CI/release builds) is expected to shave an additional ~10–15% off the `23.97 MiB` raw binary.
-- Live headless Chromium WebGPU end-to-end smoke testing against a published `web-app` release tag was not run on this headless Linux host (no browser binary / live Cloudflare deploy credentials in this environment); `WebAssembly.Module` compilation, NSH export contract (`nsh_app_init`, `nsh_start_rust`, `nsh_alloc`, `nsh_dealloc`), bindgen glue adaptation, and Cloudflare Worker unit + build tests all passed locally.
+- Binaryen `wasm-opt -Oz` (pinned `version_133` in `.github/workflows/release-web-app.yml`) was verified end-to-end on `dc18dae0` (`scripts/build-web-nsh.py --profile wasm-release --require-tools` + `--verify-only --require-wasm-opt --write-checksums`), producing `23,508,682 B` (`22.42 MiB`) raw (`2.58 MiB` headroom under Cloudflare's `25 MiB` cap), `9,298,905 B` (`8.87 MiB`) `gzip -9`, and `7,626,193 B` (`7.27 MiB`) `brotli -9` while passing Node.js `WebAssembly.Module` compilation, NSH export checks (`memory`, `nsh_app_init`, `nsh_start_rust`, `nsh_alloc`, `nsh_dealloc`), zero bare `"nsh"` ES import checks, and `sha256sum -c SHA256SUMS.txt`.
+- Live GitHub Actions execution on `main` (publishing the initial `web-app` release assets) and headless Chromium WebGPU end-to-end smoke testing against `https://usecad.io/app/` take effect once `.github/workflows/release-web-app.yml` lands on `main`.
