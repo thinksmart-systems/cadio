@@ -22,11 +22,7 @@ on:
         default: true
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release-web-app-${{ github.ref }}
-  cancel-in-progress: true
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,9 +33,19 @@ env:
 
 jobs:
   build:
-    name: Build, Verify & Publish WebAssembly Workbench
+    name: Build & Verify WebAssembly Workbench
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+    concurrency:
+      group: release-web-app-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,6 +56,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -76,6 +83,9 @@ jobs:
               fh.write(f"should_publish={'true' if should_publish else 'false'}\n")
               fh.write(f"target_sha={target_sha}\n")
               fh.write(f"short_sha={target_sha[:7]}\n")
+              fh.write(
+                  f"artifact_name=cadio-web-app-{target_sha[:7]}-{os.environ['RUN_ATTEMPT'].strip()}\n"
+              )
               fh.write(f"wasm_bindgen_version={wasm_bindgen_version}\n")
 
           print(
@@ -167,19 +177,47 @@ jobs:
       - name: Upload WebAssembly bundle artifact
         uses: actions/upload-artifact@v7
         with:
-          name: cadio-web-app-${{ steps.meta.outputs.short_sha }}
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: dist/web-app/
           retention-days: 14
           if-no-files-found: error
 
-      - name: Publish rolling web-app GitHub Release
-        if: steps.meta.outputs.should_publish == 'true'
+  publish:
+    name: Publish Rolling web-app Release
+    needs: [build]
+    if: needs.build.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-web-app-publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.target_sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Download verified WebAssembly bundle artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist/web-app
+
+      - name: Stage private draft and publish rolling web-app release
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ steps.meta.outputs.target_sha }}
+          TARGET_SHA: ${{ needs.build.outputs.target_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          (cd dist/web-app && sha256sum -c SHA256SUMS.txt)
           python3 scripts/build-web-nsh.py \
             --out dist/web-app \
             --publish-release \

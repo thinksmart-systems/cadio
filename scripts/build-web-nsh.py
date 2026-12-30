@@ -10,10 +10,12 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 
@@ -464,40 +466,47 @@ def render_release_notes(
 
 
 class GithubReleaseClient:
-    """Thin `gh` CLI wrapper for atomic rolling `web-app` release publication."""
+    """Thin `gh` CLI wrapper for draft-staged atomic rolling `web-app` release publication."""
 
     def __init__(self, repo: str) -> None:
         self.repo = repo
 
-    def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(["gh", *args], text=True, capture_output=True, check=False)
+    def _run(
+        self,
+        *args: str,
+        check: bool = True,
+        stdin_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            ["gh", *args],
+            input=stdin_text,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
         if check and proc.returncode != 0:
             detail = (proc.stderr or proc.stdout).strip() or f"gh {' '.join(args[:2])} failed"
             raise RuntimeError(detail)
         return proc
 
-    def view_release(self, tag: str) -> dict[str, object] | None:
-        proc = self._run(
-            "release",
-            "view",
-            tag,
-            "--repo",
-            self.repo,
-            "--json",
-            "tagName,isDraft,isPrerelease,targetCommitish,assets",
-            check=False,
-        )
+    def get_release_by_tag(self, tag: str) -> dict[str, object] | None:
+        proc = self._run("api", f"repos/{self.repo}/releases/tags/{tag}", check=False)
         if proc.returncode != 0:
             err = proc.stderr.strip().lower()
-            if "release not found" in err or "http 404" in err:
+            if "http 404" in err or "not found" in err:
                 return None
-            raise RuntimeError(proc.stderr.strip() or f"gh release view {tag} failed")
+            raise RuntimeError(proc.stderr.strip() or f"gh api releases/tags/{tag} failed")
+        return json.loads(proc.stdout)
+
+    def get_release_by_id(self, release_id: int) -> dict[str, object]:
+        proc = self._run("api", f"repos/{self.repo}/releases/{release_id}")
         return json.loads(proc.stdout)
 
     def tag_commit(self, tag: str) -> str | None:
         ref = self._run("api", f"repos/{self.repo}/git/ref/tags/{tag}", check=False)
         if ref.returncode != 0:
-            if "http 404" in ref.stderr.lower() or "not found" in ref.stderr.lower():
+            err = ref.stderr.strip().lower()
+            if "http 404" in err or "not found" in err:
                 return None
             raise RuntimeError(ref.stderr.strip() or f"gh api git/ref/tags/{tag} failed")
         return self._run("api", f"repos/{self.repo}/commits/{tag}", "--jq", ".sha").stdout.strip()
@@ -511,7 +520,8 @@ class GithubReleaseClient:
             check=False,
         )
         if proc.returncode != 0:
-            if "http 404" in proc.stderr.lower() or "not found" in proc.stderr.lower():
+            err = proc.stderr.strip().lower()
+            if "http 404" in err or "not found" in err:
                 return None
             raise RuntimeError(proc.stderr.strip() or "gh api compare failed")
         return proc.stdout.strip()
@@ -540,62 +550,120 @@ class GithubReleaseClient:
                 f"sha={target_sha}",
             )
 
-    def create_draft(self, tag: str, target_sha: str, title: str, notes_path: Path) -> None:
-        self._run(
-            "release",
-            "create",
-            tag,
-            "--repo",
-            self.repo,
-            "--draft",
-            "--prerelease",
-            "--latest=false",
-            "--target",
-            target_sha,
-            "--title",
-            title,
-            "--notes-file",
-            str(notes_path),
+    def create_draft_release(
+        self,
+        *,
+        tag_name: str,
+        target_commitish: str,
+        name: str,
+        body: str,
+    ) -> dict[str, object]:
+        payload = json.dumps(
+            {
+                "tag_name": tag_name,
+                "target_commitish": target_commitish,
+                "name": name,
+                "body": body,
+                "draft": True,
+                "prerelease": True,
+                "make_latest": "false",
+            }
         )
+        proc = self._run(
+            "api",
+            "-X",
+            "POST",
+            f"repos/{self.repo}/releases",
+            "--input",
+            "-",
+            stdin_text=payload,
+        )
+        return json.loads(proc.stdout)
 
-    def upload_asset(self, tag: str, path: Path) -> None:
+    def upload_assets(self, tag: str, paths: list[Path]) -> None:
         self._run(
             "release",
             "upload",
             tag,
-            str(path),
+            *(str(p) for p in paths),
             "--repo",
             self.repo,
             "--clobber",
         )
 
-    def edit_release(
+    def update_release(
         self,
-        tag: str,
+        release_id: int,
         *,
-        target_sha: str,
-        title: str,
-        notes_path: Path,
-        publish: bool,
-    ) -> None:
-        args = [
-            "release",
-            "edit",
-            tag,
-            "--repo",
-            self.repo,
-            "--prerelease",
-            "--latest=false",
-            "--target",
-            target_sha,
-            "--title",
-            title,
-            "--notes-file",
-            str(notes_path),
-        ]
-        if publish:
-            args.append("--draft=false")
-        self._run(*args)
+        tag_name: str,
+        draft: bool,
+        prerelease: bool = True,
+        target_commitish: str | None = None,
+        name: str | None = None,
+        body: str | None = None,
+    ) -> dict[str, object]:
+        fields: dict[str, object] = {
+            "tag_name": tag_name,
+            "draft": draft,
+            "prerelease": prerelease,
+            "make_latest": "false",
+        }
+        if target_commitish is not None:
+            fields["target_commitish"] = target_commitish
+        if name is not None:
+            fields["name"] = name
+        if body is not None:
+            fields["body"] = body
+        proc = self._run(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{self.repo}/releases/{release_id}",
+            "--input",
+            "-",
+            stdin_text=json.dumps(fields),
+        )
+        return json.loads(proc.stdout)
+
+    def delete_release(self, release_id: int) -> None:
+        self._run("api", "-X", "DELETE", f"repos/{self.repo}/releases/{release_id}")
+
+
+def _verify_remote_release_assets(
+    release: dict[str, object],
+    expected_sizes: dict[str, int],
+    expected_digests: dict[str, str],
+    *,
+    label: str,
+) -> None:
+    raw_assets = release.get("assets", [])
+    if not isinstance(raw_assets, list):
+        raise RuntimeError(f"{label} release assets field is not a list")
+    by_name = {
+        str(item["name"]): item
+        for item in raw_assets
+        if isinstance(item, dict) and "name" in item
+    }
+    missing = set(expected_sizes) - set(by_name)
+    if missing:
+        raise RuntimeError(f"{label} release missing expected assets: {sorted(missing)}")
+    for name, expected_size in expected_sizes.items():
+        asset = by_name[name]
+        state = asset.get("state")
+        if state is not None and state != "uploaded":
+            raise RuntimeError(f"{label} release asset {name!r} has state {state!r}, expected 'uploaded'")
+        actual_size = asset.get("size")
+        if actual_size != expected_size:
+            raise RuntimeError(
+                f"{label} release asset {name!r} size mismatch: {actual_size!r} != {expected_size}"
+            )
+        actual_digest = asset.get("digest")
+        if isinstance(actual_digest, str) and actual_digest:
+            expected_digest = f"sha256:{expected_digests[name]}"
+            if actual_digest != expected_digest:
+                raise RuntimeError(
+                    f"{label} release asset {name!r} digest mismatch: {actual_digest!r} != {expected_digest!r}"
+                )
 
 
 def publish_web_release(
@@ -609,8 +677,16 @@ def publish_web_release(
     check_node: bool = True,
     node_bin: Path | None = None,
     client: GithubReleaseClient | None = None,
+    retry_delay_seconds: float = 1.0,
 ) -> None:
-    """Verify staged bundle + checksums, then atomically create/update the rolling `web-app` release."""
+    """Verify bundle + checksums, stage all assets on a private draft, then cut over atomically.
+
+    Never mutates or `--clobber`s live `web-app` assets in place: all five files are uploaded and
+    verified (state, byte size, and SHA-256 digest when reported) on a private draft release first.
+    During cutover, any prior live release is parked as a private draft (preserving its original
+    assets intact) and automatically restored if publishing the staged draft fails; the prior draft
+    is deleted only after the newly published `web-app` release passes live verification.
+    """
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError(f"invalid GitHub repository slug: {repo!r}")
     if not re.fullmatch(r"[0-9a-f]{40}", target_sha):
@@ -626,12 +702,14 @@ def publish_web_release(
         node_bin=node_bin,
     )
     upload_paths = [out_dir / name for name in PUBLISH_UPLOAD_ORDER]
+    expected_sizes = {p.name: p.stat().st_size for p in upload_paths}
+    expected_digests = {p.name: sha256_file(p) for p in upload_paths}
     gh = client if client is not None else GithubReleaseClient(repo)
 
-    existing_release = gh.view_release(tag)
-    if existing_release is not None and existing_release.get("tagName") != tag:
+    existing_live = gh.get_release_by_tag(tag)
+    if existing_live is not None and existing_live.get("tag_name") != tag:
         raise ValueError(
-            f"existing release tag mismatch: {existing_release.get('tagName')!r} != {tag!r}"
+            f"existing release tag mismatch: {existing_live.get('tag_name')!r} != {tag!r}"
         )
     existing_tag_sha = gh.tag_commit(tag)
     if existing_tag_sha is not None and existing_tag_sha != target_sha:
@@ -643,77 +721,164 @@ def publish_web_release(
             )
 
     notes_text = render_release_notes(out_dir, repo=repo, target_sha=target_sha, run_url=run_url)
-    with tempfile.TemporaryDirectory() as tmp:
-        notes_path = Path(tmp) / "release-notes.md"
-        notes_path.write_text(notes_text, encoding="utf-8")
+    nonce = secrets.token_hex(4)
+    stage_tag = f"{tag}-stage-{target_sha[:12]}-{nonce}"
 
-        if existing_release is None:
-            if existing_tag_sha is not None and existing_tag_sha != target_sha:
-                gh.sync_tag(tag, target_sha, exists=True)
-            gh.create_draft(tag, target_sha, ROLLING_RELEASE_TITLE, notes_path)
-            for path in upload_paths:
-                gh.upload_asset(tag, path)
-            gh.edit_release(
-                tag,
-                target_sha=target_sha,
-                title=ROLLING_RELEASE_TITLE,
-                notes_path=notes_path,
-                publish=True,
-            )
-        elif existing_release.get("isDraft"):
-            if existing_tag_sha is not None and existing_tag_sha != target_sha:
-                gh.sync_tag(tag, target_sha, exists=True)
-            gh.edit_release(
-                tag,
-                target_sha=target_sha,
-                title=ROLLING_RELEASE_TITLE,
-                notes_path=notes_path,
-                publish=False,
-            )
-            for path in upload_paths:
-                gh.upload_asset(tag, path)
-            gh.edit_release(
-                tag,
-                target_sha=target_sha,
-                title=ROLLING_RELEASE_TITLE,
-                notes_path=notes_path,
-                publish=True,
-            )
-        else:
-            for path in upload_paths:
-                gh.upload_asset(tag, path)
-            if existing_tag_sha != target_sha:
-                gh.sync_tag(tag, target_sha, exists=existing_tag_sha is not None)
-            gh.edit_release(
-                tag,
-                target_sha=target_sha,
-                title=ROLLING_RELEASE_TITLE,
-                notes_path=notes_path,
-                publish=False,
-            )
-
-    final_release = gh.view_release(tag)
-    if final_release is None:
-        raise RuntimeError(f"release {tag!r} not found after publish")
-    if final_release.get("tagName") != tag:
-        raise RuntimeError(f"published release tag mismatch: {final_release.get('tagName')!r} != {tag!r}")
-    if final_release.get("isDraft") is not False:
-        raise RuntimeError(f"release {tag!r} remained a draft after publish")
-    if final_release.get("isPrerelease") is not True:
-        raise RuntimeError(f"release {tag!r} must be a prerelease so it never hijacks releases/latest")
-    published_assets = {
-        str(item["name"])
-        for item in final_release.get("assets", [])  # type: ignore[union-attr]
-        if isinstance(item, dict) and "name" in item
-    }
-    missing = set(PUBLISH_UPLOAD_ORDER) - published_assets
-    if missing:
-        raise RuntimeError(f"release {tag!r} missing expected assets after publish: {sorted(missing)}")
-    final_tag_sha = gh.tag_commit(tag)
-    if final_tag_sha != target_sha:
-        raise RuntimeError(
-            f"rolling tag {tag!r} points to {final_tag_sha!r}, expected {target_sha!r}"
+    # Phase 1: Stage and verify the complete bundle in a private draft while live `web-app` stays untouched.
+    staged_draft = gh.create_draft_release(
+        tag_name=stage_tag,
+        target_commitish=target_sha,
+        name=ROLLING_RELEASE_TITLE,
+        body=notes_text,
+    )
+    stage_id = int(staged_draft["id"])  # type: ignore[arg-type]
+    try:
+        gh.upload_assets(stage_tag, upload_paths)
+        verified_draft = gh.get_release_by_id(stage_id)
+        if verified_draft.get("draft") is not True:
+            raise RuntimeError(f"staged release {stage_id} unexpectedly became public before cutover")
+        if verified_draft.get("prerelease") is not True:
+            raise RuntimeError(f"staged release {stage_id} must be marked prerelease")
+        _verify_remote_release_assets(
+            verified_draft,
+            expected_sizes,
+            expected_digests,
+            label=f"staged draft {stage_id}",
         )
+    except Exception:
+        try:
+            gh.delete_release(stage_id)
+        except Exception as cleanup_exc:
+            print(
+                f"[web-publish] warning: failed to delete incomplete draft {stage_id}: {cleanup_exc}",
+                file=sys.stderr,
+            )
+        raise
+
+    # Phase 2: Atomic metadata cutover with automatic rollback of the previous live release.
+    old_id = int(existing_live["id"]) if existing_live is not None else None  # type: ignore[arg-type]
+    old_target = (
+        str(existing_live.get("target_commitish") or "")
+        if existing_live is not None
+        else ""
+    )
+    parked_old = False
+    tag_moved = False
+    stage_published = False
+    try:
+        if old_id is not None:
+            gh.update_release(
+                old_id,
+                tag_name=f"{tag}-rollback-{nonce}",
+                draft=True,
+                prerelease=True,
+            )
+            parked_old = True
+
+        if existing_tag_sha is not None and existing_tag_sha != target_sha:
+            gh.sync_tag(tag, target_sha, exists=True)
+            tag_moved = True
+
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                gh.update_release(
+                    stage_id,
+                    tag_name=tag,
+                    target_commitish=target_sha,
+                    name=ROLLING_RELEASE_TITLE,
+                    body=notes_text,
+                    draft=False,
+                    prerelease=True,
+                )
+                stage_published = True
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt < 3 and retry_delay_seconds > 0:
+                    time.sleep(retry_delay_seconds * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+
+        final_release = gh.get_release_by_tag(tag)
+        if final_release is None:
+            raise RuntimeError(f"release {tag!r} not found after publish")
+        if int(final_release["id"]) != stage_id:  # type: ignore[arg-type]
+            raise RuntimeError(
+                f"published release id mismatch: {final_release.get('id')!r} != {stage_id}"
+            )
+        if final_release.get("tag_name") != tag:
+            raise RuntimeError(
+                f"published release tag mismatch: {final_release.get('tag_name')!r} != {tag!r}"
+            )
+        if final_release.get("draft") is not False:
+            raise RuntimeError(f"release {tag!r} remained a draft after publish")
+        if final_release.get("prerelease") is not True:
+            raise RuntimeError(
+                f"release {tag!r} must be a prerelease so it never hijacks releases/latest"
+            )
+        _verify_remote_release_assets(
+            final_release,
+            expected_sizes,
+            expected_digests,
+            label=f"published {tag!r}",
+        )
+        final_tag_sha = gh.tag_commit(tag)
+        if final_tag_sha != target_sha:
+            raise RuntimeError(
+                f"rolling tag {tag!r} points to {final_tag_sha!r}, expected {target_sha!r}"
+            )
+    except Exception:
+        if stage_published:
+            try:
+                gh.delete_release(stage_id)
+            except Exception as rollback_exc:
+                print(
+                    f"[web-publish] warning: rollback failed to delete bad release {stage_id}: {rollback_exc}",
+                    file=sys.stderr,
+                )
+        if tag_moved and existing_tag_sha is not None:
+            try:
+                gh.sync_tag(tag, existing_tag_sha, exists=True)
+            except Exception as rollback_exc:
+                print(
+                    f"[web-publish] warning: rollback failed to restore tag {tag!r}: {rollback_exc}",
+                    file=sys.stderr,
+                )
+        if parked_old and old_id is not None:
+            try:
+                gh.update_release(
+                    old_id,
+                    tag_name=tag,
+                    target_commitish=old_target or (existing_tag_sha or target_sha),
+                    draft=False,
+                    prerelease=True,
+                )
+            except Exception as rollback_exc:
+                print(
+                    f"[web-publish] warning: rollback failed to restore previous release {old_id}: {rollback_exc}",
+                    file=sys.stderr,
+                )
+        if not stage_published:
+            try:
+                gh.delete_release(stage_id)
+            except Exception as cleanup_exc:
+                print(
+                    f"[web-publish] warning: failed to delete unused draft {stage_id}: {cleanup_exc}",
+                    file=sys.stderr,
+                )
+        raise
+
+    # Phase 3: Delete parked prior release only after the new live `web-app` release is verified.
+    if old_id is not None:
+        try:
+            gh.delete_release(old_id)
+        except Exception as cleanup_exc:
+            print(
+                f"[web-publish] warning: published {tag!r} cleanly but failed to delete retired draft {old_id}: {cleanup_exc}",
+                file=sys.stderr,
+            )
 
 
 def measure_wasm_sizes(

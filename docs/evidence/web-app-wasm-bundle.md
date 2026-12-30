@@ -64,7 +64,7 @@ Production assets for `https://usecad.io/app/` are built, verified, and publishe
 - **Triggers & safety**:
   - Runs automatically on `push` to `main` when `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/**`, `examples/gallery/**`, `fixtures/exchange/assembly-two-plates.step`, `scripts/build-web-nsh.py`, or `.github/workflows/release-web-app.yml` changes.
   - Supports manual `workflow_dispatch` with `dry_run` defaulting to `true` (matching `.github/workflows/release-beta.yml`); publishing with `dry_run: false` is refused outside `refs/heads/main`.
-  - Uses `permissions: contents: write` and concurrency group `release-web-app-${{ github.ref }}` (`cancel-in-progress: true`).
+  - Splits `build` (`permissions: contents: read`, concurrency `release-web-app-${{ github.ref }}`, `cancel-in-progress: true`) from `publish` (`permissions: contents: write`, concurrency `release-web-app-publish-${{ github.ref }}`, `cancel-in-progress: false`) so superseded Rust builds cancel cleanly without ever interrupting an in-flight release cutover.
 - **Deterministic toolchain & Binaryen optimization**:
   - Sets `CARGO_TARGET_DIR: ${{ github.workspace }}/target` so `Swatinem/rust-cache@v2` caches `wasm-release` incremental artifacts across runs, then prefetches dependencies (`cargo fetch --locked --offline || cargo fetch --locked`) before invoking `scripts/build-web-nsh.py` offline.
   - Resolves the exact `wasm-bindgen` crate version dynamically from `Cargo.lock` (`python3 scripts/build-web-nsh.py --print-wasm-bindgen-version`) and installs the matching `wasm-bindgen-cli` via `taiki-e/install-action@v2` (verified against `wasm-bindgen --version`).
@@ -75,9 +75,10 @@ Production assets for `https://usecad.io/app/` are built, verified, and publishe
   - Compiles `dist/web-app/cadio_app.wasm` with Node.js `new WebAssembly.Module(...)` and asserts required NSH exports (`memory`, `nsh_app_init`, `nsh_start_rust`, `nsh_alloc`, `nsh_dealloc`) are present.
   - Asserts `dist/web-app/nsh.js` exports `createPlayer` and `dist/web-app/nsh-bindgen.js` contains zero bare `"nsh"` ES imports or `"nsh":` import-map entries while exporting `__nsh_imports` and `__nsh_finalize`.
   - Generates and verifies `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt`) and uploads `dist/web-app/` as a workflow artifact (`cadio-web-app-<short-sha>`).
-- **Atomic rolling `web-app` release publication (`--publish-release`)**:
-  - Re-verifies the staged bundle and `SHA256SUMS.txt` before touching GitHub and blocks stale reruns from regressing `refs/tags/web-app` to an older ancestor commit.
-  - Creates initial releases as `--draft --prerelease --latest=false`, uploads assets in safe order (`cadio_app.wasm`, `nsh-bindgen.js`, `nsh.js`, `web-manifest.json`, `SHA256SUMS.txt`) with `--clobber`, syncs `refs/tags/web-app` to the built commit SHA, writes commit SHA and size summary release notes, and keeps `--prerelease --latest=false` so desktop `releases/latest` is never hijacked.
+- **Draft-staged atomic rolling `web-app` release publication (`--publish-release`)**:
+  - Re-verifies the downloaded bundle and `SHA256SUMS.txt` before touching GitHub and blocks stale reruns from regressing `refs/tags/web-app` to an older ancestor commit.
+  - Stages all five assets (`cadio_app.wasm`, `nsh-bindgen.js`, `nsh.js`, `web-manifest.json`, `SHA256SUMS.txt`) on a private draft release first and verifies every remote asset (`state == "uploaded"`, exact byte size, and SHA-256 digest when reported) while the live `web-app` release remains completely untouched (never mutating live assets in place with `--clobber`).
+  - During cutover, parks any prior live `web-app` release as a private draft (preserving its original assets intact), updates `refs/tags/web-app`, and publishes the pre-staged draft as `web-app` (`draft: false`, `prerelease: true`, `make_latest: "false"` so desktop `releases/latest` is never hijacked) with retries and automatic rollback restoring the previous release if cutover fails; the retired prior draft is deleted only after live post-publish verification succeeds.
 
 ## Reproducible Verification Commands
 
