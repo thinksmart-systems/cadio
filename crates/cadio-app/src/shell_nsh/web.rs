@@ -1359,15 +1359,19 @@ pub fn web_root() -> nsh_core::element::Root {
         )
 }
 
-/// Register Cadio's pure-Rust UI sets and [`web_root`] with `nsh-platform-web`.
+/// Register Cadio's pure-Rust [`web_root`] with `nsh-platform-web`.
+///
+/// Cadio is a pure-Rust NSH application (no TSX/JS component lookup by name), so passing an empty
+/// UI-set list avoids retaining the full `nsh_base::registry()` dispatch table (emoji picker,
+/// terminal emulator, rich-text/HTML editor, plotting, data table) inside `cadio_app.wasm`.
 #[cfg(all(feature = "nsh-web", target_arch = "wasm32"))]
 pub fn register_web_app() {
-    nsh_platform_web::set_ui_sets(vec![nsh_base::registry()]);
+    nsh_platform_web::set_ui_sets(Vec::new());
     nsh_platform_web::set_root(web_root);
 }
 
 #[cfg(all(feature = "nsh-web", target_arch = "wasm32"))]
-nsh_platform_web::rust_app!(vec![nsh_base::registry()], web_root());
+nsh_platform_web::rust_app!(Vec::new(), web_root());
 
 #[cfg(test)]
 #[path = "web_tests.rs"]

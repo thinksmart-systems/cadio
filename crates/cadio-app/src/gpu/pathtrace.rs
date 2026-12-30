@@ -29,7 +29,9 @@ use super::pathtrace_svgf::{
     CameraProjectionBasis, SvgfPipeline, storage_ro_entry, storage_tex_entry,
     unfilterable_tex_entry, uniform_entry,
 };
-use super::{pathtrace_hw, pathtrace_oidn, pathtrace_unet, shared_device};
+#[cfg(not(target_arch = "wasm32"))]
+use super::pathtrace_unet;
+use super::{pathtrace_hw, pathtrace_oidn, shared_device};
 use crate::session::{Capture, CaptureStyle};
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -134,6 +136,7 @@ pub struct StudioPathTracer {
     last_camera: Option<CameraSignature>,
     last_svgf_style: Option<SvgfStyleSignature>,
     last_scene_generation: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
     unet: Option<pathtrace_unet::GpuUnetDenoiser>,
     readback: Rgba8Readback,
 }
@@ -324,6 +327,7 @@ impl StudioPathTracer {
             last_camera: None,
             last_svgf_style: None,
             last_scene_generation: None,
+            #[cfg(not(target_arch = "wasm32"))]
             unet: None,
             readback: Rgba8Readback::default(),
         }
@@ -1350,6 +1354,7 @@ impl StudioPathTracer {
         self.gbuffer_dirty = false;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn encode_unet_denoise(&mut self) -> bool {
         if self.unet.is_none() {
             self.unet =
@@ -1368,6 +1373,11 @@ impl StudioPathTracer {
             &self.targets.denoise_views[0],
         );
         true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn encode_unet_denoise(&mut self) -> bool {
+        false
     }
 
     fn encode_denoise_and_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {

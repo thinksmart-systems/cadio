@@ -10,11 +10,18 @@ const REPO_URL = 'https://github.com/thinksmart-systems/cadio'
 const LATEST_MANIFEST_UPSTREAM = `${REPO_URL}/releases/latest/download/latest.json`
 const BETA_MANIFEST_UPSTREAM = `${REPO_URL}/releases/download/beta/beta-v2.json`
 const BETA_MANIFEST_FALLBACK_UPSTREAM = `${REPO_URL}/releases/download/beta/beta.json`
+const WEB_APP_UPSTREAM_BASE = `${REPO_URL}/releases/download/web-app`
 const RELEASES_URL = `${REPO_URL}/releases`
 const LANG_COOKIE = 'cadio_lang'
 const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
 const MANIFEST_STALE_RETENTION_SECONDS = 86400
 const CACHED_AT_HEADER = 'x-cadio-cached-at'
+const WEB_APP_ASSETS = {
+  'cadio_app.wasm': { contentType: 'application/wasm', maxAge: 3600 },
+  'nsh.js': { contentType: 'text/javascript; charset=utf-8', maxAge: 3600 },
+  'nsh-bindgen.js': { contentType: 'text/javascript; charset=utf-8', maxAge: 3600 },
+  'web-manifest.json': { contentType: 'application/json; charset=utf-8', maxAge: 300 },
+}
 
 const ANSI_BANNER = `
   ${B}${W}C Λ D I O${X}  ${M}·${X}  ${S}3D CAD for people and agents.${X}
@@ -57,6 +64,167 @@ function withSecurityHeaders(headers, isRoot) {
     headers.set('vary', ROOT_VARY)
   }
   return headers
+}
+
+function withWebAppHeaders(headers) {
+  withSecurityHeaders(headers, false)
+  headers.set('cross-origin-opener-policy', 'same-origin')
+  headers.set('cross-origin-embedder-policy', 'credentialless')
+  headers.set('cross-origin-resource-policy', 'same-origin')
+  return headers
+}
+
+function resolveWebAppUpstreamBase(env) {
+  const configured = typeof env?.CADIO_WEB_APP_ORIGIN === 'string' ? env.CADIO_WEB_APP_ORIGIN.trim() : ''
+  if (configured) {
+    try {
+      const parsed = new URL(configured)
+      if (parsed.protocol === 'https:') {
+        return parsed.toString().replace(/\/+$/, '')
+      }
+    } catch {
+      /* Ignore malformed override and use default GitHub Releases web-app base. */
+    }
+  }
+  return WEB_APP_UPSTREAM_BASE
+}
+
+async function serveWebApp(request, env, url) {
+  const isHead = request.method === 'HEAD'
+  if (request.method !== 'GET' && !isHead) {
+    return new Response('Method Not Allowed\n', {
+      status: 405,
+      headers: withWebAppHeaders(
+        new Headers({ allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' }),
+      ),
+    })
+  }
+
+  if (url.pathname === '/app') {
+    const canonical = new URL('/app/' + url.search, url.origin)
+    return new Response(null, {
+      status: 301,
+      headers: withWebAppHeaders(
+        new Headers({
+          location: canonical.toString(),
+          'cache-control': 'public, max-age=3600',
+        }),
+      ),
+    })
+  }
+
+  if (url.pathname === '/app/' || url.pathname === '/app/index.html') {
+    const htmlUrl = new URL('/app/index.html', url.origin)
+    const assetRes = await env.ASSETS.fetch(
+      new Request(htmlUrl.toString(), { method: request.method, headers: request.headers }),
+    )
+    if (!assetRes.ok && assetRes.status !== 304) {
+      assetRes.body?.cancel?.()
+      return new Response(isHead ? null : 'Web workbench entry not found\n', {
+        status: assetRes.status === 404 ? 404 : 502,
+        headers: withWebAppHeaders(
+          new Headers({ 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }),
+        ),
+      })
+    }
+    const headers = withWebAppHeaders(new Headers(assetRes.headers))
+    headers.set('content-type', 'text/html; charset=utf-8')
+    headers.set('cache-control', 'public, max-age=300')
+    headers.set('x-cadio-web-origin', 'static')
+    if (isHead || assetRes.status === 304) {
+      assetRes.body?.cancel?.()
+      return new Response(null, { status: assetRes.status, headers })
+    }
+    return new Response(assetRes.body, { status: assetRes.status, headers })
+  }
+
+  const rel = url.pathname.slice('/app/'.length)
+  if (!Object.hasOwn(WEB_APP_ASSETS, rel)) {
+    return notFound()
+  }
+  const { contentType, maxAge } = WEB_APP_ASSETS[rel]
+
+  const staticUrl = new URL(`/app/${rel}`, url.origin)
+  const assetRes = await env.ASSETS.fetch(
+    new Request(staticUrl.toString(), { method: request.method, headers: request.headers }),
+  )
+  if (assetRes.ok || assetRes.status === 304) {
+    const headers = withWebAppHeaders(new Headers(assetRes.headers))
+    headers.set('content-type', contentType)
+    headers.set('cache-control', `public, max-age=${maxAge}`)
+    headers.set('x-cadio-web-origin', 'static')
+    if (isHead || assetRes.status === 304) {
+      assetRes.body?.cancel?.()
+      return new Response(null, { status: assetRes.status, headers })
+    }
+    return new Response(assetRes.body, { status: assetRes.status, headers })
+  }
+  assetRes.body?.cancel?.()
+
+  const upstreamUrl = `${resolveWebAppUpstreamBase(env)}/${rel}`
+  let upstream
+  try {
+    upstream = await fetch(upstreamUrl, {
+      method: request.method,
+      headers: { 'user-agent': 'cadio-website-worker' },
+      redirect: 'follow',
+    })
+  } catch {
+    return new Response(isHead ? null : 'WebAssembly bundle upstream unavailable\n', {
+      status: 502,
+      headers: withWebAppHeaders(
+        new Headers({
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-cadio-web-origin': 'upstream-error',
+        }),
+      ),
+    })
+  }
+
+  if (upstream.status === 404) {
+    upstream.body?.cancel?.()
+    return new Response(isHead ? null : 'WebAssembly bundle asset not published yet\n', {
+      status: 404,
+      headers: withWebAppHeaders(
+        new Headers({
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'public, max-age=60',
+          'x-cadio-web-origin': 'unavailable',
+        }),
+      ),
+    })
+  }
+
+  if (!upstream.ok) {
+    upstream.body?.cancel?.()
+    return new Response(isHead ? null : 'WebAssembly bundle upstream error\n', {
+      status: 502,
+      headers: withWebAppHeaders(
+        new Headers({
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-cadio-web-origin': 'upstream-error',
+        }),
+      ),
+    })
+  }
+
+  const headers = withWebAppHeaders(new Headers())
+  headers.set('content-type', contentType)
+  headers.set('cache-control', `public, max-age=${maxAge}`)
+  headers.set('x-cadio-web-origin', 'upstream')
+  const etag = upstream.headers.get('etag')
+  if (etag) headers.set('etag', etag)
+  if (!upstream.headers.has('content-encoding')) {
+    const contentLength = upstream.headers.get('content-length')
+    if (contentLength) headers.set('content-length', contentLength)
+  }
+  if (isHead) {
+    upstream.body?.cancel?.()
+    return new Response(null, { status: 200, headers })
+  }
+  return new Response(upstream.body, { status: 200, headers })
 }
 
 function parseCookieLang(cookieHeader) {
@@ -412,6 +580,9 @@ export default {
 
     if (url.pathname === '/_i18n' || url.pathname.startsWith('/_i18n/')) {
       return notFound()
+    }
+    if (url.pathname === '/app' || url.pathname.startsWith('/app/')) {
+      return serveWebApp(request, env, url)
     }
     if (url.pathname === '/install' || url.pathname === '/install.sh') {
       return serveInstaller(request, env, url, '/install.sh', 'text/x-shellscript; charset=utf-8')

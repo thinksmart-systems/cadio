@@ -70,7 +70,9 @@ jobs:
           out=.cloudflare/output/v1/workers/default
           test -f $out/../../config.json || test -f .cloudflare/output/v1/config.json
           test -f $out/assets/index.html
+          test -f $out/assets/app/index.html
           test -f $out/assets/_i18n/zh.html
+          test -z "$(find $out/assets -type f -size +25M)"
           test -f $out/assets/install.sh
           test ! -L $out/assets/install.sh
           cmp ../scripts/install.sh $out/assets/install.sh

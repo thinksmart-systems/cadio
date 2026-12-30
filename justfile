@@ -101,7 +101,7 @@ web-check:
         -p cadio-app --no-default-features --features nsh-web
 
 # Build the full Cadio NSH WebAssembly cdylib bundle (.wasm + nsh.js + bindgen glue + index.html).
-web-build out="website/public/app" profile="release":
+web-build out="website/public/app" profile="wasm-release":
     @if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then \
         echo "error: wasm32-unknown-unknown target is not installed (install with: rustup target add wasm32-unknown-unknown)" >&2; \
         exit 1; \
