@@ -670,19 +670,20 @@ pub fn bad_req() -> Part {
         .expect_err("unknown parameter in @require must be refused on registration");
     assert!(format!("{err:?}").contains("ghost_param"));
 
-    // Verify unknown function inside a false-guarded `@require` is still rejected at registration.
+    // Verify unknown function inside a false-guarded `@require` is rejected even when another
+    // subexpression would hit a numeric domain error (`sqrt(4 - 10)`) against defaults.
     let bad_fn_rs = r#"//! @cadio-feature
 //! type_id: acme.dsl/bad_fn
 //! version: 1.0.0
 //! display_name: Bad Fn
 //! category: test
 //! summary: Unknown function inside inactive guarded @require must still fail registration.
-//! @param width | Width | length | min=4 | max=40 | default=10 | unit=mm
+//! @param width | Width | length | min=4 | max=40 | default=4 | unit=mm
 //! @param active | Active | bool | default=false
-//! @require if active: nonexistent_fn(width) >= 1.0 | Bad fn
+//! @require if active: sqrt(width - 10) + nonexistent_fn(width) >= 1.0 | Bad fn
 
 #[param(range = 4.0..=40.0)]
-const width: f64 = 10.0;
+const width: f64 = 4.0;
 const active: bool = false;
 
 pub fn bad_fn() -> Part {
@@ -698,6 +699,92 @@ pub fn bad_fn() -> Part {
         )
         .expect_err("unknown function in guarded @require must be refused on registration");
     assert!(format!("{err:?}").contains("nonexistent_fn"));
+
+    // Verify function arity mismatch inside an inactive guarded `@require` is rejected at registration.
+    let bad_arity_rs = r#"//! @cadio-feature
+//! type_id: acme.dsl/bad_arity
+//! version: 1.0.0
+//! display_name: Bad Arity
+//! category: test
+//! summary: Arity mismatch inside inactive guarded @require must fail registration.
+//! @param width | Width | length | min=4 | max=40 | default=4 | unit=mm
+//! @param active | Active | bool | default=false
+//! @require if active: min(width) >= 1.0 | Bad arity
+
+#[param(range = 4.0..=40.0)]
+const width: f64 = 4.0;
+const active: bool = false;
+
+pub fn bad_arity() -> Part {
+    Part::new("bad_arity").box_("body", mm(width), mm(10.0), mm(2.0), mm(2.0))
+}
+"#;
+    let err = registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": bad_arity_rs }),
+            &mut s,
+            &ui,
+        )
+        .expect_err("arity mismatch in guarded @require must be refused on registration");
+    assert!(format!("{err:?}").contains("expects 2 argument(s)"));
+
+    // Verify inactive guarded `@require` with domain-restricted default (`sqrt(4 - 10)`) still
+    // registers & applies cleanly when inactive, refuses when activated out-of-domain, and succeeds
+    // when activated in-domain.
+    let guarded_domain_rs = r#"//! @cadio-feature
+//! type_id: acme.dsl/guarded_sqrt
+//! version: 1.0.0
+//! display_name: Guarded Sqrt
+//! category: test
+//! summary: Inactive guarded @require domain error must not block registration.
+//! @param width | Width | length | min=4 | max=40 | default=4 | unit=mm
+//! @param active | Active | bool | default=false
+//! @require if active: sqrt(width - 10) >= 1.0 | Active mode requires width >= 11 mm
+
+#[param(range = 4.0..=40.0)]
+const width: f64 = 4.0;
+const active: bool = false;
+
+pub fn guarded_sqrt() -> Part {
+    Part::new("guarded_sqrt").box_("body", mm(width), mm(10.0), mm(2.0), mm(2.0))
+}
+"#;
+    registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": guarded_domain_rs }),
+            &mut s,
+            &ui,
+        )
+        .expect("inactive guarded @require domain error must not block registration");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({ "type_id": "acme.dsl/guarded_sqrt", "id": "gs1", "params": {} }),
+            &mut s,
+            &ui,
+        )
+        .expect("applying with inactive guard must succeed");
+    let err = registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "gs1", "params": { "active": true } }),
+            &mut s,
+            &ui,
+        )
+        .expect_err("activating guard with width=4 must fail domain check");
+    assert!(
+        format!("{err:?}").contains("non-finite") || format!("{err:?}").contains("Active mode")
+    );
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "gs1", "params": { "active": true, "width": 20.0 } }),
+            &mut s,
+            &ui,
+        )
+        .expect("activating guard with width=20 must succeed");
 }
 
 #[test]

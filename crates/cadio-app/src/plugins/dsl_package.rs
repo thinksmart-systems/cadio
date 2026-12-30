@@ -373,7 +373,6 @@ fn validate_constraints(
         .iter()
         .map(|p| (p.id.as_str(), p.kind))
         .collect();
-    let (default_vars, _) = build_constraint_vars(schema, &BTreeMap::new());
     for c in constraints {
         if let Some((guard_id, _)) = &c.guard {
             match param_kinds.get(guard_id.as_str()) {
@@ -403,14 +402,78 @@ fn validate_constraints(
                     )));
                 }
             }
-            if let Err(err) = evaluate_expression(side, &default_vars)
-                && !matches!(err, cadio_model::ExpressionError::DivisionByZero)
-            {
+            validate_expr_calls(side)?;
+        }
+    }
+    Ok(())
+}
+
+/// Structurally validate all function names and call arities inside a parsed `@require`
+/// expression without evaluating it numerically (leaving numeric domain checks to active guards).
+fn validate_expr_calls(expr: &str) -> Result<(), PluginError> {
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let is_ident_start = (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_')
+            && (i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.'));
+        if !is_ident_start {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let name = &expr[start..i];
+        let mut look = i;
+        while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+            look += 1;
+        }
+        if look >= bytes.len() || bytes[look] != b'(' {
+            continue;
+        }
+        let expected = match name {
+            "abs" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "floor"
+            | "ceil" | "round" | "to_rad" | "to_deg" => 1,
+            "min" | "max" | "atan2" | "pow" => 2,
+            _ => {
                 return Err(PluginError::InvalidDslPackage(format!(
-                    "invalid @require expression `{side}`: {err}"
+                    "invalid @require expression `{expr}`: unknown function `{name}`"
                 )));
             }
+        };
+        let mut cursor = look + 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
         }
+        let arg_count = if cursor < bytes.len() && bytes[cursor] == b')' {
+            0usize
+        } else {
+            let mut count = 1usize;
+            let mut depth = 0usize;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    b',' if depth == 0 => count += 1,
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            count
+        };
+        if arg_count != expected {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "invalid @require expression `{expr}`: function `{name}` expects {expected} argument(s), found {arg_count}"
+            )));
+        }
+        i = look + 1;
     }
     Ok(())
 }
