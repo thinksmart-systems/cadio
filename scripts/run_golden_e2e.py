@@ -392,6 +392,12 @@ def build_execution_plan(
         if resolved_plat == "darwin"
         else ("windows-gpu" if resolved_plat == "win32" else ("linux-xvfb-gpu" if use_xvfb else "linux-display-gpu"))
     )
+    agent_demo_runnable = resolved_plat != "win32"
+    agent_demo_skip_reason = (
+        None
+        if agent_demo_runnable
+        else "OS-scoped skip on win32: scripts/agent-demo.py requires POSIX shell quoting and Unix domain sockets (agent.sock)"
+    )
 
     definitions: dict[str, list[dict[str, Any]]] = {
         "C1": [
@@ -437,9 +443,9 @@ def build_execution_plan(
             {
                 "id": "c3-agent-demo",
                 "kind": "agent-demo",
-                "os_scope": "cross-os",
-                "runnable": True,
-                "skip_reason": None,
+                "os_scope": "posix",
+                "runnable": agent_demo_runnable,
+                "skip_reason": agent_demo_skip_reason,
                 "script": "scripts/agent-demo.py",
                 "command": py,
                 "args": ["scripts/agent-demo.py"],
@@ -556,7 +562,7 @@ def build_execution_plan(
                 ],
             }
         )
-    if "C3" in journeys:
+    if "C3" in journeys and agent_demo_runnable:
         builds.append(
             {
                 "id": "cadio-bin",
@@ -582,7 +588,9 @@ def build_execution_plan(
     plan_journeys = []
     for jid in journeys:
         scope = JOURNEY_META[jid]["os_scope"]
-        if jid == "C5" and not gpu_runnable:
+        if jid == "C3" and not agent_demo_runnable:
+            scope = f"cross-os (posix agent-demo skipped on {resolved_plat})"
+        elif jid == "C5" and not gpu_runnable:
             scope = f"cross-os (gpu-display skipped on {resolved_plat})"
         plan_journeys.append(
             {

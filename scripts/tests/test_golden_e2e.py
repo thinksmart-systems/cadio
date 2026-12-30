@@ -88,6 +88,19 @@ class GoldenE2eUnitTest(unittest.TestCase):
         self.assertEqual(c5_gpu["args"][:2], ["-a", "cargo"])
         self.assertEqual(c5_gpu["env"].get("CADIO_REQUIRE_GPU"), "1")
 
+        # Native Windows records an explicit OS-scoped skip for POSIX-only agent-demo.py,
+        # omits the unused cadio-bin build, and keeps cross-OS C3 checks runnable.
+        win_c3 = e2e.build_execution_plan(["C3"], plat="win32", use_nextest=True)
+        self.assertEqual(win_c3["builds"], [])
+        c3_win_journey = win_c3["journeys"][0]
+        self.assertIn("posix agent-demo skipped on win32", c3_win_journey["os_scope"])
+        c3_by_id = {c["id"]: c for c in c3_win_journey["checks"]}
+        self.assertTrue(c3_by_id["c3-agent-suite"]["runnable"])
+        self.assertTrue(c3_by_id["c3-agent-bench-manifest"]["runnable"])
+        self.assertEqual(c3_by_id["c3-agent-demo"]["os_scope"], "posix")
+        self.assertFalse(c3_by_id["c3-agent-demo"]["runnable"])
+        self.assertIn("POSIX", c3_by_id["c3-agent-demo"]["skip_reason"])
+
     def test_ansi_safe_executed_count_parsers_and_kernel_eval_hard_failures(self):
         colored_nextest = "\x1b[1;32mSummary\x1b[0m [   0.412s] \x1b[1m14\x1b[0m tests run: 14 passed, 0 skipped\n"
         self.assertEqual(e2e.parse_executed_test_count(colored_nextest, use_nextest=True), 14)
