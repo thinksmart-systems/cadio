@@ -40,13 +40,25 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             invalid_params: |_| json!({ "unknown": true }),
             expect_result_keys: &["features", "packages"],
             result_check: Some(|r| {
+                let dsl_ids = [
+                    "cadio.dsl/mounting_gusset",
+                    "cadio.dsl/snap_fit_hook",
+                    "cadio.dsl/vent_grille",
+                    "cadio.dsl/bearing_boss",
+                    "cadio.dsl/rib_web",
+                    "cadio.dsl/cable_clip",
+                    "cadio.dsl/mounting_lug",
+                ];
                 r["features"].as_array().is_some_and(|arr| !arr.is_empty())
-                    && r["packages"]
-                        .as_array()
-                        .is_some_and(|arr| arr.iter().any(|p| p["runtime"] == json!("dsl")))
-                    && r["packages"]
-                        .as_array()
-                        .is_some_and(|arr| arr.iter().any(|p| p["runtime"] == json!("wasm")))
+                    && r["packages"].as_array().is_some_and(|arr| {
+                        dsl_ids.iter().all(|id| {
+                            arr.iter().any(|p| {
+                                p["type_id"] == json!(id)
+                                    && p["runtime"] == json!("dsl")
+                                    && p["source"].as_str().is_some_and(|s| !s.is_empty())
+                            })
+                        }) && arr.iter().any(|p| p["runtime"] == json!("wasm"))
+                    })
             }),
             needs_allow_paths: false,
         },

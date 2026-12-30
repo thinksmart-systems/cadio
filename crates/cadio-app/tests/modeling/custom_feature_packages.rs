@@ -18,6 +18,8 @@ use cadio_kernel::{mass, validate};
 use cadio_model::Document;
 use serde_json::json;
 
+mod seed_library;
+
 fn strict_registry() -> Registry {
     Registry::new(builtin()).with_mode(ParamCheck::Strict)
 }
