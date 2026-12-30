@@ -291,6 +291,8 @@ if ((${#push_lines[@]} > 0)); then
 else
     if [[ -z "$current_head_sha" ]]; then
         all_pushed_shas_match_head=0
+    else
+        record_pushed_sha "$current_head_sha"
     fi
     base_sha="$(resolve_default_base || true)"
     if [[ -z "$base_sha" ]]; then
@@ -320,9 +322,17 @@ if [[ "${CADIO_PRE_PUSH_FORCE:-0}" == "1" ]]; then
     full_reason="forced by CADIO_PRE_PUSH_FORCE=1"
 fi
 
+is_working_tree_clean() {
+    local status_out
+    if ! status_out="$(git -C "$ROOT" status --porcelain=v1 --untracked-files=normal 2>/dev/null)"; then
+        return 1
+    fi
+    [[ -z "$status_out" ]]
+}
+
 run_gate_for_targets() {
     local gate_fn="$1"
-    if [[ "$all_pushed_shas_match_head" == 1 ]]; then
+    if [[ "$all_pushed_shas_match_head" == 1 ]] && is_working_tree_clean; then
         "$gate_fn" "$ROOT"
         return 0
     fi

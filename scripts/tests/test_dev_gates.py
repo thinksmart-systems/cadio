@@ -258,6 +258,28 @@ class QualityStampAndPrePushTests(unittest.TestCase):
             wt_paths = [os.path.realpath(line[len("worktree "):]) for line in wt_list if line.startswith("worktree ")]
             self.assertEqual(wt_paths, [os.path.realpath(work)])
 
+            # Dirty worktree while pushing HEAD MUST validate the committed tree in an isolated worktree (never dirty edits)!
+            (work / "docs" / "architecture.md").write_text("dirty-uncommitted\n", encoding="utf-8")
+            observed_content_file = tmp_path / "dirty-observed.txt"
+            dirty_env = {
+                **base_env,
+                "CADIO_PRE_PUSH_LANE3_CMD": f'cat docs/architecture.md > "{observed_content_file}"',
+            }
+            dirty_res = subprocess.run(
+                [str(work / ".githooks" / "pre-push"), "origin"],
+                cwd=str(work),
+                env=dirty_env,
+                input=f"refs/heads/main {emb_sha} refs/heads/main {scr_sha}\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("isolated worktree", dirty_res.stdout)
+            self.assertEqual(observed_content_file.read_text(encoding="utf-8").strip(), "arch v2")
+            wt_list_after = _git(work, "worktree", "list", "--porcelain").splitlines()
+            wt_paths_after = [os.path.realpath(line[len("worktree "):]) for line in wt_list_after if line.startswith("worktree ")]
+            self.assertEqual(wt_paths_after, [os.path.realpath(work)])
+
 
 if __name__ == "__main__":
     unittest.main()
