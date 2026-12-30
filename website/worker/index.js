@@ -114,7 +114,9 @@ async function serveWebApp(request, env, url) {
   }
 
   if (url.pathname === '/app/' || url.pathname === '/app/index.html') {
-    const htmlUrl = new URL('/app/index.html', url.origin)
+    // Cloudflare Workers Static Assets (`auto-trailing-slash`) serves directory index HTML at
+    // `/app/` and redirects explicit `/app/index.html` with 307; always fetch `/app/`.
+    const htmlUrl = new URL('/app/', url.origin)
     const assetRes = await env.ASSETS.fetch(
       new Request(htmlUrl.toString(), { method: request.method, headers: request.headers }),
     )

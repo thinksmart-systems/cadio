@@ -348,7 +348,7 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
   await withMockEnv(
     {
       assets: {
-        '/app/index.html': '<!doctype html><html><body>CADIO App</body></html>',
+        '/app/': '<!doctype html><html><body>CADIO App</body></html>',
         '/app/nsh.js': 'export function createPlayer() {}',
       },
       fetchImpl: async (url, init) => {
@@ -366,32 +366,64 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
       },
     },
     async ({ env, ctx }) => {
+      // Emulate Cloudflare Workers Static Assets `auto-trailing-slash` canonicalization:
+      // explicit `/app/index.html` returns 307 -> `/app/`, while canonical `/app/` returns 200.
+      const baseAssets = env.ASSETS
+      const canonicalEnv = {
+        ...env,
+        ASSETS: {
+          async fetch(req) {
+            const path = new URL(req.url).pathname
+            if (path === '/app/index.html') {
+              return new Response(null, { status: 307, headers: { location: '/app/' } })
+            }
+            return baseAssets.fetch(req)
+          },
+        },
+      }
+
       // /app redirects canonically to /app/ preserving query string.
-      const redir = await worker.fetch(new Request('https://usecad.io/app?example=motor_plate'), env, ctx)
+      const redir = await worker.fetch(
+        new Request('https://usecad.io/app?example=motor_plate'),
+        canonicalEnv,
+        ctx,
+      )
       assert.equal(redir.status, 301)
       assert.equal(redir.headers.get('location'), 'https://usecad.io/app/?example=motor_plate')
       assert.equal(redir.headers.get('cross-origin-opener-policy'), 'same-origin')
       assert.equal(redir.headers.get('cross-origin-embedder-policy'), 'credentialless')
 
-      // /app/ serves static HTML with COOP/COEP/CORP headers.
-      const html = await worker.fetch(new Request('https://usecad.io/app/'), env, ctx)
-      assert.equal(html.status, 200)
-      assert.equal(html.headers.get('content-type'), 'text/html; charset=utf-8')
-      assert.equal(html.headers.get('cross-origin-opener-policy'), 'same-origin')
-      assert.equal(html.headers.get('cross-origin-embedder-policy'), 'credentialless')
-      assert.equal(html.headers.get('cross-origin-resource-policy'), 'same-origin')
-      assert.equal(html.headers.get('x-cadio-web-origin'), 'static')
-      assert.match(await html.text(), /CADIO App/)
+      // /app/ and /app/index.html both fetch canonical /app/ from ASSETS (never hitting 307).
+      for (const reqUrl of ['https://usecad.io/app/', 'https://usecad.io/app/index.html']) {
+        const html = await worker.fetch(new Request(reqUrl), canonicalEnv, ctx)
+        assert.equal(html.status, 200)
+        assert.equal(html.headers.get('content-type'), 'text/html; charset=utf-8')
+        assert.equal(html.headers.get('cross-origin-opener-policy'), 'same-origin')
+        assert.equal(html.headers.get('cross-origin-embedder-policy'), 'credentialless')
+        assert.equal(html.headers.get('cross-origin-resource-policy'), 'same-origin')
+        assert.equal(html.headers.get('x-cadio-web-origin'), 'static')
+        assert.match(await html.text(), /CADIO App/)
+      }
+
+      // HEAD /app/ also returns 200 with empty body and isolation headers.
+      const htmlHead = await worker.fetch(
+        new Request('https://usecad.io/app/', { method: 'HEAD' }),
+        canonicalEnv,
+        ctx,
+      )
+      assert.equal(htmlHead.status, 200)
+      assert.equal(htmlHead.headers.get('content-type'), 'text/html; charset=utf-8')
+      assert.equal(await htmlHead.text(), '')
 
       // Staged local static bundle asset serves directly from env.ASSETS without hitting upstream.
-      const nshJs = await worker.fetch(new Request('https://usecad.io/app/nsh.js'), env, ctx)
+      const nshJs = await worker.fetch(new Request('https://usecad.io/app/nsh.js'), canonicalEnv, ctx)
       assert.equal(nshJs.status, 200)
       assert.equal(nshJs.headers.get('content-type'), 'text/javascript; charset=utf-8')
       assert.equal(nshJs.headers.get('x-cadio-web-origin'), 'static')
       assert.equal(upstreamCalls.length, 0)
 
       // Missing static .wasm streams from upstream GitHub Releases and rewrites MIME to application/wasm.
-      const wasm = await worker.fetch(new Request('https://usecad.io/app/cadio_app.wasm'), env, ctx)
+      const wasm = await worker.fetch(new Request('https://usecad.io/app/cadio_app.wasm'), canonicalEnv, ctx)
       assert.equal(wasm.status, 200)
       assert.equal(wasm.headers.get('content-type'), 'application/wasm')
       assert.equal(wasm.headers.get('content-length'), '8')
@@ -405,7 +437,7 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
       // HEAD probe forwards HEAD and emits empty body with application/wasm.
       const wasmHead = await worker.fetch(
         new Request('https://usecad.io/app/cadio_app.wasm', { method: 'HEAD' }),
-        env,
+        canonicalEnv,
         ctx,
       )
       assert.equal(wasmHead.status, 200)
@@ -414,27 +446,39 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
       assert.equal(upstreamCalls.at(-1).method, 'HEAD')
 
       // Optional CADIO_WEB_APP_ORIGIN env var overrides upstream CDN base cleanly.
-      const customEnv = { ...env, CADIO_WEB_APP_ORIGIN: 'https://cdn.usecad.io/web-app/' }
+      const customEnv = { ...canonicalEnv, CADIO_WEB_APP_ORIGIN: 'https://cdn.usecad.io/web-app/' }
       const glue = await worker.fetch(new Request('https://usecad.io/app/nsh-bindgen.js'), customEnv, ctx)
       assert.equal(glue.status, 200)
       assert.equal(glue.headers.get('content-type'), 'text/javascript; charset=utf-8')
       assert.equal(glue.headers.get('x-cadio-web-origin'), 'upstream')
 
       // Missing upstream asset returns clean 404 (not 500) so index.html shows fallback UX.
-      const missingManifest = await worker.fetch(new Request('https://usecad.io/app/web-manifest.json'), env, ctx)
+      const missingManifest = await worker.fetch(
+        new Request('https://usecad.io/app/web-manifest.json'),
+        canonicalEnv,
+        ctx,
+      )
       assert.equal(missingManifest.status, 404)
       assert.equal(missingManifest.headers.get('x-cadio-web-origin'), 'unavailable')
 
       // Disallowed path and path traversal return 404 without calling upstream.
       const callsBefore = upstreamCalls.length
-      const secret = await worker.fetch(new Request('https://usecad.io/app/secret.txt'), env, ctx)
+      const secret = await worker.fetch(new Request('https://usecad.io/app/secret.txt'), canonicalEnv, ctx)
       assert.equal(secret.status, 404)
-      const nested = await worker.fetch(new Request('https://usecad.io/app/sub/cadio_app.wasm'), env, ctx)
+      const nested = await worker.fetch(
+        new Request('https://usecad.io/app/sub/cadio_app.wasm'),
+        canonicalEnv,
+        ctx,
+      )
       assert.equal(nested.status, 404)
       assert.equal(upstreamCalls.length, callsBefore)
 
       // Unsupported HTTP methods return 405 with Allow: GET, HEAD.
-      const post = await worker.fetch(new Request('https://usecad.io/app/', { method: 'POST' }), env, ctx)
+      const post = await worker.fetch(
+        new Request('https://usecad.io/app/', { method: 'POST' }),
+        canonicalEnv,
+        ctx,
+      )
       assert.equal(post.status, 405)
       assert.equal(post.headers.get('allow'), 'GET, HEAD')
     },
