@@ -181,7 +181,17 @@ pub fn curve_on(surface: &SurfaceDef, curve: &CurveDef) -> Option<PCurve> {
         .point_at(0.0)
         .distance(Point3::new(0.0, 0.0, 0.0))
         .max(curve.point_at(1.0).distance(Point3::new(0.0, 0.0, 0.0)));
-    let tolerance = 1e-9 * (1.0 + scale);
+    project_within(surface, curve, 1e-9 * (1.0 + scale))
+}
+
+/// A temporary parameter path whose lift agrees with the curve to the
+/// requested distance. Contact witnesses can be off either support by the
+/// intersection tolerance. Stored rims still require [`curve_on`].
+pub(crate) fn project_within(
+    surface: &SurfaceDef,
+    curve: &CurveDef,
+    tolerance: f64,
+) -> Option<PCurve> {
     candidates(surface, curve, tolerance)
         .into_iter()
         .find(|candidate| agrees(surface, curve, candidate, tolerance))

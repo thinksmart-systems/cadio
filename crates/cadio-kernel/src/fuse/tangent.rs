@@ -235,7 +235,7 @@ impl TangentContact {
                     return None;
                 };
                 let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
-                let path = pcurve::curve_on(surface, arc)?;
+                let path = pcurve::project_within(surface, arc, tol.linear())?;
                 let stops = crate::face_split::contact_stops(body, face, &trim, &path, tol)?;
                 let epsilon = tol.linear() / (radius * span.abs());
                 for pair in stops.windows(2) {

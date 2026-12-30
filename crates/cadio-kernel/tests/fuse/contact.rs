@@ -51,6 +51,54 @@ fn circular_contact_keeps_exactly_the_selected_sheets() {
 }
 
 #[test]
+fn near_contact_projects_the_arc_without_turning_it_into_a_stored_rim() {
+    use BooleanOperation::{Removal, Union};
+    let tol = Tolerance::for_scale(20.);
+    let delta = tol.linear() / 2.;
+    let origin = Point3::default();
+    let z = vector(0., 0., 1.);
+    let ring = torus(origin, 6., 2.);
+    let plate = boxed(Point3::new(0., 0., 3. + delta), vector(20., 20., 2.));
+    let shaft = cylinder(origin, z, 4. - delta, 10.);
+    let above = torus(Point3::new(0., 0., 4. + delta), 6., 2.);
+    // The contact circle is a witness, never an edge of the displaced face.
+    let arc = CurveDef::circle(Point3::new(0., 0., 2.), z, 6.);
+    let plane = SurfaceDef::plane(Point3::new(0., 0., 2. + delta), z);
+    assert!(cadio_kernel::pcurve::curve_on(&plane, &arc).is_none());
+    for body in [&plate, &shaft, &above] {
+        for (a, b) in [(body, &ring), (&ring, body)] {
+            let kept = general_fuse(a, b, Removal, tol).unwrap().body;
+            assert_solid(&kept, "near contact");
+            assert!((mass::try_volume(&kept).unwrap() - mass::try_volume(a).unwrap()).abs() < 1e-8);
+            let err = general_fuse(a, b, Union, tol).unwrap_err();
+            assert!(err.to_string().contains("zero-thickness web"), "{err}");
+        }
+    }
+    // The remaining arcs miss the seam and the midpoint of each quadrant.
+    let punch = boxed(Point3::new(0., 0., 3.), vector(11.96, 11.96, 4.));
+    let frame = general_fuse(&plate, &punch, Removal, tol)
+        .unwrap()
+        .body
+        .rotated(31.);
+    for (a, b) in [(&frame, &ring), (&ring, &frame)] {
+        let gap = cadio_kernel::gap::bodies_gap(a, b, tol).unwrap();
+        assert!(gap.distance <= tol.linear(), "{}", gap.distance);
+    }
+    let clear = boxed(
+        Point3::new(0., 0., 3. + 2. * tol.linear()),
+        vector(20., 20., 2.),
+    );
+    assert_eq!(
+        general_fuse(&ring, &clear, Union, tol)
+            .unwrap()
+            .body
+            .shells
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn contact_is_clipped_to_the_shared_arc_in_either_order() {
     let tol = Tolerance::for_scale(20.);
     let origin = Point3::new(0., 0., 0.);

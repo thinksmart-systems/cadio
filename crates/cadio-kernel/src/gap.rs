@@ -472,7 +472,7 @@ fn touches(
         SsiOutcome::TangentCircle { arcs } => arcs.iter().any(|arc| {
             let bounds = |side: &Faces<'_, '_>| {
                 let trim = side.faces.trim_of(side.index)?;
-                let path = crate::pcurve::curve_on(side.surface, arc)?;
+                let path = crate::pcurve::project_within(side.surface, arc, tolerance.linear())?;
                 crate::face_split::contact_stops(side.faces.body, side.face, trim, &path, tolerance)
             };
             let mut stops = bounds(one).unwrap_or_else(|| vec![0., 1.]);
