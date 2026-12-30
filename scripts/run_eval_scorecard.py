@@ -52,6 +52,33 @@ HARD_REDLINE_CODES: tuple[str, ...] = (
     "sha_mismatch",
 )
 
+# Zero-tolerance Blend Lab geometric/topology integrity checks: a `False` on any of these
+# always triggers a `geometry_corruption` hard redline regardless of strategy or baseline.
+BLEND_LAB_CORRUPTION_CHECKS: tuple[str, ...] = (
+    "valid",
+    "mesh_closed",
+    "volume",
+    "land",
+    "protected_mounting",
+    "protected_bore",
+    "topology_events",
+    "replay",
+)
+
+# Shrink-only baseline of pre-existing radius/continuity/face-count strict-contract mismatches
+# on `blend-lab-v2` (never exempts BLEND_LAB_CORRUPTION_CHECKS or negative false acceptances).
+KNOWN_BLEND_LAB_MISMATCHES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("narrow_face_strict_r2_00", "one_shot"),
+        ("narrow_face_strict_r2_00", "bounded_search"),
+        ("narrow_face_strict_r2_50", "one_shot"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "one_shot"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "bounded_search"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "joint_overlap"),
+        ("unseen_manifold_mixed_rim_and_rails_strict_r1_50", "one_shot"),
+    }
+)
+
 JOURNEYS: tuple[str, ...] = ("C1", "C2", "C3", "C4", "C5", "C6")
 
 # Curated 12-task catalog spanning Cadio Golden User Journeys C1-C6 (2 tasks/journey),
@@ -1684,19 +1711,54 @@ class NativeCadioEvalRunner:
                     "tool_steps": 0,
                     "latency_ms": kres.get("latency_ms", 0),
                 }
-            hard_bad = [r for r in results if r.get("outcome") in ("crash", "timeout", "missing")]
-            if hard_bad:
-                codes = []
-                if any(r.get("outcome") == "timeout" for r in hard_bad):
-                    codes.append("process_hang")
-                if any(r.get("outcome") == "crash" for r in hard_bad):
-                    codes.append("process_crash")
-                if any(r.get("outcome") == "missing" for r in hard_bad):
-                    codes.append("geometry_corruption")
+            codes: list[str] = []
+            violations: list[str] = []
+            for r in results:
+                if not isinstance(r, dict):
+                    if "geometry_corruption" not in codes:
+                        codes.append("geometry_corruption")
+                    violations.append("malformed_result_entry")
+                    continue
+                case_id = str(r.get("case") or "unknown")
+                strat = str(r.get("strategy") or "unknown")
+                outcome = r.get("outcome")
+                negative = bool(r.get("negative", False))
+                checks = r.get("checks") if isinstance(r.get("checks"), dict) else {}
+
+                if outcome == "timeout":
+                    if "process_hang" not in codes:
+                        codes.append("process_hang")
+                    violations.append(f"{case_id}/{strat}:timeout")
+                elif outcome == "crash":
+                    if "process_crash" not in codes:
+                        codes.append("process_crash")
+                    violations.append(f"{case_id}/{strat}:crash")
+                elif outcome in ("missing", "import_failed", "unavailable"):
+                    if "geometry_corruption" not in codes:
+                        codes.append("geometry_corruption")
+                    violations.append(f"{case_id}/{strat}:{outcome}")
+                elif negative and outcome == "met":
+                    if "geometry_corruption" not in codes:
+                        codes.append("geometry_corruption")
+                    violations.append(f"{case_id}/{strat}:false_acceptance")
+                else:
+                    bad_integrity = [f for f in BLEND_LAB_CORRUPTION_CHECKS if checks.get(f) is False]
+                    if bad_integrity:
+                        if "geometry_corruption" not in codes:
+                            codes.append("geometry_corruption")
+                        violations.append(f"{case_id}/{strat}:corruption({','.join(bad_integrity)})")
+                    elif outcome == "mismatch" and (case_id, strat) not in KNOWN_BLEND_LAB_MISMATCHES:
+                        if "geometry_corruption" not in codes:
+                            codes.append("geometry_corruption")
+                        bad_checks = [k for k, v in checks.items() if v is False]
+                        detail = f"mismatch({','.join(bad_checks)})" if bad_checks else "mismatch"
+                        violations.append(f"{case_id}/{strat}:{detail}")
+
+            if violations:
                 return {
                     "status": "fail",
-                    "hard_redlines": codes,
-                    "failure_reason": f"kernel_eval hard failures: {len(hard_bad)}",
+                    "hard_redlines": codes or ["geometry_corruption"],
+                    "failure_reason": f"kernel_eval geometric/integrity failures: {', '.join(violations[:6])}",
                     "tool_steps": len(results),
                     "latency_ms": kres.get("latency_ms", 0),
                 }
@@ -1706,14 +1768,11 @@ class NativeCadioEvalRunner:
                     for v in (report.get("strategy_comparison") or {}).values()
                     if isinstance(v, dict)
                 )
-                replay_bad = [
-                    r for r in results if (r.get("checks") or {}).get("replay") is False
-                ]
-                if false_acc > 0 or replay_bad:
+                if false_acc > 0:
                     return {
                         "status": "fail",
                         "hard_redlines": ["geometry_corruption"],
-                        "failure_reason": f"Blend Lab replay/negative invariant failed (false_acceptances={false_acc}, replay_bad={len(replay_bad)})",
+                        "failure_reason": f"Blend Lab negative-control false_acceptances={false_acc}",
                         "tool_steps": len(results),
                         "latency_ms": kres.get("latency_ms", 0),
                     }

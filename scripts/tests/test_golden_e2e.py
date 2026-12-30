@@ -46,6 +46,8 @@ class GoldenE2eUnitTest(unittest.TestCase):
         self.assertEqual([b["id"] for b in darwin_plan["builds"]], ["blend-lab-bin", "cadio-bin"])
         c5_darwin = next(j for j in darwin_plan["journeys"] if j["journey"] == "C5")
         self.assertTrue(all(c["runnable"] for c in c5_darwin["checks"]))
+        c5_gpu_darwin = next(c for c in c5_darwin["checks"] if c["id"] == "c5-desktop-ui-and-gpu")
+        self.assertEqual(c5_gpu_darwin["env"].get("CADIO_REQUIRE_GPU"), "1")
         c1_darwin = next(j for j in darwin_plan["journeys"] if j["journey"] == "C1")
         self.assertIn("--no-tests=fail", c1_darwin["checks"][0]["args"])
         self.assertIn("--color", c1_darwin["checks"][0]["args"])
@@ -84,6 +86,7 @@ class GoldenE2eUnitTest(unittest.TestCase):
         self.assertTrue(c5_gpu["runnable"])
         self.assertEqual(c5_gpu["command"], "xvfb-run")
         self.assertEqual(c5_gpu["args"][:2], ["-a", "cargo"])
+        self.assertEqual(c5_gpu["env"].get("CADIO_REQUIRE_GPU"), "1")
 
     def test_ansi_safe_executed_count_parsers_and_kernel_eval_hard_failures(self):
         colored_nextest = "\x1b[1;32mSummary\x1b[0m [   0.412s] \x1b[1m14\x1b[0m tests run: 14 passed, 0 skipped\n"
@@ -125,6 +128,72 @@ class GoldenE2eUnitTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertIsNotNone(err)
         self.assertIn("crash", err)
+
+        # Geometric mismatch (e.g. volume=False) and negative-control false acceptance fail closed,
+        # while expected negative-control refusals are preserved.
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "c1_nom",
+                            "strategy": "joint_overlap",
+                            "negative": False,
+                            "outcome": "mismatch",
+                            "checks": {"valid": True, "volume": False},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(err)
+        self.assertIn("corruption(volume)", err)
+
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "c1_neg",
+                            "strategy": "joint_overlap",
+                            "negative": True,
+                            "outcome": "refused",
+                            "checks": {},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual((count, err), (1, None))
+
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "c1_neg",
+                            "strategy": "joint_overlap",
+                            "negative": True,
+                            "outcome": "met",
+                            "checks": {"valid": True},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(err)
+        self.assertIn("false_acceptance", err)
 
     def test_zero_work_guard_rejects_zero_executed_or_all_skipped(self):
         all_skipped = e2e.evaluate_zero_work_guard(

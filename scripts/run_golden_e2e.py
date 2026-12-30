@@ -67,6 +67,33 @@ UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+")
 AGENT_DEMO_PASS_RE = re.compile(r"\bPASS\s+(\d+)\s+calls\b")
 MANIFEST_VALID_RE = re.compile(r"Manifest valid:\s+(\d+)\s+tasks\b")
 
+# Zero-tolerance Blend Lab geometric/topology integrity checks: a `False` on any of these
+# always indicates geometric corruption regardless of strategy or baseline.
+BLEND_LAB_CORRUPTION_CHECKS: tuple[str, ...] = (
+    "valid",
+    "mesh_closed",
+    "volume",
+    "land",
+    "protected_mounting",
+    "protected_bore",
+    "topology_events",
+    "replay",
+)
+
+# Shrink-only baseline of pre-existing radius/continuity/face-count strict-contract mismatches
+# on `blend-lab-v2` (never exempts BLEND_LAB_CORRUPTION_CHECKS or negative false acceptances).
+KNOWN_BLEND_LAB_MISMATCHES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("narrow_face_strict_r2_00", "one_shot"),
+        ("narrow_face_strict_r2_00", "bounded_search"),
+        ("narrow_face_strict_r2_50", "one_shot"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "one_shot"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "bounded_search"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "joint_overlap"),
+        ("unseen_manifold_mixed_rim_and_rails_strict_r1_50", "one_shot"),
+    }
+)
+
 GIT_OVERRIDE_ENV_VARS = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -211,6 +238,7 @@ def build_execution_plan(
         skip_reason: str | None = None,
         wrap_xvfb: bool = False,
         isolated_data: bool = False,
+        require_gpu: bool = False,
     ) -> dict[str, Any]:
         # Standalone crates (tools/cadio-installer) do not define [profile.ci].
         use_profile = profile if manifest_path is None else "dev"
@@ -254,6 +282,8 @@ def build_execution_plan(
         if isolated_data:
             env_overrides["CADIO_DATA_HOME"] = f"<TMP_DIR>/{check_id}-data"
             env_overrides["CADIO_AGENT_DIR"] = f"<TMP_DIR>/{check_id}-agent"
+        if require_gpu and runnable:
+            env_overrides["CADIO_REQUIRE_GPU"] = "1"
 
         return {
             "id": check_id,
@@ -368,6 +398,7 @@ def build_execution_plan(
                 skip_reason=gpu_skip_reason,
                 wrap_xvfb=use_xvfb and gpu_runnable,
                 isolated_data=True,
+                require_gpu=True,
             ),
         ],
         "C6": [
@@ -530,13 +561,33 @@ def parse_check_executed_count(
         results = payload["results"]
         if not results:
             return 0, "kernel_eval reported zero results"
-        hard_bad = [
-            f"{item.get('case')}/{item.get('strategy')}:{item.get('outcome')}"
-            for item in results
-            if isinstance(item, dict) and item.get("outcome") in ("missing", "crash", "timeout")
-        ]
-        if hard_bad:
-            return len(results), f"kernel_eval hard failures: {', '.join(hard_bad[:6])}"
+        violations: list[str] = []
+        for item in results:
+            if not isinstance(item, dict):
+                violations.append("malformed_result_entry")
+                continue
+            case_id = str(item.get("case") or "unknown")
+            strat = str(item.get("strategy") or "unknown")
+            outcome = item.get("outcome")
+            negative = bool(item.get("negative", False))
+            checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
+
+            if outcome in ("missing", "crash", "timeout", "import_failed", "unavailable"):
+                violations.append(f"{case_id}/{strat}:{outcome}")
+                continue
+            if negative and outcome == "met":
+                violations.append(f"{case_id}/{strat}:false_acceptance")
+                continue
+            bad_integrity = [f for f in BLEND_LAB_CORRUPTION_CHECKS if checks.get(f) is False]
+            if bad_integrity:
+                violations.append(f"{case_id}/{strat}:corruption({','.join(bad_integrity)})")
+                continue
+            if outcome == "mismatch" and (case_id, strat) not in KNOWN_BLEND_LAB_MISMATCHES:
+                bad_checks = [k for k, v in checks.items() if v is False]
+                detail = f"mismatch({','.join(bad_checks)})" if bad_checks else "mismatch"
+                violations.append(f"{case_id}/{strat}:{detail}")
+        if violations:
+            return len(results), f"kernel_eval geometric/integrity failures: {', '.join(violations[:6])}"
         return len(results), None
     return 0, f"unsupported check kind: {kind}"
 

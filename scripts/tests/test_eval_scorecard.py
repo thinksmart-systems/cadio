@@ -520,6 +520,67 @@ class EvalScorecardUnitTest(unittest.TestCase):
             self.assertTrue(budget_exceeded)
             self.assertEqual(results[0]["status"], "fail")
 
+            # 5. Blend Lab geometric mismatch (e.g. volume=False) triggers geometry_corruption redline
+            #    on BOTH C1 tasks, while expected negative-control refusals still pass.
+            mismatch_runner = sc.NativeCadioEvalRunner(mode="offline", binary_path=bin_path, candidate_sha=sha)
+            mismatch_runner._kernel_cache = {
+                "ok": True,
+                "latency_ms": 12,
+                "report": {
+                    "results": [
+                        {
+                            "case": "nom_box",
+                            "strategy": "joint_overlap",
+                            "negative": False,
+                            "outcome": "mismatch",
+                            "checks": {"valid": True, "mesh_closed": True, "volume": False},
+                        },
+                        {
+                            "case": "neg_overradius",
+                            "strategy": "joint_overlap",
+                            "negative": True,
+                            "outcome": "refused",
+                            "checks": {},
+                        },
+                    ]
+                },
+            }
+            for c1_id in ("c1-blend-lab-housing", "c1-blend-lab-replay-determinism"):
+                c1_task = next(t for t in sc.EVAL_CATALOG if t["id"] == c1_id)
+                out = mismatch_runner.run_task(c1_task, {"remaining_budget_usd": 5.0})
+                self.assertEqual(out["status"], "fail")
+                self.assertIn("geometry_corruption", out["hard_redlines"])
+                self.assertIn("corruption(volume)", out["failure_reason"])
+
+            # Expected negative-control refusal alongside valid met nominal case passes both C1 tasks.
+            clean_runner = sc.NativeCadioEvalRunner(mode="offline", binary_path=bin_path, candidate_sha=sha)
+            clean_runner._kernel_cache = {
+                "ok": True,
+                "latency_ms": 10,
+                "report": {
+                    "results": [
+                        {
+                            "case": "nom_box",
+                            "strategy": "joint_overlap",
+                            "negative": False,
+                            "outcome": "met",
+                            "checks": {"valid": True, "mesh_closed": True, "volume": True, "replay": True},
+                        },
+                        {
+                            "case": "neg_overradius",
+                            "strategy": "joint_overlap",
+                            "negative": True,
+                            "outcome": "refused",
+                            "checks": {},
+                        },
+                    ]
+                },
+            }
+            for c1_id in ("c1-blend-lab-housing", "c1-blend-lab-replay-determinism"):
+                c1_task = next(t for t in sc.EVAL_CATALOG if t["id"] == c1_id)
+                out = clean_runner.run_task(c1_task, {"remaining_budget_usd": 5.0})
+                self.assertEqual(out["status"], "pass", out)
+
 
 if __name__ == "__main__":
     unittest.main()
