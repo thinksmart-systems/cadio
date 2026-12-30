@@ -159,20 +159,26 @@ full_reason=""
 changed_count=0
 workflow_files=()
 pushed_shas=()
+pushed_bases=()
 all_pushed_shas_match_head=1
 current_head_sha="$(git rev-parse --verify --quiet HEAD^{commit} 2>/dev/null || true)"
 
-record_pushed_sha() {
+record_pushed_target() {
     local sha="$1"
-    local existing
+    local base="$2"
+    local i
     if ((${#pushed_shas[@]} > 0)); then
-        for existing in "${pushed_shas[@]}"; do
-            if [[ "$existing" == "$sha" ]]; then
+        for i in "${!pushed_shas[@]}"; do
+            if [[ "${pushed_shas[i]}" == "$sha" ]]; then
+                if [[ "${pushed_bases[i]}" != "$base" ]]; then
+                    pushed_bases[i]="__full__"
+                fi
                 return 0
             fi
         done
     fi
     pushed_shas+=("$sha")
+    pushed_bases+=("$base")
 }
 
 record_workflow_file() {
@@ -236,64 +242,63 @@ if ((${#push_lines[@]} > 0)); then
         if [[ -z "$current_head_sha" || "$local_sha" != "$current_head_sha" ]]; then
             all_pushed_shas_match_head=0
         fi
-        if git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
-            record_pushed_sha "$local_sha"
-        fi
-        if [[ "$force_full" == 1 ]]; then
-            continue
-        fi
         if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
             force_full=1
             all_docs_only=0
             full_reason="local object is not a commit: $local_sha"
             continue
         fi
+        target_base="__full__"
         if [[ "$remote_sha" =~ ^0+$ ]]; then
             base_sha="$(resolve_default_base || true)"
             if [[ -z "$base_sha" ]]; then
                 force_full=1
                 all_docs_only=0
                 full_reason="new-ref push without remote main base"
-                continue
+            else
+                merge_base="$(git merge-base "$base_sha" "$local_sha" 2>/dev/null || true)"
+                if [[ -z "$merge_base" ]]; then
+                    force_full=1
+                    all_docs_only=0
+                    full_reason="no common ancestor with remote base"
+                else
+                    target_base="$merge_base"
+                    if [[ "$force_full" == 0 ]]; then
+                        inspect_diff_range "$merge_base" "$local_sha"
+                    fi
+                fi
             fi
-            merge_base="$(git merge-base "$base_sha" "$local_sha" 2>/dev/null || true)"
-            if [[ -z "$merge_base" ]]; then
-                force_full=1
-                all_docs_only=0
-                full_reason="no common ancestor with remote base"
-                continue
-            fi
-            inspect_diff_range "$merge_base" "$local_sha"
         else
             if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
                 force_full=1
                 all_docs_only=0
                 full_reason="unknown remote commit: $remote_sha"
-                continue
-            fi
-            if git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
-                inspect_diff_range "$remote_sha" "$local_sha"
+            elif git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+                target_base="$remote_sha"
+                if [[ "$force_full" == 0 ]]; then
+                    inspect_diff_range "$remote_sha" "$local_sha"
+                fi
             else
                 merge_base="$(git merge-base "$remote_sha" "$local_sha" 2>/dev/null || true)"
                 if [[ -z "$merge_base" ]]; then
                     force_full=1
                     all_docs_only=0
                     full_reason="non-fast-forward push with no common ancestor"
-                    continue
-                fi
-                inspect_diff_range "$merge_base" "$local_sha"
-                if [[ "$force_full" == 0 ]]; then
-                    inspect_diff_range "$remote_sha" "$local_sha"
+                else
+                    target_base="__full__"
+                    if [[ "$force_full" == 0 ]]; then
+                        inspect_diff_range "$merge_base" "$local_sha"
+                        if [[ "$force_full" == 0 ]]; then
+                            inspect_diff_range "$remote_sha" "$local_sha"
+                        fi
+                    fi
                 fi
             fi
         fi
+        record_pushed_target "$local_sha" "$target_base"
     done
 else
-    if [[ -z "$current_head_sha" ]]; then
-        all_pushed_shas_match_head=0
-    else
-        record_pushed_sha "$current_head_sha"
-    fi
+    fallback_base="__full__"
     base_sha="$(resolve_default_base || true)"
     if [[ -z "$base_sha" ]]; then
         force_full=1
@@ -306,8 +311,14 @@ else
             all_docs_only=0
             full_reason="no common ancestor between origin/main and HEAD"
         else
+            fallback_base="$merge_base"
             inspect_diff_range "$merge_base" HEAD
         fi
+    fi
+    if [[ -z "$current_head_sha" ]]; then
+        all_pushed_shas_match_head=0
+    else
+        record_pushed_target "$current_head_sha" "$fallback_base"
     fi
 fi
 
@@ -332,22 +343,24 @@ is_working_tree_clean() {
 
 run_gate_for_targets() {
     local gate_fn="$1"
-    if [[ "$all_pushed_shas_match_head" == 1 ]] && is_working_tree_clean; then
-        "$gate_fn" "$ROOT"
-        return 0
-    fi
     if ((${#pushed_shas[@]} == 0)); then
         printf 'pre-push: refusing push without verifiable commit SHA (fail-closed).\n' >&2
         exit 1
     fi
-    local sha wt_parent wt
-    for sha in "${pushed_shas[@]}"; do
+    if [[ "$all_pushed_shas_match_head" == 1 && "${#pushed_shas[@]}" -eq 1 ]] && is_working_tree_clean; then
+        "$gate_fn" "$ROOT" "${pushed_bases[0]}"
+        return 0
+    fi
+    local i sha base wt_parent wt
+    for i in "${!pushed_shas[@]}"; do
+        sha="${pushed_shas[i]}"
+        base="${pushed_bases[i]}"
         wt_parent="$(mktemp -d "${TMPDIR:-/tmp}/cadio-prepush-wt.XXXXXX")"
         wt="$wt_parent/worktree"
         tmp_worktrees+=("$wt_parent")
         git -C "$ROOT" worktree add --detach "$wt" "$sha" >/dev/null
         printf 'pre-push: validating pushed commit %s in isolated worktree.\n' "${sha:0:12}"
-        (cd "$wt" && "$gate_fn" "$wt")
+        (cd "$wt" && "$gate_fn" "$wt" "$base")
     done
 }
 
@@ -399,10 +412,20 @@ run_lane2_gate() {
 
 run_lane3_gate() {
     local target_dir="$1"
+    local verify_base="${2:-__full__}"
     if [[ -n "${CADIO_PRE_PUSH_LANE3_CMD:-}" ]]; then
-        (cd "$target_dir" && sh -c "$CADIO_PRE_PUSH_LANE3_CMD")
+        (cd "$target_dir" && CADIO_PRE_PUSH_VERIFY_BASE="$verify_base" sh -c "$CADIO_PRE_PUSH_LANE3_CMD")
     else
-        (cd "$target_dir" && just fmt-check && just fast-check && just verify-fast)
+        (
+            cd "$target_dir"
+            just fmt-check
+            just fast-check
+            if [[ "$verify_base" == "__full__" || -z "$verify_base" ]]; then
+                python3 scripts/verify-changed.py --full --skip-static
+            else
+                python3 scripts/verify-changed.py --base "$verify_base" --skip-static
+            fi
+        )
     fi
 }
 
@@ -420,9 +443,13 @@ if [[ "$force_full" == 0 && "$changed_count" -gt 0 ]]; then
     exit 0
 fi
 
-# Lane 3: full quality gate — reuse verified fail-closed Quality Stamp when clean HEAD matches.
-if [[ "${CADIO_PRE_PUSH_FORCE:-0}" != "1" && "$all_pushed_shas_match_head" == 1 && -n "$current_head_sha" && -f "$ROOT/scripts/quality_stamp.py" ]]; then
-    if short_sha="$(python3 "$ROOT/scripts/quality_stamp.py" verify --repo "$ROOT" --expected-head "$current_head_sha" 2>/dev/null)" && [[ -n "$short_sha" ]]; then
+# Lane 3: full quality gate — reuse verified fail-closed Quality Stamp when clean HEAD and base match.
+effective_stamp_base=""
+if [[ "${#pushed_bases[@]}" -eq 1 ]]; then
+    effective_stamp_base="${pushed_bases[0]}"
+fi
+if [[ "${CADIO_PRE_PUSH_FORCE:-0}" != "1" && "$all_pushed_shas_match_head" == 1 && "${#pushed_shas[@]}" -eq 1 && -n "$current_head_sha" && -f "$ROOT/scripts/quality_stamp.py" ]]; then
+    if short_sha="$(CADIO_QUALITY_BASE_REF="$effective_stamp_base" python3 "$ROOT/scripts/quality_stamp.py" verify --repo "$ROOT" --expected-head "$current_head_sha" 2>/dev/null)" && [[ -n "$short_sha" ]]; then
         printf 'pre-push: reusing verified quality stamp for %s\n' "$short_sha"
         exit 0
     fi
@@ -433,12 +460,12 @@ if [[ -z "$full_reason" ]]; then
 fi
 printf 'pre-push: running Lane 3 full quality gate (%s).\n' "$full_reason"
 
-if [[ "$all_pushed_shas_match_head" == 1 && -f "$ROOT/scripts/quality_stamp.py" ]]; then
-    python3 "$ROOT/scripts/quality_stamp.py" capture --repo "$ROOT" --out "$stamp_snapshot_tmp" || true
+if [[ "$all_pushed_shas_match_head" == 1 && "${#pushed_shas[@]}" -eq 1 && -f "$ROOT/scripts/quality_stamp.py" ]]; then
+    CADIO_QUALITY_BASE_REF="$effective_stamp_base" python3 "$ROOT/scripts/quality_stamp.py" capture --repo "$ROOT" --out "$stamp_snapshot_tmp" || true
 fi
 
 run_gate_for_targets run_lane3_gate
 
-if [[ "$all_pushed_shas_match_head" == 1 && -f "$ROOT/scripts/quality_stamp.py" && -s "$stamp_snapshot_tmp" ]]; then
-    python3 "$ROOT/scripts/quality_stamp.py" write --repo "$ROOT" --expected-snapshot "$stamp_snapshot_tmp" || true
+if [[ "$all_pushed_shas_match_head" == 1 && "${#pushed_shas[@]}" -eq 1 && -f "$ROOT/scripts/quality_stamp.py" && -s "$stamp_snapshot_tmp" ]]; then
+    CADIO_QUALITY_BASE_REF="$effective_stamp_base" python3 "$ROOT/scripts/quality_stamp.py" write --repo "$ROOT" --expected-snapshot "$stamp_snapshot_tmp" || true
 fi

@@ -305,6 +305,7 @@ def run_step(cmd, cwd, env=None, *, test_runner=None, label="tests"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="origin/main", help="Git base ref (default: origin/main)")
+    parser.add_argument("--full", action="store_true", help="Force full workspace verification regardless of changed paths")
     parser.add_argument("--skip-static", action="store_true", help="Skip `just static-checks` (already run by caller)")
     parser.add_argument("--dry-run", action="store_true", help="Print affected crates and commands only")
     args = parser.parse_args()
@@ -315,16 +316,19 @@ def main():
         sys.exit(1)
     repo_root = top.stdout.strip()
 
-    changed_files, base_resolved = collect_changed_files(repo_root, args.base)
     member_names, crate_dirs, rdeps = load_workspace_graph(repo_root)
-    try:
-        assert_zero_work_plan(changed_files, crate_dirs, repo_root=repo_root)
-    except RuntimeError as exc:
-        sys.stderr.write(f"error: {exc}\n")
-        sys.exit(1)
-    full, affected, reason = compute_affected(
-        changed_files, member_names, crate_dirs, rdeps, base_resolved
-    )
+    if args.full:
+        full, affected, reason = True, list(member_names), "forced full workspace (--full)"
+    else:
+        changed_files, base_resolved = collect_changed_files(repo_root, args.base)
+        try:
+            assert_zero_work_plan(changed_files, crate_dirs, repo_root=repo_root)
+        except RuntimeError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            sys.exit(1)
+        full, affected, reason = compute_affected(
+            changed_files, member_names, crate_dirs, rdeps, base_resolved
+        )
 
     scope_label = "full workspace" if full else (", ".join(affected) if affected else "none")
     print(f"verify-fast: scope={scope_label} ({reason})", flush=True)

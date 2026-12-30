@@ -369,6 +369,55 @@ class MergeQueueIntegrationTests(unittest.TestCase):
             "/tmp/target/debug/deps/cadio_kernel-abcdef",
         )
 
+    def test_stacked_branch_excludes_already_landed_rewritten_parent_commits(self):
+        with tempfile.TemporaryDirectory(prefix="cadio-mq-stacked-rewritten-") as tmp:
+            fx = _create_fixture(Path(tmp))
+            m0 = _git(fx["work"], "rev-parse", "main")
+
+            # Parent branch has 2 commits modifying the same file (v1 -> v2).
+            p1 = _commit_branch(fx["work"], "feat/parent", {"docs/shared.md": "value 1\n"}, base=m0, msg="parent v1")
+            p2 = _commit_branch(fx["work"], "feat/parent", {"docs/shared.md": "value 2\n"}, base=p1, msg="parent v2")
+            # Child branch stacks cleanly on top of parent with an unrelated file.
+            c1 = _commit_branch(fx["work"], "feat/child", {"docs/child.md": "child ok\n"}, base=p2, msg="child add")
+
+            # Main advances independently on an unrelated file, forcing cherry-pick rewrite of parent.
+            _git(fx["work"], "checkout", "main")
+            (fx["work"] / "docs").mkdir(exist_ok=True)
+            (fx["work"] / "docs" / "upstream.md").write_text("main moved\n", encoding="utf-8")
+            _git(fx["work"], "add", ".")
+            _git(fx["work"], "commit", "-m", "main advanced")
+            _git(fx["work"], "push", "origin", "main")
+            m1 = _git(fx["work"], "rev-parse", "main")
+
+            rec_parent = _write_receipt(fx["receipts"], "parent", head_sha=p2, base_sha=m0)
+            rec_child = _write_receipt(fx["receipts"], "child", head_sha=c1, base_sha=m0)
+            mq.enqueue_item(
+                repo=str(fx["work"]), branch="feat/parent", base=m0, receipt_path=str(rec_parent), state_dir=str(fx["state_dir"])
+            )
+            mq.enqueue_item(
+                repo=str(fx["work"]), branch="feat/child", base=m0, receipt_path=str(rec_child), state_dir=str(fx["state_dir"])
+            )
+
+            # Drain parent in batch 1 (via max_batches=1 after making parent solo or same batch);
+            # first test separate drains (parent lands and gets rewritten onto m1, then child lands cleanly!).
+            first = mq.drain_queue(repo=str(fx["work"]), state_dir=str(fx["state_dir"]), gate_cmd="true")
+            self.assertEqual([i["branch"] for i in first["landed"]], ["feat/parent", "feat/child"])
+            self.assertEqual(first["bounced"], [])
+            self.assertEqual(_git(fx["bare"], "rev-list", "--merges", f"{m1}..main"), "")
+            self.assertEqual(_git(fx["bare"], "show", "main:docs/shared.md"), "value 2")
+            self.assertEqual(_git(fx["bare"], "show", "main:docs/child.md"), "child ok")
+
+            # Also verify cross-drain case: another child stacked on c1 after first drain already landed & rewrote c1!
+            c2 = _commit_branch(fx["work"], "feat/grandchild", {"docs/grandchild.md": "grandchild ok\n"}, base=c1, msg="grandchild")
+            rec_gc = _write_receipt(fx["receipts"], "gc", head_sha=c2, base_sha=m0)
+            mq.enqueue_item(
+                repo=str(fx["work"]), branch="feat/grandchild", base=m0, receipt_path=str(rec_gc), state_dir=str(fx["state_dir"])
+            )
+            second = mq.drain_queue(repo=str(fx["work"]), state_dir=str(fx["state_dir"]), gate_cmd="true")
+            self.assertEqual([i["branch"] for i in second["landed"]], ["feat/grandchild"])
+            self.assertEqual(second["bounced"], [])
+            self.assertEqual(_git(fx["bare"], "show", "main:docs/grandchild.md"), "grandchild ok")
+
 
 if __name__ == "__main__":
     unittest.main()

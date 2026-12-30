@@ -361,11 +361,38 @@ def save_queue_state(state_dir: str, state: dict[str, Any]) -> None:
     write_json_atomic(Path(state_dir) / "queue.json", state)
 
 
-def _resolve_non_ancestor_commits(repo_root: str, base_sha: str, target_sha: str) -> list[str]:
+def _resolve_non_ancestor_commits(
+    repo_root: str,
+    base_sha: str,
+    target_sha: str,
+    *,
+    exclude_shas: list[str] | tuple[str, ...] = (),
+) -> list[str]:
     if is_ancestor(repo_root, target_sha, base_sha):
         return []
-    out = run_git(repo_root, ["rev-list", "--reverse", f"{base_sha}..{target_sha}"])["stdout"]
+    exclude = [base_sha]
+    for sha in exclude_shas:
+        if sha and sha not in exclude:
+            exclude.append(sha)
+    out = run_git(repo_root, ["rev-list", "--reverse", target_sha, "--not", *exclude])["stdout"]
     return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _landed_original_shas_on_base(repo_root: str, state: dict[str, Any], base_sha: str) -> list[str]:
+    """Return original queued SHAs whose rewritten landed_sha is already on base_sha."""
+    shas: list[str] = []
+    for entry in state.get("items", []):
+        if entry.get("status") != "landed":
+            continue
+        orig = entry.get("sha")
+        landed = entry.get("landed_sha")
+        if not isinstance(orig, str) or not isinstance(landed, str):
+            continue
+        if orig in shas:
+            continue
+        if is_ancestor(repo_root, landed, base_sha):
+            shas.append(orig)
+    return shas
 
 
 def _verify_reviewed_range_coverage(
@@ -526,11 +553,13 @@ def _truncate_summary(text: str, max_chars: int = MAX_FAILURE_SUMMARY_CHARS) -> 
     return f"...[truncated]...\n{cleaned[-max_chars:]}"
 
 
-def _classify_item_against_base(repo_root: str, base_sha: str, item: dict[str, Any]) -> dict[str, Any]:
+def _classify_item_against_base(
+    repo_root: str, base_sha: str, item: dict[str, Any], *, landed_orig_shas: list[str] | tuple[str, ...] = ()
+) -> dict[str, Any]:
     exists = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{item['sha']}^{{commit}}"], allow_fail=True)
     if not exists["ok"]:
         return item["classification"]
-    commits = _resolve_non_ancestor_commits(repo_root, base_sha, item["sha"])
+    commits = _resolve_non_ancestor_commits(repo_root, base_sha, item["sha"], exclude_shas=landed_orig_shas)
     if not commits:
         return item["classification"]
     files: list[str] = []
@@ -582,7 +611,14 @@ def _verify_commits_covered_by_receipt(repo_root: str, item: dict[str, Any], com
 
 
 def _apply_single_item_linearly(
-    repo_root: str, worktree_dir: str, remote_base_sha: str, current_head: str, item: dict[str, Any]
+    repo_root: str,
+    worktree_dir: str,
+    remote_base_sha: str,
+    current_head: str,
+    item: dict[str, Any],
+    *,
+    landed_orig_shas: list[str] | tuple[str, ...] = (),
+    batch_orig_shas: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     exists = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{item['sha']}^{{commit}}"], allow_fail=True)
     if not exists["ok"]:
@@ -591,7 +627,9 @@ def _apply_single_item_linearly(
             "reason": "missing_commit",
             "summary": f"queued commit {item['sha']} ({item['branch']}) is no longer present in the repository",
         }
-    non_ancestor_remote = _resolve_non_ancestor_commits(repo_root, remote_base_sha, item["sha"])
+    non_ancestor_remote = _resolve_non_ancestor_commits(
+        repo_root, remote_base_sha, item["sha"], exclude_shas=landed_orig_shas
+    )
     if not non_ancestor_remote:
         return {"status": "already_on_main", "head_sha": remote_base_sha}
 
@@ -599,7 +637,9 @@ def _apply_single_item_linearly(
     if not coverage["ok"]:
         return {"status": "conflict", "reason": coverage["reason"], "summary": coverage["summary"]}
 
-    commits = _resolve_non_ancestor_commits(repo_root, current_head, item["sha"])
+    commits = _resolve_non_ancestor_commits(
+        repo_root, current_head, item["sha"], exclude_shas=[*landed_orig_shas, *batch_orig_shas]
+    )
     if not commits:
         return {"status": "subsumed_by_batch", "head_sha": current_head}
 
@@ -639,24 +679,39 @@ def _apply_single_item_linearly(
 
 
 def _apply_items_to_worktree(
-    repo_root: str, worktree_dir: str, base_sha: str, items: list[dict[str, Any]]
+    repo_root: str,
+    worktree_dir: str,
+    base_sha: str,
+    items: list[dict[str, Any]],
+    *,
+    landed_orig_shas: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     reset_worktree_clean(worktree_dir, base_sha)
     head_sha = base_sha
     applied: list[dict[str, Any]] = []
+    batch_orig_shas: list[str] = []
     already_on_main: list[dict[str, Any]] = []
     bounced_conflicts: list[dict[str, Any]] = []
     deferred_conflicts: list[dict[str, Any]] = []
 
     for item in items:
         head_before = head_sha
-        outcome = _apply_single_item_linearly(repo_root, worktree_dir, base_sha, head_before, item)
+        outcome = _apply_single_item_linearly(
+            repo_root,
+            worktree_dir,
+            base_sha,
+            head_before,
+            item,
+            landed_orig_shas=landed_orig_shas,
+            batch_orig_shas=batch_orig_shas,
+        )
         status = outcome["status"]
         if status == "already_on_main":
             already_on_main.append({"item": item, "head_sha": outcome["head_sha"]})
         elif status in ("applied", "subsumed_by_batch"):
             head_sha = outcome["head_sha"]
             applied.append({"item": item, "head_sha": head_sha})
+            batch_orig_shas.append(item["sha"])
         elif outcome.get("reason") != "merge_conflict" or head_before == base_sha:
             bounced_conflicts.append({
                 "item": item,
@@ -921,7 +976,10 @@ def _run_batch_with_bisect(
     if not items:
         return {"base_sha": base_sha, "landed": [], "bounced": [], "deferred": [], "pushed_cleanly": True}
 
-    applied_res = _apply_items_to_worktree(ctx["repo_root"], ctx["worktree_dir"], base_sha, items)
+    landed_orig_shas = _landed_original_shas_on_base(ctx["repo_root"], ctx["state"], base_sha)
+    applied_res = _apply_items_to_worktree(
+        ctx["repo_root"], ctx["worktree_dir"], base_sha, items, landed_orig_shas=landed_orig_shas
+    )
     if applied_res["already_on_main"]:
         _mark_items_landed(ctx, applied_res["already_on_main"])
     if applied_res["bounced_conflicts"]:
@@ -1113,8 +1171,11 @@ def drain_queue(
                     current_base_sha = fetch_remote_main(repo_root, remote, main_branch)
 
                 # Drain-time reclassification prevents stacked branches from bypassing core-solo isolation.
+                landed_orig = _landed_original_shas_on_base(repo_root, state, current_base_sha)
                 for item in queued:
-                    item["classification"] = _classify_item_against_base(repo_root, current_base_sha, item)
+                    item["classification"] = _classify_item_against_base(
+                        repo_root, current_base_sha, item, landed_orig_shas=landed_orig
+                    )
 
                 batch = select_next_batch(queued)
                 batch_start_runs = ctx["gate_runs"]

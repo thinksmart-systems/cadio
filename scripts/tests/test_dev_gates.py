@@ -280,6 +280,26 @@ class QualityStampAndPrePushTests(unittest.TestCase):
             wt_paths_after = [os.path.realpath(line[len("worktree "):]) for line in wt_list_after if line.startswith("worktree ")]
             self.assertEqual(wt_paths_after, [os.path.realpath(work)])
 
+            # Clean tree again: pushing HEAD against an older remote base MUST pass that exact remote base
+            # to Lane 3 verification and NOT reuse a stamp from a different base!
+            _git(work, "checkout", "--", "docs/architecture.md")
+            seen_base_file = tmp_path / "seen-base.txt"
+            older_base_env = {
+                **base_env,
+                "CADIO_PRE_PUSH_LANE3_CMD": f'printf "%s" "$CADIO_PRE_PUSH_VERIFY_BASE" > "{seen_base_file}"',
+            }
+            older_res = subprocess.run(
+                [str(work / ".githooks" / "pre-push"), "secondary"],
+                cwd=str(work),
+                env=older_base_env,
+                input=f"refs/heads/main {emb_sha} refs/heads/main {base}\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertNotIn("reusing verified quality stamp", older_res.stdout)
+            self.assertEqual(seen_base_file.read_text(encoding="utf-8"), base)
+
 
 if __name__ == "__main__":
     unittest.main()
