@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -186,6 +187,7 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
             daily.index('elif [ -n "${CADIO_EVAL_RUNNER:-}" ]; then'),
         )
         self.assertIn("exact-SHA blend_lab binary missing or non-executable", daily)
+        self.assertIn("CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL || 'gpt-5.4' }}", daily)
 
         # Handoff to promote-stable.yml with require_eval_receipt: true.
         self.assertRegex(
@@ -344,9 +346,13 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         beta_ver = "0.1.2-beta.20261230.308"
         with tempfile.TemporaryDirectory(prefix="cadio-handoff-") as tmp:
             root = Path(tmp)
-            bin_path = root / "cadio"
-            bin_path.write_text(f"#!/bin/sh\necho 'cadio 0.1.2 ({cand_sha[:7]})'\n", encoding="utf-8")
-            bin_path.chmod(0o755)
+            if os.name == "nt":
+                bin_path = root / "cadio.cmd"
+                bin_path.write_text(f"@echo off\r\necho cadio 0.1.2 ({cand_sha[:7]})\r\n", encoding="utf-8")
+            else:
+                bin_path = root / "cadio"
+                bin_path.write_text(f"#!/bin/sh\necho 'cadio 0.1.2 ({cand_sha[:7]})'\n", encoding="utf-8")
+                bin_path.chmod(0o755)
             bin_sha = hashlib.sha256(bin_path.read_bytes()).hexdigest()
             (root / "manifest.json").write_text(
                 json.dumps(
@@ -382,6 +388,11 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
 
             stub = root / "pass_runner.py"
             stub.write_text('import json; print(json.dumps({"status": "pass", "cost_usd": 0.01}))\n', encoding="utf-8")
+            runner_cmd = (
+                subprocess.list2cmdline([sys.executable, str(stub)])
+                if os.name == "nt"
+                else shlex.join([sys.executable, str(stub)])
+            )
             receipt_path = root / "eval-receipt.json"
             eval_res = subprocess.run(
                 [
@@ -394,7 +405,7 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
                     "--beta-version",
                     beta_ver,
                     "--runner",
-                    f"{sys.executable} {stub}",
+                    runner_cmd,
                     "--receipt-out",
                     str(receipt_path),
                 ],

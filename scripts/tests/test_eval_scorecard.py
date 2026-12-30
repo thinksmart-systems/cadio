@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import stat
 import subprocess
 import sys
@@ -36,13 +37,34 @@ def load_module():
 sc = load_module()
 
 
+def _format_runner_cmd(script_path: Path) -> str:
+    argv = [sys.executable, str(script_path)]
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+def _write_exec_stub(path_stem: Path, stdout_line: str, exit_code: int = 0) -> Path:
+    if os.name == "nt":
+        target = path_stem.with_suffix(".cmd")
+        lines = ["@echo off"]
+        if stdout_line:
+            lines.append(f"echo {stdout_line}")
+        if exit_code != 0:
+            lines.append(f"exit /b {exit_code}")
+        target.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+        return target
+    target = path_stem
+    body = "#!/bin/sh\n"
+    if stdout_line:
+        body += f"echo '{stdout_line}'\n"
+    if exit_code != 0:
+        body += f"exit {exit_code}\n"
+    target.write_text(body, encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
 def make_stub_binary(root: Path, sha: str, beta_version: str = "0.1.2-beta.20261230.10") -> tuple[Path, str]:
-    bin_path = root / "cadio"
-    bin_path.write_text(
-        f"#!/bin/sh\necho 'cadio {beta_version.split('-')[0]} ({sha[:7]})'\n",
-        encoding="utf-8",
-    )
-    bin_path.chmod(0o755)
+    bin_path = _write_exec_stub(root / "cadio", f"cadio {beta_version.split('-')[0]} ({sha[:7]})")
     bin_sha = hashlib.sha256(bin_path.read_bytes()).hexdigest()
     (root / "manifest.json").write_text(
         json.dumps(
@@ -142,17 +164,13 @@ class EvalScorecardUnitTest(unittest.TestCase):
             # Binary without commit output or manifest fails closed (no affirmative provenance).
             bare_dir = root / "bare"
             bare_dir.mkdir()
-            bare_bin = bare_dir / "cadio"
-            bare_bin.write_text("#!/bin/sh\necho 'cadio 0.1.2'\n", encoding="utf-8")
-            bare_bin.chmod(0o755)
+            bare_bin = _write_exec_stub(bare_dir / "cadio", "cadio 0.1.2")
             no_prov = sc.verify_binary_exact_sha(binary_path=bare_bin, candidate_sha=sha)
             self.assertFalse(no_prov["ok"])
             self.assertTrue(any("No affirmative provenance" in e for e in no_prov["errors"]))
 
             # Non-zero `--version` exit fails closed even if expected_binary_sha256 matches.
-            crash_bin = bare_dir / "cadio-crash"
-            crash_bin.write_text("#!/bin/sh\necho boom >&2\nexit 2\n", encoding="utf-8")
-            crash_bin.chmod(0o755)
+            crash_bin = _write_exec_stub(bare_dir / "cadio-crash", "boom", exit_code=2)
             crash_sha = hashlib.sha256(crash_bin.read_bytes()).hexdigest()
             crashed = sc.verify_binary_exact_sha(
                 binary_path=crash_bin,
@@ -380,7 +398,7 @@ class EvalScorecardUnitTest(unittest.TestCase):
                     "--binary",
                     str(bin_path),
                     "--runner",
-                    f"{sys.executable} {spoof}",
+                    _format_runner_cmd(spoof),
                     "--journeys",
                     "C1",
                     "--receipt-out",
@@ -415,7 +433,7 @@ class EvalScorecardUnitTest(unittest.TestCase):
                     "--beta-version",
                     "0.1.2-beta.20261230.10",
                     "--runner",
-                    f"{sys.executable} {good_runner}",
+                    _format_runner_cmd(good_runner),
                     "--receipt-out",
                     str(receipt_out),
                     "--regression-out",
@@ -468,11 +486,28 @@ class EvalScorecardUnitTest(unittest.TestCase):
             self.assertIn("blend_lab", kres["error"])
 
             # 2. build_agent_bench_env forwards CADIO_EVAL_API_KEY -> OPENAI_API_KEY when unset,
-            #    without overwriting an explicit OPENAI_API_KEY.
+            #    without overwriting an explicit OPENAI_API_KEY; empty/blank live_model preserves
+            #    DEFAULT_LIVE_MODEL ("gpt-5.4") instead of emitting `--model ""`.
             fwd = sc.build_agent_bench_env({"CADIO_EVAL_API_KEY": "sk-eval-only"})
             self.assertEqual(fwd.get("OPENAI_API_KEY"), "sk-eval-only")
             keep = sc.build_agent_bench_env({"OPENAI_API_KEY": "sk-direct", "CADIO_EVAL_API_KEY": "sk-eval-only"})
             self.assertEqual(keep.get("OPENAI_API_KEY"), "sk-direct")
+
+            blank_model_runner = sc.NativeCadioEvalRunner(
+                mode="live",
+                binary_path=bin_path,
+                candidate_sha=sha,
+                live_model="   ",
+            )
+            self.assertEqual(blank_model_runner.live_model, "gpt-5.4")
+            seen_live_cmd: list[str] = []
+
+            def capture_model_invoke(cmd, *, cwd, env, timeout_sec):
+                seen_live_cmd.extend(cmd)
+                return {"returncode": 2, "stdout": "", "stderr": "stop", "timed_out": False, "spawn_error": False, "latency_ms": 1}
+
+            blank_model_runner._run_agent_bench(5.0, invoke=capture_model_invoke, base_env={"OPENAI_API_KEY": "sk-k"})
+            self.assertEqual(seen_live_cmd[seen_live_cmd.index("--model") + 1], "gpt-5.4")
 
             # 3. _run_agent_bench fails closed on unexpected exit code (e.g. 2) even if JSON exists.
             def exit2_invoke(cmd, *, cwd, env, timeout_sec):

@@ -41,6 +41,7 @@ MAX_TRANSIENT_RETRIES = 1
 DEFAULT_MIN_PASS_RATE = 0.90
 DEFAULT_MAX_REGRESSION_DELTA = 0.05
 DEFAULT_MAX_BUDGET_USD = 15.0
+DEFAULT_LIVE_MODEL = "gpt-5.4"
 
 HARD_REDLINE_CODES: tuple[str, ...] = (
     "geometry_corruption",
@@ -420,7 +421,15 @@ def parse_runner_command(command_string: str) -> tuple[str, list[str]]:
     text = str(command_string or "").strip()
     if not text:
         raise ValueError("Runner command must not be empty")
-    tokens = shlex.split(text)
+    is_nt = os.name == "nt"
+    raw_tokens = shlex.split(text, posix=not is_nt)
+    if is_nt:
+        tokens = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+            for tok in raw_tokens
+        ]
+    else:
+        tokens = raw_tokens
     if not tokens:
         raise ValueError("Runner command must not be empty")
     return tokens[0], tokens[1:]
@@ -1508,7 +1517,7 @@ class NativeCadioEvalRunner:
         candidate_sha: str,
         beta_version: str | None = None,
         blend_lab_bin: Path | None = None,
-        live_model: str = "gpt-5.4",
+        live_model: str = DEFAULT_LIVE_MODEL,
         live_trials: int = 1,
         max_budget_usd: float = DEFAULT_MAX_BUDGET_USD,
         provenance_result: dict[str, Any] | None = None,
@@ -1518,7 +1527,7 @@ class NativeCadioEvalRunner:
         self.candidate_sha = candidate_sha
         self.beta_version = beta_version
         self.blend_lab_bin = blend_lab_bin
-        self.live_model = live_model
+        self.live_model = str(live_model or "").strip() or DEFAULT_LIVE_MODEL
         self.live_trials = live_trials
         self.max_budget_usd = max_budget_usd
         self.provenance_result = provenance_result
@@ -2135,7 +2144,8 @@ def run_scorecard_cli(argv: list[str]) -> int:
     parser.add_argument("--max-regression-delta", type=float, default=DEFAULT_MAX_REGRESSION_DELTA)
     parser.add_argument("--ci-green", default="true")
     parser.add_argument("--journeys", default=None)
-    parser.add_argument("--model", default=os.environ.get("CADIO_EVAL_MODEL", "gpt-5.4"))
+    default_model = (os.environ.get("CADIO_EVAL_MODEL") or "").strip() or DEFAULT_LIVE_MODEL
+    parser.add_argument("--model", default=default_model)
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--offline", action="store_true", help="Run zero-LLM-cost deterministic offline substrates.")
     parser.add_argument("--live", action="store_true", help="Enable live-LLM evaluation (requires --i-accept-live-api-spend).")
@@ -2268,7 +2278,7 @@ def run_scorecard_cli(argv: list[str]) -> int:
             candidate_sha=candidate_sha,
             beta_version=args.beta_version,
             blend_lab_bin=args.blend_lab_bin,
-            live_model=args.model,
+            live_model=(args.model or "").strip() or DEFAULT_LIVE_MODEL,
             live_trials=max(1, args.trials),
             max_budget_usd=args.max_budget_usd,
             provenance_result=binding,

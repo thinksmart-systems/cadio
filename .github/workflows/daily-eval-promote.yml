@@ -292,8 +292,8 @@ jobs:
           MAX_REGRESSION_DELTA: ${{ inputs.max_regression_delta || '0.05' }}
           CADIO_EVAL_API_KEY: ${{ secrets.CADIO_EVAL_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL }}
-          CADIO_EVAL_LIVE: ${{ vars.CADIO_EVAL_LIVE }}
+          CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL || 'gpt-5.4' }}
+          CADIO_EVAL_LIVE: ${{ vars.CADIO_EVAL_LIVE || 'false' }}
           CADIO_EVAL_RUNNER: ${{ vars.CADIO_EVAL_RUNNER }}
         run: |
           set -euo pipefail
