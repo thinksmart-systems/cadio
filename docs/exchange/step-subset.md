@@ -56,6 +56,7 @@ GEOMETRIC_REPRESENTATION_ITEM
 GEOMETRIC_TOLERANCE
 GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT
 GLOBAL_UNIT_ASSIGNED_CONTEXT
+HYPERBOLA
 INTERSECTION_CURVE
 LENGTH_MEASURE_WITH_UNIT
 LENGTH_UNIT
@@ -149,7 +150,7 @@ sweep was a vector states a bare direction, and that form is read too.
 An edge's curve may be stated as a wrapper around another curve — `SURFACE_CURVE`, and its `SEAM_CURVE`
 and `INTERSECTION_CURVE` subtypes. The wrapper resolves to the three-dimensional curve inside it, and it
 also lists `PCURVE`s: the same rim in a face's parameter plane, each through a
-`DEFINITIONAL_REPRESENTATION` whose items are `LINE`, `CIRCLE`, `ELLIPSE` or
+`DEFINITIONAL_REPRESENTATION` whose items are `LINE`, `CIRCLE`, `ELLIPSE`, `HYPERBOLA`, or
 `B_SPLINE_CURVE_WITH_KNOTS` in two coordinates, and `TRIMMED_CURVE` when the run starts off the basis
 curve's parameter zero. The wrapper is ISO 10303-42's four-argument form —
 `SURFACE_CURVE('',#curve,(#pcurve,…),.PCURVE_S1.)`, each pcurve naming its own surface; the older
@@ -205,7 +206,7 @@ edges shared by three or more faces still report `sheet validation: edge use` in
 ## Covered ISO 10303-42 geometry families
 
 In Cadio's vocabulary, the reader and writer cover: line, circle, ellipse, polyline, composite curve,
-bounded parabola, 3D offset curve (`OFFSET_CURVE_3D`), and polynomial/rational B-spline curves; plane, cylindrical, conical, spherical,
+bounded parabola, bounded hyperbola, 3D offset curve (`OFFSET_CURVE_3D`), and polynomial/rational B-spline curves; plane, cylindrical, conical, spherical,
 toroidal, offset, linear extrusion, revolution, and polynomial/rational B-spline surfaces; plus points,
 vectors, and 2D/3D placements.
 
@@ -232,6 +233,7 @@ A reader may not claim a surface the kernel cannot answer for; each rung is stat
    come back with it.
 5. **Closed: `OFFSET_SURFACE`.** The model states `SurfaceDef::Offset { base, distance }` and the reader and writer state `OFFSET_SURFACE` with its basis surface and signed offset distance (scaled by the document length unit). `SURFACE_OF_EXTRUSION` still waits on a swept-face surface type whose section is a curve; the reader's own name for that is `SURFACE_OF_LINEAR_EXTRUSION`, which is the one it states.
 6. **Closed: bounded `PARABOLA`.** Trimmed by `EDGE_CURVE` vertices or `TRIMMED_CURVE` into an exact degree-2 polynomial Bezier `CurveDef::Nurbs` (`docs/roadmap.md`, K2). Unbounded `PARABOLA` wires without trims remain refused.
+7. **Closed: bounded `HYPERBOLA`.** Trimmed by `EDGE_CURVE` vertices, `TRIMMED_CURVE`, `OFFSET_CURVE_3D`, swept surface bounds, or 2D `PCURVE`s into an exact rational degree-2 `CurveDef::Nurbs` / `PCurve::Nurbs2` (subdividing spans `|dt| > 1.0` so middle weights stay bounded by `cosh(0.5)`). Malformed semi-axes, off-curve/wrong-branch vertices, and degenerate or unbounded trims refuse with `StepError::Unsupported`.
 
 ## Evidence level
 

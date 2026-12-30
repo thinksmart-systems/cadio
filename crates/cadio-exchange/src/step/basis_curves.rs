@@ -484,6 +484,9 @@ impl Part21 {
                     return Ok(t);
                 }
                 _ => {
+                    if let Some(t) = self.invert_hyperbola_chain_point(base_id, pt, scale)? {
+                        return Ok(t);
+                    }
                     let bn = self.curve_ref_to_nurbs_depth(basis, scale, depth + 1)?;
                     let [bn_lo, bn_hi] = bn.domain();
                     let u = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(&bn, pt);
@@ -1104,7 +1107,21 @@ impl Part21 {
                     Ok([lo, hi])
                 }
             }
-            CurveEntity::Parabola { .. } | CurveEntity::Hyperbola { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Parabola { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => {
+                let (lo, hi) = self.infer_hyperbola_generator_range(
+                    id,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    scale,
+                )?;
+                Ok([lo, hi])
+            }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
     }

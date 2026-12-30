@@ -991,3 +991,258 @@ fn point_trimmed_offset_curve_on_untrimmed_hyperbola_bounds_beyond_unit_range() 
         rev.point_at(1.0)
     );
 }
+
+#[test]
+fn trimmed_composite_curve_preserves_native_hyperbola_parameterization() {
+    use cadio_model::Point3;
+
+    let (a, b) = (10.0_f64, 6.0_f64);
+    let p_at = |t: f64| Point3::new(a * t.cosh(), b * t.sinh(), 0.0);
+
+    // 1) Single trimmed HYPERBOLA [0, 1] inside a COMPOSITE_CURVE, trimmed at [0.25, 0.75]
+    //    (both forward and reversed segment senses). Linear NURBS knot interpolation would miss
+    //    P(0.25) and P(0.75) by ~0.025 mm; exact hyperbolic mapping matches to < 1e-10.
+    // 2) Multi-segment COMPOSITE_CURVE: LINE [0, 1] + subdivided HYPERBOLA [0, 2.5], trimmed at
+    //    [1.4, 3.1] (native hyperbola parameters [0.4, 2.1]).
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('trimmed composite hyperbola'),'2;1');\n\
+         FILE_NAME('comp_hyp.step','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #3=DIRECTION('',(0.,0.,1.));\n\
+         #4=DIRECTION('',(1.,0.,0.));\n\
+         #5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+         #6=HYPERBOLA('',#5,{a},{b});\n\
+         #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+         #8=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#7);\n\
+         #9=COMPOSITE_CURVE('',(#8),.F.);\n\
+         #10=TRIMMED_CURVE('',#9,(PARAMETER_VALUE(0.25)),(PARAMETER_VALUE(0.75)),.T.,.PARAMETER.);\n\
+         #11=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.F.,#7);\n\
+         #12=COMPOSITE_CURVE('',(#11),.F.);\n\
+         #13=TRIMMED_CURVE('',#12,(PARAMETER_VALUE(0.25)),(PARAMETER_VALUE(0.75)),.T.,.PARAMETER.);\n\
+         #14=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #15=VECTOR('',#4,{a});\n\
+         #16=LINE('',#14,#15);\n\
+         #17=TRIMMED_CURVE('',#16,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+         #18=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(2.5)),.T.,.PARAMETER.);\n\
+         #19=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#17);\n\
+         #20=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#18);\n\
+         #21=COMPOSITE_CURVE('',(#19,#20),.F.);\n\
+         #22=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(1.4)),(PARAMETER_VALUE(3.1)),.T.,.PARAMETER.);\n\
+         #23=GEOMETRIC_CURVE_SET('',(#10,#13,#22));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let (body, _) = cadio_exchange::step::parse_step_with_report(&step)
+        .expect("trimmed composite hyperbola wire imports");
+    assert_eq!(body.curves.len(), 3);
+
+    // Forward [0.25, 0.75] on [0, 1] -> P(0.25) to P(0.75).
+    let fwd = &body.curves[0];
+    assert!(
+        fwd.point_at(0.0).distance(p_at(0.25)) < 1e-10,
+        "fwd start {:?} vs {:?}",
+        fwd.point_at(0.0),
+        p_at(0.25)
+    );
+    assert!(
+        fwd.point_at(1.0).distance(p_at(0.75)) < 1e-10,
+        "fwd end {:?} vs {:?}",
+        fwd.point_at(1.0),
+        p_at(0.75)
+    );
+
+    // Reversed segment [0.25, 0.75] on [0, 1] -> P(0.75) to P(0.25).
+    let rev = &body.curves[1];
+    assert!(
+        rev.point_at(0.0).distance(p_at(0.75)) < 1e-10,
+        "rev start {:?} vs {:?}",
+        rev.point_at(0.0),
+        p_at(0.75)
+    );
+    assert!(
+        rev.point_at(1.0).distance(p_at(0.25)) < 1e-10,
+        "rev end {:?} vs {:?}",
+        rev.point_at(1.0),
+        p_at(0.25)
+    );
+
+    // Multi-segment composite (LINE [0, 1] + subdivided HYPERBOLA [0, 2.5]), trimmed at [1.4, 3.1]
+    // -> native hyperbola [0.4, 2.1].
+    let multi = &body.curves[2];
+    assert!(
+        multi.point_at(0.0).distance(p_at(0.4)) < 1e-10,
+        "multi start {:?} vs {:?}",
+        multi.point_at(0.0),
+        p_at(0.4)
+    );
+    assert!(
+        multi.point_at(1.0).distance(p_at(2.1)) < 1e-10,
+        "multi end {:?} vs {:?}",
+        multi.point_at(1.0),
+        p_at(2.1)
+    );
+}
+
+#[test]
+fn offset_surface_over_hyperbola_revolution_and_extrusion_infers_bounds_outside_unit_range() {
+    use cadio_kernel::surface_eval::SurfaceEval;
+    use cadio_model::{Point3, Vector3};
+
+    let (a, b) = (2.0_f64, 3.0_f64);
+    let (t0, t1) = (2.0_f64, 3.0_f64);
+    let axis_dir = Vector3::new(1.0, 0.0, 0.0);
+
+    // 1) OFFSET_SURFACE (both zero and non-zero distances!) over SURFACE_OF_REVOLUTION about X,
+    //    with corners at angles pi/2 and 3*pi/2 so all vertices have Y = 0 and generator t in [2, 3].
+    for off_dist in [0.0_f64, 1.25_f64] {
+        let rev_off_pt = |t: f64, sign_z: f64| -> Point3 {
+            let p = Point3::new(a * t.cosh(), b * t.sinh(), 0.0);
+            let dp = Vector3::new(a * t.sinh(), b * t.cosh(), 0.0);
+            let off = Vector3::new(p.x, p.y, p.z);
+            let n = axis_dir
+                .cross(off)
+                .cross(dp)
+                .normalized()
+                .expect("unit rev normal");
+            let q = p + n * off_dist;
+            // Rotate (q.x, q.y, 0) around +X by pi/2 (+1) or 3*pi/2 (-1) -> (q.x, 0, sign_z * q.y).
+            Point3::new(q.x, 0.0, sign_z * q.y)
+        };
+        let c0 = rev_off_pt(t0, 1.0);
+        let c1 = rev_off_pt(t1, 1.0);
+        let c2 = rev_off_pt(t1, -1.0);
+        let c3 = rev_off_pt(t0, -1.0);
+        let step = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('offset revolved hyperbola'),'2;1');\n\
+             FILE_NAME('off_rev_hyp.step','',(''),(''),'','','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+             #3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n\
+             #5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,{a},{b});\n\
+             #7=AXIS1_PLACEMENT('',#2,#4);\n\
+             #8=SURFACE_OF_REVOLUTION('',#6,#7);\n\
+             #9=OFFSET_SURFACE('',#8,{off_dist},.F.);\n\
+             #10=CARTESIAN_POINT('',({},{},{}));\n\
+             #11=CARTESIAN_POINT('',({},{},{}));\n\
+             #12=CARTESIAN_POINT('',({},{},{}));\n\
+             #13=CARTESIAN_POINT('',({},{},{}));\n\
+             #14=VERTEX_POINT('',#10);\n\
+             #15=VERTEX_POINT('',#11);\n\
+             #16=VERTEX_POINT('',#12);\n\
+             #17=VERTEX_POINT('',#13);\n\
+             #18=CARTESIAN_POINT('',({},0.,0.));\n\
+             #19=CARTESIAN_POINT('',({},0.,0.));\n\
+             #20=AXIS2_PLACEMENT_3D('',#18,#4,#3);\n\
+             #21=AXIS2_PLACEMENT_3D('',#19,#4,#3);\n\
+             #22=CIRCLE('',#20,{});\n\
+             #23=CIRCLE('',#21,{});\n\
+             #24=EDGE_CURVE('',#15,#16,#23,.T.);\n\
+             #25=EDGE_CURVE('',#17,#14,#22,.T.);\n\
+             #26=ORIENTED_EDGE('',*,*,#24,.T.);\n\
+             #27=ORIENTED_EDGE('',*,*,#25,.T.);\n\
+             #28=EDGE_LOOP('',(#26,#27));\n\
+             #29=FACE_OUTER_BOUND('',#28,.T.);\n\
+             #30=ADVANCED_FACE('',(#29),#9,.T.);\n\
+             #31=OPEN_SHELL('',(#30));\n\
+             #32=SHELL_BASED_SURFACE_MODEL('',(#31));\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+            c0.x,
+            c0.y,
+            c0.z,
+            c1.x,
+            c1.y,
+            c1.z,
+            c2.x,
+            c2.y,
+            c2.z,
+            c3.x,
+            c3.y,
+            c3.z,
+            c0.x,
+            c1.x,
+            c0.z.abs(),
+            c1.z.abs(),
+        );
+        let (body, _) = cadio_exchange::step::parse_step_with_report(&step)
+            .expect("offset revolved hyperbola sheet imports");
+        let surf = &body.surfaces[0];
+        for corner in [c0, c1, c2, c3] {
+            let cp = SurfaceEval::closest_point(surf, corner, None, 1e-6)
+                .expect("corner projects onto offset revolved hyperbola");
+            assert!(
+                cp.point.distance(corner) < 1e-6,
+                "offset({off_dist}) revolved hyperbola missed corner {corner:?}: dist={}",
+                cp.point.distance(corner)
+            );
+        }
+    }
+
+    // 2) Chained OFFSET_SURFACE (d1 = 0.5, d2 = 1.0 -> total 1.5) over oblique
+    //    SURFACE_OF_LINEAR_EXTRUSION with generator t in [2, 3].
+    let dir = Vector3::new(0.4, -0.3, 1.0).normalized().expect("unit dir");
+    let total_d = 1.5_f64;
+    let s = 8.0_f64;
+    let ext_off_pt = |t: f64, along: f64| -> Point3 {
+        let p = Point3::new(a * t.cosh(), b * t.sinh(), 0.0);
+        let dp = Vector3::new(a * t.sinh(), b * t.cosh(), 0.0);
+        let n = dp.cross(dir).normalized().expect("unit ext normal");
+        p + n * total_d + dir * along
+    };
+    let e0 = ext_off_pt(t0, 0.0);
+    let e1 = ext_off_pt(t1, 0.0);
+    let e2 = ext_off_pt(t1, s);
+    let e3 = ext_off_pt(t0, s);
+    let ext_step = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('offset extruded hyperbola'),'2;1');\n\
+         FILE_NAME('off_ext_hyp.step','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #3=DIRECTION('',(0.,0.,1.));\n\
+         #4=DIRECTION('',(1.,0.,0.));\n\
+         #5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+         #6=HYPERBOLA('',#5,{a},{b});\n\
+         #7=DIRECTION('',({},{},{}));\n\
+         #8=VECTOR('',#7,1.);\n\
+         #9=SURFACE_OF_LINEAR_EXTRUSION('',#6,#8);\n\
+         #10=OFFSET_SURFACE('',#9,0.5,.F.);\n\
+         #11=OFFSET_SURFACE('',#10,1.0,.F.);\n\
+         #12=CARTESIAN_POINT('',({},{},{}));\n\
+         #13=CARTESIAN_POINT('',({},{},{}));\n\
+         #14=CARTESIAN_POINT('',({},{},{}));\n\
+         #15=CARTESIAN_POINT('',({},{},{}));\n\
+         #16=VERTEX_POINT('',#12);\n\
+         #17=VERTEX_POINT('',#13);\n\
+         #18=VERTEX_POINT('',#14);\n\
+         #19=VERTEX_POINT('',#15);\n\
+         #20=LINE('',#13,#8);\n\
+         #21=LINE('',#12,#8);\n\
+         #22=EDGE_CURVE('',#17,#18,#20,.T.);\n\
+         #23=EDGE_CURVE('',#19,#16,#21,.F.);\n\
+         #24=ORIENTED_EDGE('',*,*,#22,.T.);\n\
+         #25=ORIENTED_EDGE('',*,*,#23,.T.);\n\
+         #26=EDGE_LOOP('',(#24,#25));\n\
+         #27=FACE_OUTER_BOUND('',#26,.T.);\n\
+         #28=ADVANCED_FACE('',(#27),#11,.T.);\n\
+         #29=OPEN_SHELL('',(#28));\n\
+         #30=SHELL_BASED_SURFACE_MODEL('',(#29));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n",
+        dir.x, dir.y, dir.z, e0.x, e0.y, e0.z, e1.x, e1.y, e1.z, e2.x, e2.y, e2.z, e3.x, e3.y, e3.z
+    );
+    let (ext_body, _) = cadio_exchange::step::parse_step_with_report(&ext_step)
+        .expect("chained offset extruded hyperbola sheet imports");
+    let ext_surf = &ext_body.surfaces[0];
+    for corner in [e0, e1, e2, e3] {
+        let cp = SurfaceEval::closest_point(ext_surf, corner, None, 1e-6)
+            .expect("corner projects onto chained offset extruded hyperbola");
+        assert!(
+            cp.point.distance(corner) < 1e-6,
+            "offset extruded hyperbola missed corner {corner:?}: dist={}",
+            cp.point.distance(corner)
+        );
+    }
+}

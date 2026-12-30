@@ -227,6 +227,7 @@ pub(super) struct ResolvedCompositeSegment {
     pub(super) parent_ref: u64,
     pub(super) same_sense: bool,
     pub(super) native_def: CurveDef,
+    pub(super) param_map: hyperbola::CompositeParamMap,
     pub(super) nurbs: cadio_model::NurbsCurve,
     pub(super) span: f64,
 }
@@ -249,6 +250,8 @@ impl Part21 {
                 .copied()
                 .ok_or_else(|| Self::missing(seg_ref, "COMPOSITE_CURVE_SEGMENT"))?;
             let native_def = self.curve_entity_to_def_depth(parent_ref, scale, depth + 1)?;
+            let param_map =
+                self.composite_segment_param_map(parent_ref, &native_def, scale, depth + 1)?;
             let mut nc = curve_def_to_nurbs(&native_def)
                 .map_err(|e| StepError::Unsupported(format!("CURVE #{parent_ref}: {e}")))?;
             let [seg_lo, seg_hi] = self.step_curve_param_domain(parent_ref, scale, depth + 1)?;
@@ -269,6 +272,7 @@ impl Part21 {
                 parent_ref,
                 same_sense,
                 native_def,
+                param_map,
                 nurbs: nc,
                 span: seg_span,
             });
@@ -340,8 +344,8 @@ impl Part21 {
                 } else if frac >= 1.0 - 1e-12 {
                     1.0
                 } else {
-                    match &seg.native_def {
-                        CurveDef::Circle { .. } | CurveDef::Ellipse { .. } => {
+                    match &seg.param_map {
+                        hyperbola::CompositeParamMap::AngularConic => {
                             let eval_t = if seg.same_sense { frac } else { 1.0 - frac };
                             let pt = seg.native_def.point_at(eval_t);
                             let [s_lo, s_hi] = seg.nurbs.domain();
@@ -350,7 +354,43 @@ impl Part21 {
                             );
                             ((u_seg - s_lo) / (s_hi - s_lo).max(1e-12)).clamp(0.0, 1.0)
                         }
-                        _ => {
+                        hyperbola::CompositeParamMap::Hyperbola { t_start, t_end } => {
+                            let eval_t = if seg.same_sense { frac } else { 1.0 - frac };
+                            let t = t_start + eval_t * (t_end - t_start);
+                            let u_native =
+                                hyperbola::hyperbola_param_to_nurbs_frac(*t_start, *t_end, t);
+                            if seg.same_sense {
+                                u_native
+                            } else {
+                                1.0 - u_native
+                            }
+                        }
+                        hyperbola::CompositeParamMap::OffsetHyperbola {
+                            origin,
+                            x_axis,
+                            y_axis,
+                            a,
+                            b,
+                            d,
+                            ref_dir,
+                            t_start,
+                            t_end,
+                        } => {
+                            let eval_t = if seg.same_sense { frac } else { 1.0 - frac };
+                            let t = t_start + eval_t * (t_end - t_start);
+                            if let Some(pt) = hyperbola::eval_offset_hyperbola_3d(
+                                *origin, *x_axis, *y_axis, *a, *b, *d, *ref_dir, t,
+                            ) {
+                                let [s_lo, s_hi] = seg.nurbs.domain();
+                                let u_seg = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(
+                                    &seg.nurbs, pt,
+                                );
+                                ((u_seg - s_lo) / (s_hi - s_lo).max(1e-12)).clamp(0.0, 1.0)
+                            } else {
+                                frac
+                            }
+                        }
+                        hyperbola::CompositeParamMap::Linear => {
                             let parent_id = self.unwrap_curve_alias(seg.parent_ref)?;
                             if let Some(CurveEntity::CompositeCurve { segments: sub_segs }) =
                                 self.curve_entity(parent_id).cloned()
