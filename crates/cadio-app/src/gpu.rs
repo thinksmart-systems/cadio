@@ -37,6 +37,7 @@ pub(crate) mod pathtrace_present;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pathtrace_restir;
 pub mod pathtrace_svgf;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pathtrace_unet;
 #[cfg(target_arch = "wasm32")]
 mod pathtrace_web_stubs;

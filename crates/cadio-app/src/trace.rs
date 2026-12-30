@@ -10,9 +10,12 @@ use std::sync::OnceLock;
 
 use crate::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use tracing_subscriber::EnvFilter;
+#[cfg(not(target_arch = "wasm32"))]
 use tracing_subscriber::fmt::format::FmtSpan;
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn rust_log_directive(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|value| !value.is_empty())
 }
@@ -22,6 +25,9 @@ fn rust_log_directive(raw: Option<&str>) -> Option<&str> {
 /// When `RUST_LOG` is unset, no subscriber is installed so `tracing` stays on its built-in
 /// zero-overhead `NoSubscriber` fast path. Logs always write to `stderr` so stdio JSON-RPC
 /// protocols (`cadio mcp`, `cadio lsp`) and `cadio run` stdout output stay clean.
+///
+/// On `wasm32`, no environment-filtered `stderr` subscriber is compiled or installed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn init_tracing() -> bool {
     let raw = std::env::var("RUST_LOG").ok();
     let Some(directive) = rust_log_directive(raw.as_deref()) else {
@@ -34,6 +40,12 @@ pub fn init_tracing() -> bool {
         .with_span_events(FmtSpan::CLOSE)
         .try_init()
         .is_ok()
+}
+
+/// Initialize the global `tracing` subscriber (no-op on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn init_tracing() -> bool {
+    false
 }
 
 /// Whether timing is on. Read once: a frame asks this on every pass, and an environment lock per

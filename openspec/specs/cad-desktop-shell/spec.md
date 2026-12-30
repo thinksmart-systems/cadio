@@ -2456,3 +2456,49 @@ When `RenderMode::StudioRt` runs on a hardware ray-query backend without an acti
 
 - **WHEN** `RenderMode::StudioRt` runs on a CPU software adapter, with an active section plane, or with `CADIO_RT_INTERACTIVE_RASTER=1`
 - **THEN** interactive camera drags fall back safely to the interactive rasterizer while idle views still converge progressively in Studio RT
+
+### Requirement: Full Cadio WebAssembly host runs Focus UI and `wgpu` 3D viewport on `nsh-platform-web`
+
+`cadio-app` SHALL provide an `nsh-web` Cargo feature targeting `wasm32-unknown-unknown` backed by `nsh-platform-web = "=0.11.0"` and `nsh-gpu = "=0.11.0"`, mounting the full Focus UI (`shell_nsh`) and real `wgpu` 3D viewport (`ModelRenderer`) in `crates/cadio-app/src/shell_nsh/web.rs` while keeping all five core crates (`cadio-model`, `cadio-kernel`, `cadio-exchange`, `cadio-viewer`, `cadio-design`) free of windowing, GPU, and browser/JS dependencies.
+
+#### Scenario: `cadio-app` compiles cleanly to `wasm32-unknown-unknown` with zero warnings
+
+- **WHEN** `just web-check` runs `RUSTFLAGS="-D warnings" cargo check --offline --locked --target wasm32-unknown-unknown -p cadio-app --no-default-features --features nsh-web`
+- **THEN** the build succeeds with zero errors and zero compiler warnings
+- **AND** `just arch-check` and `just ui-layering` confirm that `nsh-platform-web`, `wasm-bindgen`, `web-sys`, `js-sys`, and `web-time` remain strictly confined to `cadio-app`
+
+#### Scenario: Web workbench mounts Focus UI with embedded example documents and in-browser export/download hooks
+
+- **WHEN** `shell_nsh::web` initializes the browser `WorkbenchRoot` or handles NSH host events (`cadio.open_example`, `cadio.open_text`, `cadio.export`, `cadio.theme`)
+- **THEN** embedded example documents including `Motor plate` (`.cadio`) and `Two plates` (`.step` assembly) load directly from memory with zero host filesystem reads
+- **AND** saving or exporting (`.cadio`, `.step`, `.stl`, `.3mf`, `.glb`, `.svg`) serializes the artifact in memory and emits a `cadio.download` host message carrying filename, MIME type, encoding, and payload data without attempting OS modal file dialogs
+
+### Requirement: Native-only host capabilities are explicitly gated on `wasm32-unknown-unknown`
+
+On `wasm32-unknown-unknown`, `cadio-app` SHALL gate native-only IPC, CLI, threading, hardware ray-query, disk-backed streaming cache, and OS modal panel modules behind `#[cfg(not(target_arch = "wasm32"))]`, route `Instant`/`SystemTime` through `web-time`, and use CPU ray-picking without blocking GPU readbacks.
+
+#### Scenario: Browser build avoids `std::time` panics, OS thread spawns, and synchronous GPU readbacks
+
+- **WHEN** the `wasm32-unknown-unknown` `nsh-web` build evaluates documents, ticks animations/timers, handles pointer hover/click picking, or renders `wgpu` viewport frames
+- **THEN** monotonic and wall-clock timestamps resolve through `web-time` rather than panicking `std::time` stubs
+- **AND** document rebuilds execute synchronously in-place without spawning OS threads, viewport picking routes through CPU ray-picking without blocking `device.poll`, and native-only IPC/LSP/MCP/hardware ray-query/disk-cache paths stay explicitly excluded on `wasm32`
+
+### Requirement: Focus Create and Adaptive Context Rail expose unified custom feature packages
+
+The Focus Create popover (`focus:create_popover`) SHALL list registered standalone custom features (both open-source `.rs` DSL packages and optional `.wasm` compute modules) under a `Custom features` section for one-click insertion, and the Adaptive Context Rail (`focus:adaptive_rail`) SHALL expose `Edit Feature` (`focus:rail:custom_params`) when a custom-feature solid is selected.
+
+#### Scenario: Mouse-only user inserts a custom feature package from Focus Create with one click
+
+- **WHEN** a user opens `focus:create_popover` via `focus:create_trigger` and clicks a registered `.rs` DSL package (`focus:create:cf:cadio.dsl/mounting_gusset`) or `.wasm` compute module (`focus:create:cf:cadio.wasm/finned_heatsink`)
+- **THEN** the feature evaluates through its backend with its default parameters, builds a validated B-Rep solid via `cadio-kernel`, closes `focus:create_popover`, selects the primary created solid, and opens `focus:parameters_drawer` on the `Params` tab
+- **AND** selecting a custom-feature solid surfaces `focus:rail:custom_params` in `focus:adaptive_rail` without regressing popover height clamping or non-custom-feature rail actions
+
+### Requirement: Focus Inspector renders custom feature typed parameter schemas with live validation and undo/redo
+
+When the active Focus Inspector target belongs to a `CustomFeatureInstance`, `focus_feature_params` SHALL render the feature's typed parameter schema with runtime badge, units, steppers, live numeric inputs, bounds validation, and a suppress toggle, committing valid edits via `doc.edit_custom_feature` as single `doc.undo`/`doc.redo` steps and falling back to read-only display when the authoring package is not loaded.
+
+#### Scenario: Editing custom feature parameters in Focus Inspector validates bounds and supports undo/redo
+
+- **WHEN** a `.rs` DSL or `.wasm` custom feature is inspected in `focus:parameters_drawer` and the user enters an out-of-range value, then edits valid length, angle, count, and boolean parameters, and then invokes `doc.undo` and `doc.redo`
+- **THEN** out-of-range or non-numeric input is rejected with an inline validation message without mutating the document or revision
+- **AND** each valid edit re-evaluates the package, rebuilds the B-Rep solid with updated geometry while keeping the custom feature selected, and reverts/reapplies cleanly in one `doc.undo`/`doc.redo` step

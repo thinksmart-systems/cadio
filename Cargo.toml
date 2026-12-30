@@ -57,3 +57,13 @@ opt-level = 2
 # Real viewport captures encode and decode their pixels in the GPU and DSL tests.
 [profile.ci.package.png]
 opt-level = 2
+
+# Size-optimized WebAssembly release profile used by `just web-build` (`scripts/build-web-nsh.py`).
+# Leaves `[profile.release]` untouched so native desktop builds keep full `opt-level = 3` speed.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
