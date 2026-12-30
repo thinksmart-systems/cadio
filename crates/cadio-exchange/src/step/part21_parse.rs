@@ -43,6 +43,11 @@ pub(super) enum CurveEntity {
         placement: u64,
         focal_dist: f64,
     },
+    Hyperbola {
+        placement: u64,
+        semi_axis: f64,
+        semi_imag_axis: f64,
+    },
     Polyline {
         points: Vec<u64>,
     },
@@ -357,6 +362,30 @@ impl Part21 {
                     CurveEntity::Parabola {
                         placement: reference_of(items[0]).map_err(malformed)?,
                         focal_dist: number_of(items[1]).map_err(malformed)?,
+                    },
+                ));
+            }
+            "HYPERBOLA" => {
+                let items = named(&arguments, 3).map_err(malformed)?;
+                let placement = reference_of(items[0]).map_err(malformed)?;
+                let semi_axis = number_of(items[1]).map_err(malformed)?;
+                let semi_imag_axis = number_of(items[2]).map_err(malformed)?;
+                if !(semi_axis.is_finite()
+                    && semi_imag_axis.is_finite()
+                    && semi_axis > 0.0
+                    && semi_imag_axis > 0.0)
+                {
+                    return Err(StepError::Unsupported(format!(
+                        "HYPERBOLA #{number} must have positive finite semi-axes, got \
+                         ({semi_axis}, {semi_imag_axis})"
+                    )));
+                }
+                self.curves.push((
+                    number,
+                    CurveEntity::Hyperbola {
+                        placement,
+                        semi_axis,
+                        semi_imag_axis,
                     },
                 ));
             }

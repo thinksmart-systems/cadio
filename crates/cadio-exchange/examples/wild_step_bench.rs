@@ -29,11 +29,13 @@ use cadio_kernel::hlr::{
     DrawingProjection, ProjectedCurve2D, ProjectedEdgeKind, orthographic_sheet,
 };
 use cadio_kernel::shell::shell;
+use cadio_kernel::surface_eval::SurfaceEval;
 use cadio_kernel::validate::validate;
 use cadio_kernel::{Hole, cut_through_hole, is_closed, mass, tessellate_faces};
 use cadio_model::commands::ShellParams;
 use cadio_model::{
-    Axis, Body, BodyKind, CurveDef, OccurrencePlacement, Point3, SolidBoundary, Unit,
+    Axis, Body, BodyKind, CurveDef, EntityId, OccurrencePlacement, Point3, Sense, SolidBoundary,
+    SurfaceDef, Unit, Vector3,
 };
 
 struct Args {
@@ -354,16 +356,100 @@ fn probe_through_bore(body: &Body) -> Result<Body, String> {
     Err(first_err.unwrap_or_else(|| "no valid through-bore candidate".to_owned()))
 }
 
-fn probe_edge_fillet(body: &Body) -> Result<Body, String> {
-    let mut first_err = None;
-    for edge in body.edges.iter().take(32) {
+fn outward_normal_at_point(
+    body: &Body,
+    surface_idx: usize,
+    sense: Sense,
+    point: Point3,
+) -> Option<Vector3> {
+    let surf = body.surfaces.get(surface_idx)?;
+    if let SurfaceDef::Plane { normal, .. } = surf {
+        return Some(normal.normalized()? * sense.sign());
+    }
+    let cp = SurfaceEval::closest_point(surf, point, None, body.tolerance.linear().max(1e-4))?;
+    let normal = SurfaceEval::eval(surf, cp.u, cp.v).normal.normalized()?;
+    Some(normal * sense.sign())
+}
+
+fn ranked_fillet_candidates(body: &Body, limit: usize) -> Vec<(EntityId, f64)> {
+    // `(face_flat_idx, face.sense, face.surface.0, face.loops.len())`
+    let mut incident: BTreeMap<EntityId, Vec<(usize, Sense, usize, usize)>> = BTreeMap::new();
+    let mut face_idx = 0usize;
+    for shell in &body.shells {
+        for face in &shell.faces {
+            let n_loops = face.loops.len();
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    let slot = incident.entry(coedge.edge).or_default();
+                    if !slot.iter().any(|(fid, _, _, _)| *fid == face_idx) {
+                        slot.push((face_idx, face.sense, face.surface.0, n_loops));
+                    }
+                }
+            }
+            face_idx += 1;
+        }
+    }
+
+    let mut ranked: Vec<(u8, usize, EntityId, f64)> = Vec::new();
+    for (idx, edge) in body.edges.iter().enumerate() {
         let len = edge_approx_length(body, edge).unwrap_or(1.0);
         if !len.is_finite() || len <= body.tolerance.linear() * 10.0 {
             continue;
         }
+        let Some(faces) = incident.get(&edge.id) else {
+            continue;
+        };
+        if faces.len() != 2 {
+            // Skip periodic seam edges (1 face) and non-manifold edges (>2 faces).
+            continue;
+        }
+        let curve = body.curve(edge.curve);
+        let analytic_curve = matches!(curve, Some(CurveDef::Line { .. } | CurveDef::Circle { .. }));
+        let max_loops = faces[0].3.max(faces[1].3);
+        let low_loop_faces = max_loops <= 16;
+        let sharpness = curve
+            .map(|c| c.point_at(0.5))
+            .and_then(|mid| {
+                let n0 = outward_normal_at_point(body, faces[0].2, faces[0].1, mid)?;
+                let n1 = outward_normal_at_point(body, faces[1].2, faces[1].1, mid)?;
+                Some(n0.cross(n1).length())
+            })
+            .unwrap_or(0.0);
+        let sharp = sharpness > 0.15;
+        let tier = match (sharp, low_loop_faces, analytic_curve) {
+            (true, true, true) => 0,
+            (true, true, false) => 1,
+            (true, false, _) => 2,
+            (false, _, _) => 3,
+        };
+        ranked.push((tier, idx, edge.id, len));
+    }
+
+    ranked.sort_by_key(|&(tier, idx, _, _)| (tier, idx));
+    if ranked.is_empty() {
+        return body
+            .edges
+            .iter()
+            .take(limit)
+            .filter_map(|e| {
+                let len = edge_approx_length(body, e).unwrap_or(1.0);
+                (len.is_finite() && len > body.tolerance.linear() * 10.0).then_some((e.id, len))
+            })
+            .collect();
+    }
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, id, len)| (id, len))
+        .collect()
+}
+
+fn probe_edge_fillet(body: &Body) -> Result<Body, String> {
+    let mut first_err = None;
+    for (edge_id, len) in ranked_fillet_candidates(body, 32) {
         let radius = (len * 0.05).clamp(0.05, 1.0);
         match catch_unwind(AssertUnwindSafe(|| {
-            fillet_edges(body, &[edge.id], radius, body.tolerance)
+            fillet_edges(body, &[edge_id], radius, body.tolerance)
         })) {
             Ok(Ok(res)) => match verify_watertight_solid(&res.body) {
                 Ok(_) => return Ok(res.body),

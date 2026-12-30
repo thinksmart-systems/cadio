@@ -16,7 +16,7 @@ pub(super) enum PcurveDecode {
 }
 
 /// Extracted `TRIMMED_CURVE` parameter bounds, point refs, and sense agreement for 2D PCurves.
-type PcurveTrim = ([Option<f64>; 2], [Option<u64>; 2], bool);
+pub(super) type PcurveTrim = ([Option<f64>; 2], [Option<u64>; 2], bool);
 
 impl Part21 {
     /// Resolve a `TRIMMED_CURVE` in 3D across `LINE`, `CIRCLE`, `ELLIPSE`, `PARABOLA`,
@@ -206,6 +206,21 @@ impl Part21 {
                 };
                 self.parabola_nurbs(inner, placement, focal_dist, None, Some((t0, t1)), scale)
             }
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => self.resolve_trimmed_hyperbola_3d(
+                item_ref,
+                inner,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+            ),
             CurveEntity::Offset3d {
                 basis: off_basis,
                 distance,
@@ -457,7 +472,21 @@ impl Part21 {
                         .rem_euclid(std::f64::consts::TAU);
                     return Ok(ang / self.angle_scale());
                 }
+                Some(CurveEntity::Hyperbola {
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                }) => {
+                    let (origin, normal, x_axis) = self.frame_at(*placement, scale)?;
+                    let y_axis = normal.cross(x_axis);
+                    let (a, b) = (*semi_axis / scale, *semi_imag_axis / scale);
+                    let (t, _) = hyperbola::invert_hyperbola_3d(origin, x_axis, y_axis, a, b, pt);
+                    return Ok(t);
+                }
                 _ => {
+                    if let Some(t) = self.invert_hyperbola_chain_point(base_id, pt, scale)? {
+                        return Ok(t);
+                    }
                     let bn = self.curve_ref_to_nurbs_depth(basis, scale, depth + 1)?;
                     let [bn_lo, bn_hi] = bn.domain();
                     let u = cadio_kernel::nurbs_ops::project_point_on_nurbs_curve(&bn, pt);
@@ -491,6 +520,27 @@ impl Part21 {
         let Some(base_entity) = self.curve_entity(base_id).cloned() else {
             return Err(Self::missing(base_id, "OFFSET_CURVE_3D basis curve"));
         };
+        if let CurveEntity::Hyperbola {
+            placement,
+            semi_axis,
+            semi_imag_axis,
+        } = base_entity
+        {
+            return self.resolve_trimmed_offset_hyperbola_3d(
+                item_ref,
+                offset_ref,
+                base_id,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                distance,
+                ref_direction,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+            );
+        }
         let offset_def = self.resolve_offset_curve_3d(
             offset_ref,
             off_basis,
@@ -592,6 +642,7 @@ impl Part21 {
                         CurveEntity::Circle { .. }
                             | CurveEntity::Ellipse { .. }
                             | CurveEntity::Parabola { .. }
+                            | CurveEntity::Hyperbola { .. }
                             | CurveEntity::Trimmed { .. }
                     )
                 {
@@ -694,6 +745,38 @@ impl Part21 {
         scale: f64,
         bounded_tol: f64,
     ) -> Result<(CurveDef, Option<f64>), StepError> {
+        let base_id = self.unwrap_curve_alias(basis)?;
+        if let Some(CurveEntity::Hyperbola {
+            placement,
+            semi_axis,
+            semi_imag_axis,
+        }) = self.curve_entity(base_id).cloned()
+        {
+            let raw = self.resolve_edge_offset_hyperbola_3d(
+                edge_number,
+                curve_ref,
+                base_id,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                distance,
+                ref_direction,
+                from,
+                to,
+                scale,
+                bounded_tol,
+            )?;
+            return bound_edge_curve_def(
+                edge_number,
+                curve_ref,
+                "OFFSET_CURVE_3D",
+                raw,
+                true,
+                from,
+                to,
+                bounded_tol,
+            );
+        }
         let raw =
             self.resolve_offset_curve_3d(curve_ref, basis, distance, ref_direction, scale, 0)?;
         bound_edge_curve_def(
@@ -873,6 +956,20 @@ impl Part21 {
                     self.infer_parabola_generator_range(current, placement, focal_dist, scale)?;
                 self.parabola_nurbs(current, placement, focal_dist, None, Some(range), scale)
             }
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => {
+                let range = self.infer_hyperbola_generator_range(
+                    current,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    scale,
+                )?;
+                self.hyperbola_nurbs(current, placement, semi_axis, semi_imag_axis, range, scale)
+            }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
     }
@@ -1011,6 +1108,20 @@ impl Part21 {
                 }
             }
             CurveEntity::Parabola { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => {
+                let (lo, hi) = self.infer_hyperbola_generator_range(
+                    id,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    scale,
+                )?;
+                Ok([lo, hi])
+            }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
     }
@@ -1213,6 +1324,25 @@ impl Part21 {
                     span,
                 }
             }
+            Some(CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            }) => match self.decode_hyperbola_pcurve(
+                basis,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                trim_info,
+                surface_number,
+                surface,
+                curve,
+                same_sense,
+                scale,
+            )? {
+                Ok(pc) => pc,
+                Err(fallback) => return Ok(fallback),
+            },
             Some(CurveEntity::Nurbs {
                 degree,
                 control,

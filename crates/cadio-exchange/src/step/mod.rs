@@ -44,6 +44,8 @@ mod assembly;
 mod assembly_reader;
 mod basis_curves;
 mod basis_curves_bounds;
+mod hyperbola;
+mod hyperbola_sweep;
 mod import_scope;
 mod parameters;
 mod part21_build;

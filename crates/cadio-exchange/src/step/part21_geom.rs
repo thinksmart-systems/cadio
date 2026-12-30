@@ -90,6 +90,27 @@ impl Part21 {
                     self.infer_parabola_generator_range(reference, placement, focal_dist, scale)?;
                 self.parabola_nurbs(reference, placement, focal_dist, None, Some(t_range), scale)
             }
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => {
+                let t_range = self.infer_hyperbola_generator_range(
+                    reference,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    scale,
+                )?;
+                self.hyperbola_nurbs(
+                    reference,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    t_range,
+                    scale,
+                )
+            }
             CurveEntity::Polyline { points } => self.polyline_nurbs(reference, &points, scale),
             CurveEntity::CompositeCurve { segments } => {
                 self.resolve_composite_curve(reference, &segments, scale, 0)
