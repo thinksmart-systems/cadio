@@ -26,15 +26,50 @@ pub use wasm_sandbox::CompiledWasmPlugin;
 pub const EMBEDDED_MOUNTING_GUSSET_DSL: &str =
     include_str!("../../assets/plugins/mounting_gusset.rs");
 
+/// Bundled open-source `.rs` DSL cantilever snap-fit latch (`cadio.dsl/snap_fit_hook`).
+pub const EMBEDDED_SNAP_FIT_HOOK_DSL: &str = include_str!("../../assets/plugins/snap_fit_hook.rs");
+
+/// Bundled open-source `.rs` DSL enclosure ventilation grille (`cadio.dsl/vent_grille`).
+pub const EMBEDDED_VENT_GRILLE_DSL: &str = include_str!("../../assets/plugins/vent_grille.rs");
+
+/// Bundled open-source `.rs` DSL flanged bearing housing (`cadio.dsl/bearing_boss`).
+pub const EMBEDDED_BEARING_BOSS_DSL: &str = include_str!("../../assets/plugins/bearing_boss.rs");
+
+/// Bundled open-source `.rs` DSL stiffened rib-web plate (`cadio.dsl/rib_web`).
+pub const EMBEDDED_RIB_WEB_DSL: &str = include_str!("../../assets/plugins/rib_web.rs");
+
+/// Bundled open-source `.rs` DSL screw-mounted cable clip (`cadio.dsl/cable_clip`).
+pub const EMBEDDED_CABLE_CLIP_DSL: &str = include_str!("../../assets/plugins/cable_clip.rs");
+
+/// Bundled open-source `.rs` DSL heavy-duty rounded mounting lug (`cadio.dsl/mounting_lug`).
+pub const EMBEDDED_MOUNTING_LUG_DSL: &str = include_str!("../../assets/plugins/mounting_lug.rs");
+
+/// Official open-source `.rs` DSL custom feature package catalog shipped with Cadio.
+pub const BUNDLED_DSL_PACKAGES: &[(&str, &str)] = &[
+    ("mounting_gusset.rs", EMBEDDED_MOUNTING_GUSSET_DSL),
+    ("snap_fit_hook.rs", EMBEDDED_SNAP_FIT_HOOK_DSL),
+    ("vent_grille.rs", EMBEDDED_VENT_GRILLE_DSL),
+    ("bearing_boss.rs", EMBEDDED_BEARING_BOSS_DSL),
+    ("rib_web.rs", EMBEDDED_RIB_WEB_DSL),
+    ("cable_clip.rs", EMBEDDED_CABLE_CLIP_DSL),
+    ("mounting_lug.rs", EMBEDDED_MOUNTING_LUG_DSL),
+];
+
 /// Bundled reference zero-import `.wasm` compute plugin (`cadio.wasm/finned_heatsink`).
 pub const EMBEDDED_FINNED_HEATSINK_WASM: &[u8] =
     include_bytes!("../../assets/plugins/finned_heatsink.wasm");
 
-static DEFAULT_DSL_GUSSET: LazyLock<Arc<DslFeaturePackage>> = LazyLock::new(|| {
-    Arc::new(
-        DslFeaturePackage::from_source(EMBEDDED_MOUNTING_GUSSET_DSL)
-            .unwrap_or_else(|err| panic!("embedded mounting_gusset.rs package invalid: {err}")),
-    )
+static DEFAULT_DSL_PACKAGES: LazyLock<Vec<Arc<DslFeaturePackage>>> = LazyLock::new(|| {
+    BUNDLED_DSL_PACKAGES
+        .iter()
+        .map(|(file_name, source)| {
+            Arc::new(
+                DslFeaturePackage::from_source(source).unwrap_or_else(|err| {
+                    panic!("embedded {file_name} package invalid: {err}");
+                }),
+            )
+        })
+        .collect()
 });
 
 static DEFAULT_WASM_HEATSINK: LazyLock<Arc<CompiledWasmPlugin>> = LazyLock::new(|| {
@@ -106,13 +141,16 @@ impl CustomFeaturePluginHost {
         Self::default()
     }
 
-    /// Host pre-populated with Cadio's bundled `.rs` DSL (`mounting_gusset`) and reference
-    /// `.wasm` compute (`finned_heatsink`) packages via cheap process-wide `LazyLock` clones.
+    /// Host pre-populated with Cadio's official open-source `.rs` DSL seed library
+    /// (`cadio.dsl/*`) and reference `.wasm` compute (`finned_heatsink`) package via cheap
+    /// process-wide `LazyLock` clones.
     pub fn with_defaults() -> Self {
         let mut host = Self::default();
-        let dsl = Arc::clone(&DEFAULT_DSL_GUSSET);
-        host.packages
-            .insert(dsl.schema.type_id.clone(), RegisteredPackage::Dsl(dsl));
+        for pkg in DEFAULT_DSL_PACKAGES.iter() {
+            let dsl = Arc::clone(pkg);
+            host.packages
+                .insert(dsl.schema.type_id.clone(), RegisteredPackage::Dsl(dsl));
+        }
         let wasm = Arc::clone(&DEFAULT_WASM_HEATSINK);
         host.packages
             .insert(wasm.schema.type_id.clone(), RegisteredPackage::Wasm(wasm));

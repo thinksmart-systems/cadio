@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadio_model::{Record, SourceLocation};
+use cadio_model::{Record, SourceLocation, evaluate_expression, referenced_identifiers};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -16,12 +16,33 @@ use super::abi::{
     PluginError, WASM_ABI_VERSION, is_allowed_package_command, scoped_id,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompareOp {
+    Ge,
+    Le,
+    Gt,
+    Lt,
+    Eq,
+    Ne,
+}
+
+/// Declarative cross-parameter geometric invariant parsed from `//! @require ...`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DslConstraint {
+    guard: Option<(String, bool)>,
+    lhs: String,
+    op: CompareOp,
+    rhs: String,
+    message: String,
+}
+
 /// Validated open-source `.rs` DSL custom feature package cached in [`super::CustomFeaturePluginHost`].
 #[derive(Clone, Debug)]
 pub struct DslFeaturePackage {
     pub schema: PackageSchema,
     pub source: String,
     pub sha256: String,
+    constraints: Vec<DslConstraint>,
 }
 
 impl DslFeaturePackage {
@@ -34,14 +55,16 @@ impl DslFeaturePackage {
                 source.len()
             )));
         }
-        let schema = parse_dsl_header_schema(source)?;
+        let (schema, constraints) = parse_dsl_header_schema(source)?;
         schema.validate()?;
+        validate_constraints(&schema, &constraints)?;
 
         let sha256 = sha256_hex(source.as_bytes());
         let pkg = Self {
             schema,
             source: source.to_owned(),
             sha256,
+            constraints,
         };
 
         // Dry-run default parameters upfront so broken DSL packages refuse cleanly on registration.
@@ -61,6 +84,7 @@ impl DslFeaturePackage {
         instance_id: &str,
         params: &BTreeMap<String, Value>,
     ) -> Result<Vec<Record>, PluginError> {
+        enforce_constraints(&self.schema, &self.constraints, params)?;
         let specialized = specialize_dsl_source(&self.source, &self.schema, params)?;
         let evaluated = cadio_design::eval_rust_dsl(&specialized)
             .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
@@ -147,7 +171,9 @@ impl DslFeaturePackage {
     }
 }
 
-fn parse_dsl_header_schema(source: &str) -> Result<PackageSchema, PluginError> {
+fn parse_dsl_header_schema(
+    source: &str,
+) -> Result<(PackageSchema, Vec<DslConstraint>), PluginError> {
     let mut saw_marker = false;
     let mut type_id = None;
     let mut version = None;
@@ -155,6 +181,7 @@ fn parse_dsl_header_schema(source: &str) -> Result<PackageSchema, PluginError> {
     let mut category = None;
     let mut summary = None;
     let mut params = Vec::new();
+    let mut constraints = Vec::new();
 
     for (line_idx, raw_line) in source.lines().enumerate() {
         let trimmed = raw_line.trim();
@@ -178,6 +205,11 @@ fn parse_dsl_header_schema(source: &str) -> Result<PackageSchema, PluginError> {
         if let Some(rest) = body.strip_prefix("@param") {
             let param = parse_param_line(rest.trim(), line_idx + 1)?;
             params.push(param);
+            continue;
+        }
+        if let Some(rest) = body.strip_prefix("@require") {
+            let constraint = parse_require_line(rest.trim(), line_idx + 1)?;
+            constraints.push(constraint);
             continue;
         }
         if let Some((key, val)) = body.split_once(':') {
@@ -252,15 +284,266 @@ fn parse_dsl_header_schema(source: &str) -> Result<PackageSchema, PluginError> {
         }
     }
 
-    Ok(PackageSchema {
-        abi_version: WASM_ABI_VERSION,
-        type_id,
-        version,
-        display_name,
-        category,
-        summary,
-        params,
+    Ok((
+        PackageSchema {
+            abi_version: WASM_ABI_VERSION,
+            type_id,
+            version,
+            display_name,
+            category,
+            summary,
+            params,
+        },
+        constraints,
+    ))
+}
+
+fn parse_require_line(line: &str, line_no: usize) -> Result<DslConstraint, PluginError> {
+    let Some((expr_part, msg_part)) = line.split_once('|') else {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @require must have `<expr> <op> <expr> | <reason>`"
+        )));
+    };
+    let message = msg_part.trim();
+    if message.is_empty() {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @require refusal message must not be empty"
+        )));
+    }
+
+    let mut expr = expr_part.trim();
+    let mut guard = None;
+    if let Some(after_if) = expr.strip_prefix("if ") {
+        let Some((guard_raw, rest)) = after_if.split_once(':') else {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "line {line_no}: @require `if <bool_param>:` guard is missing `:`"
+            )));
+        };
+        let guard_trimmed = guard_raw.trim();
+        let (param_name, expected) = match guard_trimmed.strip_prefix('!') {
+            Some(negated) => (negated.trim(), false),
+            None => (guard_trimmed, true),
+        };
+        if param_name.is_empty() {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "line {line_no}: @require guard parameter name must not be empty"
+            )));
+        }
+        guard = Some((param_name.to_owned(), expected));
+        expr = rest.trim();
+    }
+
+    let operators = [
+        (">=", CompareOp::Ge),
+        ("<=", CompareOp::Le),
+        ("==", CompareOp::Eq),
+        ("!=", CompareOp::Ne),
+        (">", CompareOp::Gt),
+        ("<", CompareOp::Lt),
+    ];
+    let found = operators
+        .into_iter()
+        .find_map(|(tok, op)| expr.split_once(tok).map(|(l, r)| (l.trim(), op, r.trim())));
+    let Some((lhs, op, rhs)) = found else {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @require `{expr}` must contain a comparison operator (>=, <=, >, <, ==, !=)"
+        )));
+    };
+    if lhs.is_empty() || rhs.is_empty() {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @require comparison requires non-empty left and right expressions"
+        )));
+    }
+
+    Ok(DslConstraint {
+        guard,
+        lhs: lhs.to_owned(),
+        op,
+        rhs: rhs.to_owned(),
+        message: message.to_owned(),
     })
+}
+
+fn validate_constraints(
+    schema: &PackageSchema,
+    constraints: &[DslConstraint],
+) -> Result<(), PluginError> {
+    let param_kinds: BTreeMap<&str, PackageParamKind> = schema
+        .params
+        .iter()
+        .map(|p| (p.id.as_str(), p.kind))
+        .collect();
+    for c in constraints {
+        if let Some((guard_id, _)) = &c.guard {
+            match param_kinds.get(guard_id.as_str()) {
+                Some(PackageParamKind::Bool) => {}
+                Some(_) => {
+                    return Err(PluginError::InvalidDslPackage(format!(
+                        "@require guard `{guard_id}` must reference a bool parameter"
+                    )));
+                }
+                None => {
+                    return Err(PluginError::InvalidDslPackage(format!(
+                        "@require guard references unknown parameter `{guard_id}`"
+                    )));
+                }
+            }
+        }
+        for side in [&c.lhs, &c.rhs] {
+            let ids = referenced_identifiers(side).map_err(|err| {
+                PluginError::InvalidDslPackage(format!(
+                    "invalid @require expression `{side}`: {err}"
+                ))
+            })?;
+            for id in ids {
+                if !param_kinds.contains_key(id.as_str()) {
+                    return Err(PluginError::InvalidDslPackage(format!(
+                        "@require expression `{side}` references unknown parameter `{id}`"
+                    )));
+                }
+            }
+            validate_expr_calls(side)?;
+        }
+    }
+    Ok(())
+}
+
+/// Structurally validate all function names and call arities inside a parsed `@require`
+/// expression without evaluating it numerically (leaving numeric domain checks to active guards).
+fn validate_expr_calls(expr: &str) -> Result<(), PluginError> {
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let is_ident_start = (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_')
+            && (i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.'));
+        if !is_ident_start {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let name = &expr[start..i];
+        let mut look = i;
+        while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+            look += 1;
+        }
+        if look >= bytes.len() || bytes[look] != b'(' {
+            continue;
+        }
+        let expected = match name {
+            "abs" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "floor"
+            | "ceil" | "round" | "to_rad" | "to_deg" => 1,
+            "min" | "max" | "atan2" | "pow" => 2,
+            _ => {
+                return Err(PluginError::InvalidDslPackage(format!(
+                    "invalid @require expression `{expr}`: unknown function `{name}`"
+                )));
+            }
+        };
+        let mut cursor = look + 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let arg_count = if cursor < bytes.len() && bytes[cursor] == b')' {
+            0usize
+        } else {
+            let mut count = 1usize;
+            let mut depth = 0usize;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    b',' if depth == 0 => count += 1,
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            count
+        };
+        if arg_count != expected {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "invalid @require expression `{expr}`: function `{name}` expects {expected} argument(s), found {arg_count}"
+            )));
+        }
+        i = look + 1;
+    }
+    Ok(())
+}
+
+fn build_constraint_vars(
+    schema: &PackageSchema,
+    params: &BTreeMap<String, Value>,
+) -> (BTreeMap<String, f64>, BTreeMap<String, bool>) {
+    let mut vars: BTreeMap<String, f64> = BTreeMap::new();
+    let mut bools: BTreeMap<String, bool> = BTreeMap::new();
+    for spec in &schema.params {
+        let val = params.get(&spec.id).unwrap_or(&spec.default);
+        match spec.kind {
+            PackageParamKind::Length | PackageParamKind::Angle => {
+                if let Some(v) = val.as_f64().filter(|v| v.is_finite()) {
+                    vars.insert(spec.id.clone(), v);
+                }
+            }
+            PackageParamKind::Count => {
+                if let Some(n) = val.as_i64() {
+                    vars.insert(spec.id.clone(), n as f64);
+                }
+            }
+            PackageParamKind::Bool => {
+                if let Some(flag) = val.as_bool() {
+                    bools.insert(spec.id.clone(), flag);
+                    vars.insert(spec.id.clone(), if flag { 1.0 } else { 0.0 });
+                }
+            }
+        }
+    }
+    (vars, bools)
+}
+
+fn enforce_constraints(
+    schema: &PackageSchema,
+    constraints: &[DslConstraint],
+    params: &BTreeMap<String, Value>,
+) -> Result<(), PluginError> {
+    if constraints.is_empty() {
+        return Ok(());
+    }
+    let (vars, bools) = build_constraint_vars(schema, params);
+
+    const EPS: f64 = 1e-9;
+    for c in constraints {
+        if let Some((guard_id, expected)) = &c.guard
+            && bools.get(guard_id.as_str()).copied() != Some(*expected)
+        {
+            continue;
+        }
+        let lhs = evaluate_expression(&c.lhs, &vars).map_err(|err| {
+            PluginError::DslEvaluation(format!("failed evaluating @require `{}`: {err}", c.lhs))
+        })?;
+        let rhs = evaluate_expression(&c.rhs, &vars).map_err(|err| {
+            PluginError::DslEvaluation(format!("failed evaluating @require `{}`: {err}", c.rhs))
+        })?;
+        let ok = match c.op {
+            CompareOp::Ge => lhs + EPS >= rhs,
+            CompareOp::Le => lhs <= rhs + EPS,
+            CompareOp::Gt => lhs > rhs + EPS,
+            CompareOp::Lt => lhs + EPS < rhs,
+            CompareOp::Eq => (lhs - rhs).abs() <= EPS,
+            CompareOp::Ne => (lhs - rhs).abs() > EPS,
+        };
+        if !ok {
+            return Err(PluginError::PluginRefused(c.message.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn parse_param_line(line: &str, line_no: usize) -> Result<PackageParamSchema, PluginError> {
@@ -294,7 +577,9 @@ fn parse_param_line(line: &str, line_no: usize) -> Result<PackageParamSchema, Pl
         if token.is_empty() {
             continue;
         }
-        if let Some((k, v)) = token.split_once('=') {
+        if let Some((k, v)) = token.split_once('=')
+            && !k.trim().contains(char::is_whitespace)
+        {
             let k = k.trim();
             let v = v.trim();
             match k {
