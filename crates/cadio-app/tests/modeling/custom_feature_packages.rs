@@ -1001,6 +1001,77 @@ pub fn box_or_profile() -> Part {
             .is_some_and(|f| !f.suppressed),
         "earlier anchor_box must stay unconsumed (not mistakenly remapped)"
     );
+
+    // 5. Downstream custom feature (`cadio.std/counterbore_hole`) targeting a branch-switched
+    //    custom feature output keeps its `target` parameter remapped so subsequent edits of the
+    //    downstream custom feature itself succeed cleanly (even when its id sorts before the
+    //    upstream id alphabetically: `cb1` < `sb1`).
+    let mut chain_session = Session::new();
+    registry
+        .call(
+            "doc.register_custom_feature",
+            json!({ "source": shifting_dsl }),
+            &mut chain_session,
+            &ui,
+        )
+        .expect("register shifting_block for chained custom feature test");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "acme.dsl/shifting_block",
+                "id": "sb1",
+                "params": { "with_hole": true }
+            }),
+            &mut chain_session,
+            &ui,
+        )
+        .expect("apply upstream shifting_block");
+    registry
+        .call(
+            "doc.apply_custom_feature",
+            json!({
+                "type_id": "cadio.std/counterbore_hole",
+                "id": "cb1",
+                "params": {
+                    "target": "sb1__drilled_body",
+                    "x": -10.0,
+                    "y": 0.0,
+                    "through_diameter": 4.0,
+                    "bore_diameter": 8.0,
+                    "bore_depth": 3.0,
+                    "plate_thickness": 6.0
+                }
+            }),
+            &mut chain_session,
+            &ui,
+        )
+        .expect("apply downstream counterbore_hole targeting sb1__drilled_body");
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "sb1", "params": { "with_hole": false } }),
+            &mut chain_session,
+            &ui,
+        )
+        .expect("switching upstream output must remap both records and cb1 params");
+    assert_eq!(
+        chain_session
+            .custom_feature_by_id("cb1")
+            .and_then(|cf| cf.params.get("target")),
+        Some(&json!("sb1__raw_body")),
+        "cb1.params.target must be remapped to sb1__raw_body"
+    );
+    registry
+        .call(
+            "doc.edit_custom_feature",
+            json!({ "id": "cb1", "params": { "through_diameter": 5.0 } }),
+            &mut chain_session,
+            &ui,
+        )
+        .expect("subsequent edit of downstream counterbore_hole must succeed with remapped target");
+    let cb_body = active_output_body(&chain_session, "cb1");
+    validate::validate(cb_body).expect("edited downstream counterbore solid must be valid");
 }
 
 #[test]

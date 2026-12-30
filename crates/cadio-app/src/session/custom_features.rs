@@ -297,7 +297,8 @@ impl Session {
 
         // If a custom feature's primary output ID disappears or becomes a consumed operand across
         // parameter branches (e.g. a bool toggle adding/removing a trailing cut), remap downstream
-        // references to the new primary output so dependent features replay cleanly.
+        // program references AND other custom features' reference parameters to the new primary
+        // output so both immediate replay and subsequent downstream custom-feature edits succeed.
         if let (Some(old_id), Some(new_id)) = (old_primary.as_deref(), new_primary.as_deref())
             && old_id != new_id
             && is_missing_or_consumed_in_records(&new_records, old_id)
@@ -310,6 +311,14 @@ impl Session {
                             *id = new_id.to_owned();
                         }
                     }
+                }
+            }
+            for cf in &mut doc.custom_features {
+                if cf.id == instance_id {
+                    continue;
+                }
+                for val in cf.params.values_mut() {
+                    replace_id_in_value(val, old_id, new_id);
                 }
             }
         }
