@@ -6,9 +6,9 @@ pub(super) type RepresentationOwners = BTreeMap<u64, BTreeSet<u64>>;
 impl Part21 {
     /// Resolve the product definitions whose shape is given by each representation.
     /// An untransformed relationship can connect a product's shape to its detailed B-Rep.
-    fn representation_owners(&self) -> RepresentationOwners {
+    fn representation_owners(&self) -> Result<RepresentationOwners, StepError> {
         let mut neighbors: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        let mut pending = Vec::new();
+        let mut bindings = Vec::new();
         for (kind, args) in self.records.values() {
             match kind.as_str() {
                 "SHAPE_DEFINITION_REPRESENTATION" => {
@@ -21,7 +21,7 @@ impl Part21 {
                         && let Ok(items) = named(args, 2)
                         && let Ok(pd) = reference_of(items[1])
                     {
-                        pending.push((rep, pd));
+                        bindings.push((rep, pd));
                     }
                 }
                 "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP" => {
@@ -35,15 +35,152 @@ impl Part21 {
                 _ => {}
             }
         }
-        let mut owners = RepresentationOwners::new();
-        while let Some((rep, pd)) = pending.pop() {
-            if owners.entry(rep).or_default().insert(pd)
-                && let Some(next) = neighbors.get(&rep)
-            {
-                pending.extend(next.iter().map(|id| (*id, pd)));
+        // Resolve direct bindings before expanding any links. When both ends
+        // are bound, a shape can use a more specific detail, but the detail
+        // does not acquire its user's geometry. Peer bindings stay separate.
+        let is_generic = |id: u64| {
+            self.records
+                .get(&id)
+                .is_some_and(|(kind, _)| kind == "SHAPE_REPRESENTATION")
+        };
+        let bound: BTreeSet<_> = bindings.iter().map(|&(id, _)| id).collect();
+        let mut pending = Vec::new();
+        for (rep, pd) in bindings {
+            pending.push((rep, pd));
+            for &detail in neighbors.get(&rep).into_iter().flatten() {
+                if !bound.contains(&detail) || (is_generic(rep) && !is_generic(detail)) {
+                    pending.push((detail, pd));
+                }
             }
         }
-        owners
+
+        // Walk longer sheet and wire paths without crossing another product's
+        // binding or taking a sibling solid through a shared representation.
+        let anchored: BTreeSet<_> = pending.iter().map(|&(id, _)| id).collect();
+        let mut owners = RepresentationOwners::new();
+        while let Some((id, pd)) = pending.pop() {
+            if !owners.entry(id).or_default().insert(pd) {
+                continue;
+            }
+            if !anchored.contains(&id)
+                && let Some((kind, items)) = self.shape_items(id)?
+                && items
+                    .iter()
+                    .any(|item| self.solid_shells.contains_key(item))
+            {
+                return Err(StepError::Unsupported(format!(
+                    "linked {kind} #{id} has solids without a product definition"
+                )));
+            }
+            for &next in neighbors.get(&id).into_iter().flatten() {
+                if !anchored.contains(&next) {
+                    pending.push((next, pd));
+                }
+            }
+        }
+        Ok(owners)
+    }
+
+    fn shape_items(&self, rep_id: u64) -> Result<Option<(&str, Vec<u64>)>, StepError> {
+        let (name, args) = self
+            .records
+            .get(&rep_id)
+            .ok_or_else(|| Self::missing(rep_id, "shape representation"))?;
+        if !matches!(
+            name.as_str(),
+            "SHAPE_REPRESENTATION"
+                | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                | "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                | "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
+        ) {
+            return Ok(None);
+        }
+        let items = named(args, 2)
+            .and_then(|args| references_of(args[0]))
+            .map_err(|what| StepError::Unsupported(format!("{name} #{rep_id}: {what}")))?;
+        Ok(Some((name, items)))
+    }
+
+    // A part may bind several representations directly or through untransformed
+    // relationships. Use the same ownership graph as the occurrence transforms.
+    fn definition_shape(
+        &self,
+        definition: u64,
+        owners: &RepresentationOwners,
+    ) -> Result<Option<DefinitionShape>, StepError> {
+        let mut seen = BTreeSet::new();
+        let mut shells = Vec::new();
+        let mut solid_rep = None;
+        let mut fallback = None;
+        for (&rep_id, definitions) in owners {
+            if !definitions.contains(&definition) {
+                continue;
+            }
+            let Some((name, items)) = self.shape_items(rep_id)? else {
+                continue;
+            };
+            for &item in &items {
+                if let Some(boundary) = self.solid_shells.get(&item) {
+                    let first = *solid_rep.get_or_insert(rep_id);
+                    // One shell build has one scale. Different parts can still
+                    // use different units, but never rescale a sibling silently.
+                    if first != rep_id
+                        && self.rep_length_unit(first)? != self.rep_length_unit(rep_id)?
+                    {
+                        return Err(StepError::Unsupported(format!(
+                            "PRODUCT_DEFINITION #{definition} has solids in different length units in representations #{first} and #{rep_id}"
+                        )));
+                    }
+                    if seen.insert(item) {
+                        shells.extend_from_slice(boundary);
+                    }
+                } else if name == "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                    && !self.placements.contains_key(&item)
+                {
+                    return Err(StepError::Unsupported(format!(
+                        "{name} #{rep_id} has no supported solid or placement for item #{item}"
+                    )));
+                }
+            }
+            if solid_rep.is_none() && fallback.is_none() {
+                fallback = self.surface_or_wire_shape(rep_id, name, &items);
+            }
+        }
+        // A shared representation alone does not identify the whole part.
+        Ok(match solid_rep {
+            Some(rep) => Some(DefinitionShape::Shells(rep, definition, shells, false)),
+            None => fallback,
+        })
+    }
+
+    fn surface_or_wire_shape(
+        &self,
+        rep_id: u64,
+        name: &str,
+        items: &[u64],
+    ) -> Option<DefinitionShape> {
+        for &item in items {
+            if let Some(shells) = self.surface_model_shells.get(&item) {
+                return Some(DefinitionShape::Shells(rep_id, item, shells.clone(), true));
+            }
+            if let Some(wire_items) = self.wire_sets.get(&item) {
+                return Some(DefinitionShape::Wire(rep_id, item, wire_items.clone()));
+            }
+        }
+        if name == "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION" {
+            let direct_shells: Vec<_> = items
+                .iter()
+                .copied()
+                .filter(|item| {
+                    self.shells.contains_key(item) || self.oriented_shells.contains_key(item)
+                })
+                .collect();
+            if !direct_shells.is_empty() {
+                return Some(DefinitionShape::Shells(rep_id, rep_id, direct_shells, true));
+            }
+        }
+        None
     }
 
     pub(super) fn assembly_with_diagnostic(
@@ -187,7 +324,7 @@ impl Part21 {
         ) -> Result<(), StepError> {
             let children = ctx.children_by_parent.get(&node_pd);
             let (product_id, name) = &ctx.products[&node_pd];
-            if let Some(shape) = ctx.part.definition_shape(node_pd) {
+            if let Some(shape) = ctx.part.definition_shape(node_pd, ctx.owners)? {
                 let body = {
                     let (rep_id, cache_key) = match &shape {
                         DefinitionShape::Shells(rep_id, key, _, _) => (*rep_id, *key),
@@ -343,7 +480,7 @@ impl Part21 {
             part: self,
             unit,
             children_by_parent: &children_by_parent,
-            owners: &self.representation_owners(),
+            owners: &self.representation_owners()?,
             products: &products,
             part_cache: &mut part_cache,
             total_edges: &mut total_edges,

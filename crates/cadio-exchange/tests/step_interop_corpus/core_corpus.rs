@@ -878,11 +878,36 @@ fn corpus_d_dirty_step_heal_repair_secondary_edit_mass_and_reexport() {
 
 #[test]
 fn mixed_unit_assembly_resolves_sheet_and_wire_units_from_owning_representation() {
+    check_sheet_and_wire_assembly(
+        "#145=SHAPE_DEFINITION_REPRESENTATION(#143,#144);
+#215=SHAPE_DEFINITION_REPRESENTATION(#213,#214);",
+    );
+}
+
+#[test]
+fn sheet_and_wire_keep_geometry_and_placement_through_two_representation_links() {
+    // The occurrence transforms reference the detail at the far end of each chain.
+    check_sheet_and_wire_assembly(
+        "#145=SHAPE_DEFINITION_REPRESENTATION(#143,#146);
+#146=SHAPE_REPRESENTATION('',(#23),#13);
+#147=SHAPE_REPRESENTATION('',(#23),#13);
+#148=SHAPE_REPRESENTATION_RELATIONSHIP('','',#146,#147);
+#149=SHAPE_REPRESENTATION_RELATIONSHIP('','',#147,#144);
+#215=SHAPE_DEFINITION_REPRESENTATION(#213,#216);
+#216=SHAPE_REPRESENTATION('',(#23),#13);
+#217=SHAPE_REPRESENTATION('',(#23),#13);
+#218=REPRESENTATION_RELATIONSHIP('','',#217,#216);
+#219=REPRESENTATION_RELATIONSHIP('','',#214,#217);",
+    );
+}
+
+fn check_sheet_and_wire_assembly(bindings: &str) {
     // Mixed-unit STEP assembly declaring an INCH conversion unit (making the file-wide unit 25.4 mm)
     // alongside millimetre sheet (SHELL_BASED_SURFACE_MODEL) and millimetre wire (GEOMETRIC_CURVE_SET)
     // representations plus an inch wire representation. Sheet and wire geometry must scale by their
     // owning representation's context, not the file-wide INCH fallback.
-    let step = "\
+    let step = format!(
+        "\
 ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('Mixed-unit assembly with mm sheet, mm wire, and inch wire'),'2;1');
@@ -908,7 +933,9 @@ DATA;
 #31=PRODUCT_DEFINITION_FORMATION('','',#30);
 #32=PRODUCT_DEFINITION('d_root','',#31,#3);
 #33=PRODUCT_DEFINITION_SHAPE('','',#32);
-#34=SHAPE_REPRESENTATION('asm_root',(#23),#13);
+#24=AXIS2_PLACEMENT_3D('',#101,#21,#22);
+#25=AXIS2_PLACEMENT_3D('',#103,#21,#22);
+#34=SHAPE_REPRESENTATION('asm_root',(#23,#24,#25),#13);
 #35=SHAPE_DEFINITION_REPRESENTATION(#33,#34);
 #100=CARTESIAN_POINT('',(0.,0.,0.));
 #101=CARTESIAN_POINT('',(10.,0.,0.));
@@ -949,7 +976,6 @@ DATA;
 #142=PRODUCT_DEFINITION('d_sheet','',#141,#3);
 #143=PRODUCT_DEFINITION_SHAPE('','',#142);
 #144=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('mm_sheet',(#133,#23),#13);
-#145=SHAPE_DEFINITION_REPRESENTATION(#143,#144);
 #200=CARTESIAN_POINT('',(0.,0.,0.));
 #201=CARTESIAN_POINT('',(15.,0.,0.));
 #202=POLYLINE('',(#200,#201));
@@ -959,7 +985,6 @@ DATA;
 #212=PRODUCT_DEFINITION('d_mm_wire','',#211,#3);
 #213=PRODUCT_DEFINITION_SHAPE('','',#212);
 #214=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('mm_wire',(#203,#23),#13);
-#215=SHAPE_DEFINITION_REPRESENTATION(#213,#214);
 #300=CARTESIAN_POINT('',(0.,0.,0.));
 #301=CARTESIAN_POINT('',(1.,0.,0.));
 #302=POLYLINE('',(#300,#301));
@@ -970,14 +995,15 @@ DATA;
 #313=PRODUCT_DEFINITION_SHAPE('','',#312);
 #314=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('inch_wire',(#303,#23),#16);
 #315=SHAPE_DEFINITION_REPRESENTATION(#313,#314);
+{bindings}
 #400=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_sheet','u_sheet','',#32,#142,$);
 #401=PRODUCT_DEFINITION_SHAPE('','',#400);
-#402=ITEM_DEFINED_TRANSFORMATION('','',#23,#23);
+#402=ITEM_DEFINED_TRANSFORMATION('','',#23,#24);
 #403=(REPRESENTATION_RELATIONSHIP('','',#144,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#402)SHAPE_REPRESENTATION_RELATIONSHIP());
 #404=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#403,#401);
 #410=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_mm_wire','u_mm_wire','',#32,#212,$);
 #411=PRODUCT_DEFINITION_SHAPE('','',#410);
-#412=ITEM_DEFINED_TRANSFORMATION('','',#23,#23);
+#412=ITEM_DEFINED_TRANSFORMATION('','',#23,#25);
 #413=(REPRESENTATION_RELATIONSHIP('','',#214,#34)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#412)SHAPE_REPRESENTATION_RELATIONSHIP());
 #414=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#413,#411);
 #420=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u_inch_wire','u_inch_wire','',#32,#312,$);
@@ -987,7 +1013,8 @@ DATA;
 #424=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#423,#421);
 ENDSEC;
 END-ISO-10303-21;
-";
+"
+    );
 
     let file = TempFile::new("mixed_sheet_wire.step");
     std::fs::write(file.path(), step).expect("write mixed-unit sheet/wire STEP");
@@ -1005,6 +1032,7 @@ END-ISO-10303-21;
 
     let mm_sheet = by_name("mm_sheet");
     assert_eq!(mm_sheet.body.kind, cadio_model::BodyKind::Sheet);
+    assert!((mm_sheet.placement.x - 10.0).abs() < 1e-6);
     let max_x_sheet = mm_sheet
         .body
         .vertices
@@ -1024,6 +1052,7 @@ END-ISO-10303-21;
 
     let mm_wire = by_name("mm_wire");
     assert_eq!(mm_wire.body.kind, cadio_model::BodyKind::Wire);
+    assert!((mm_wire.placement.y - 10.0).abs() < 1e-6);
     let mm_wire_len = mm_wire
         .body
         .curve(mm_wire.body.edges[0].curve)
