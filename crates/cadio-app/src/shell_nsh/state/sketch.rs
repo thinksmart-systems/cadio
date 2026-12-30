@@ -498,21 +498,74 @@ impl Draft {
         }
         match parse_sketch_input(value).map_err(refusal)? {
             SketchInputValue::Pair(x, y) if self.tool == "line" => self.add(Point2::new(x, y)),
-            SketchInputValue::Pair(x, y) if self.anchor.is_none() => self.add(Point2::new(x, y)),
+            SketchInputValue::Pair(x, y) if self.anchor.is_none() => {
+                self.anchor_target = None;
+                self.add(Point2::new(x, y))
+            }
             dims if matches!(self.tool.as_str(), "rect" | "center_rect") => {
                 let origin = self
                     .anchor
                     .ok_or_else(|| refusal("enter the first corner or center coordinates first"))?;
-                self.add(self.typed_corner(origin, dims))
+                let tool_before = self.tool.clone();
+                let anchor_target = self.anchor_target.take();
+                let corner = self.typed_corner(origin, dims);
+                self.add(corner)?;
+                if let Some(anchor_target) = anchor_target {
+                    self.commit_inferred_for_pointer_add(
+                        &tool_before,
+                        false,
+                        false,
+                        Some(origin),
+                        Some(anchor_target),
+                        0,
+                        corner,
+                        None,
+                        false,
+                    );
+                }
+                Ok(())
             }
-            SketchInputValue::Pair(x, y) if self.tool == "circle" => self.add(Point2::new(x, y)),
+            SketchInputValue::Pair(x, y) if self.tool == "circle" => {
+                let center = self.anchor;
+                let anchor_target = self.anchor_target.take();
+                let rim = Point2::new(x, y);
+                self.add(rim)?;
+                if let Some(anchor_target) = anchor_target {
+                    self.commit_inferred_for_pointer_add(
+                        "circle",
+                        false,
+                        false,
+                        center,
+                        Some(anchor_target),
+                        0,
+                        rim,
+                        None,
+                        false,
+                    );
+                }
+                Ok(())
+            }
             SketchInputValue::Single(r) if self.tool == "circle" => {
                 let center = self
                     .anchor
                     .ok_or_else(|| refusal("enter the center coordinates first"))?;
+                let anchor_target = self.anchor_target.take();
                 self.install_loop(circle_profile(center, r).map_err(refusal)?);
                 self.anchor = None;
                 self.cursor = None;
+                if let Some(anchor_target) = anchor_target {
+                    self.commit_inferred_for_pointer_add(
+                        "circle",
+                        false,
+                        false,
+                        Some(center),
+                        Some(anchor_target),
+                        0,
+                        center,
+                        None,
+                        false,
+                    );
+                }
                 Ok(())
             }
             SketchInputValue::Single(len) if self.tool == "line" => {

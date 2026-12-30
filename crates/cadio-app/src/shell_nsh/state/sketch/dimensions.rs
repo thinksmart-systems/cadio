@@ -102,6 +102,8 @@ impl Draft {
         let previous = self.points.len();
         let tool = self.tool.clone();
         let final_slot = self.freeform.slot_end.is_some();
+        let anchor_before = self.anchor;
+        let anchor_target_before = self.anchor_target;
         self.numeric(&val.to_string())?;
         if !self.freeform.construction {
             match tool.as_str() {
@@ -135,6 +137,21 @@ impl Draft {
                             Some(expr),
                         )?;
                     }
+                    if let (Some(origin), Some(anchor_target)) =
+                        (anchor_before, anchor_target_before)
+                    {
+                        self.commit_inferred_for_pointer_add(
+                            &tool,
+                            false,
+                            false,
+                            Some(origin),
+                            Some(anchor_target),
+                            0,
+                            origin,
+                            None,
+                            false,
+                        );
+                    }
                 }
                 "circle" if self.arcs.len() == 2 => {
                     self.constraints.clear();
@@ -150,6 +167,21 @@ impl Draft {
                         },
                         Some(&format!("({expr}) * 2")),
                     )?;
+                    if let (Some(center), Some(anchor_target)) =
+                        (anchor_before, anchor_target_before)
+                    {
+                        self.commit_inferred_for_pointer_add(
+                            "circle",
+                            false,
+                            false,
+                            Some(center),
+                            Some(anchor_target),
+                            0,
+                            center,
+                            None,
+                            false,
+                        );
+                    }
                 }
                 "slot" if final_slot => self.set_dimension(
                     K::Radius {

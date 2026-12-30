@@ -493,6 +493,75 @@ fn implicit_constraints_all_eight_types_live_cues_guides_and_persistence() {
         "Pointer-drawn concentric circle must persist Concentric constraint: {boss_constraints:?}"
     );
 
+    // Click-center Concentric snap + typed numeric radius (`sketch.input("4.5")`) AND formula
+    // radius (`sketch.input("=r_boss")`) must both preserve the inferred Concentric constraint!
+    k.call("select.face", json!({"entity": cyl_id, "index": top_face}))
+        .unwrap();
+    sdk_press(&mut k, "cadio.focus:rail:sketch");
+    sdk_press(&mut k, "cadio.focus:sketch:circle");
+    click_sketch(&mut k, 0.1, -0.05); // center snapped Concentric
+    k.call("sketch.input", json!({"value": "4.5"})).unwrap(); // typed numeric radius auto-closes
+    let typed_boss_id = k
+        .state
+        .borrow()
+        .session()
+        .features()
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        k.state
+            .borrow()
+            .session()
+            .sketch_constraints(&typed_boss_id)
+            .iter()
+            .any(|c| matches!(
+                c.kind,
+                ConstraintKind::Concentric {
+                    a: 0,
+                    b: ArcTarget::ProjectedCircle { .. }
+                }
+            )),
+        "Click-center Concentric + typed radius must persist Concentric constraint"
+    );
+
+    k.call(
+        "doc.set_parameter",
+        json!({"name": "r_boss", "expr": "3.5"}),
+    )
+    .unwrap();
+    k.call("select.face", json!({"entity": cyl_id, "index": top_face}))
+        .unwrap();
+    sdk_press(&mut k, "cadio.focus:rail:sketch");
+    sdk_press(&mut k, "cadio.focus:sketch:circle");
+    click_sketch(&mut k, 0.1, -0.05); // center snapped Concentric
+    k.call("sketch.input", json!({"value": "=r_boss"})).unwrap(); // formula radius auto-closes
+    let formula_boss_id = k
+        .state
+        .borrow()
+        .session()
+        .features()
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        k.state
+            .borrow()
+            .session()
+            .sketch_constraints(&formula_boss_id)
+            .iter()
+            .any(|c| matches!(
+                c.kind,
+                ConstraintKind::Concentric {
+                    a: 0,
+                    b: ArcTarget::ProjectedCircle { .. }
+                }
+            )),
+        "Click-center Concentric + formula radius must persist Concentric constraint"
+    );
+
     // -------------------------------------------------------------------------
     // 5b. Concentric (`◎`) on 3-point Arc within the same contour (`SketchArc`),
     //     AND Circle tool replacing a contour must NOT emit stale `SketchArc` concentricity.
@@ -587,6 +656,24 @@ fn implicit_constraints_all_eight_types_live_cues_guides_and_persistence() {
         rect_constraints.len(),
         5,
         "Pointer rectangle anchored at origin must commit Fixed + H/V/H/V: {rect_constraints:?}"
+    );
+
+    // Click-corner Origin snap + typed `12x8` dimensions must also preserve Origin Fixed + H/V/H/V.
+    let mut rt = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    rt.call("sketch.begin", json!({"plane": "xy", "tool": "rect"}))
+        .unwrap();
+    click_sketch(&mut rt, 0.0, 0.0);
+    rt.call("sketch.input", json!({"value": "12x8"})).unwrap();
+    let rt_constraints = rt
+        .state
+        .borrow()
+        .session()
+        .sketch_constraints("f1")
+        .to_vec();
+    assert_eq!(
+        rt_constraints.len(),
+        5,
+        "Click-origin + typed rect dimensions must preserve Fixed + H/V/H/V: {rt_constraints:?}"
     );
 }
 
