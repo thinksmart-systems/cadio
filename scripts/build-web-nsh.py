@@ -45,6 +45,8 @@ REQUIRED_WASM_EXPORTS = (
 )
 ROLLING_RELEASE_TAG = "web-app"
 ROLLING_RELEASE_TITLE = "Cadio Web Workbench (rolling)"
+IMMUTABLE_RELEASE_TITLE_PREFIX = "Cadio Web Workbench"
+IMMUTABLE_BUNDLE_TAG_RE = re.compile(r"^[A-Za-z0-9._-]+-[0-9a-f]{7,40}-[0-9a-f]{8,16}$")
 WASM_MAGIC_HEADER = b"\x00asm\x01\x00\x00\x00"
 
 
@@ -310,6 +312,45 @@ def check_wasm_module_with_node(wasm_path: Path, *, node_bin: Path | None = None
     return json.loads(proc.stdout)
 
 
+def compute_immutable_bundle_tag(
+    out_dir: Path,
+    *,
+    target_sha: str,
+    tag: str = ROLLING_RELEASE_TAG,
+) -> str:
+    """Compute a content-addressed immutable release tag `<tag>-<sha12>-<hash8>` for a bundle."""
+    hasher = hashlib.sha256()
+    hasher.update(target_sha.encode("ascii"))
+    for name in ("cadio_app.wasm", "nsh-bindgen.js", "nsh.js"):
+        hasher.update(b"\x00")
+        hasher.update(name.encode("ascii"))
+        hasher.update(b"\x00")
+        hasher.update(sha256_file(out_dir / name).encode("ascii"))
+    return f"{tag}-{target_sha[:12]}-{hasher.hexdigest()[:8]}"
+
+
+def prepare_versioned_bundle(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    bundle_tag: str,
+    target_sha: str,
+) -> Path:
+    """Stage a copy of a verified bundle with immutable `bundle_tag` and `commit_sha` in `web-manifest.json`."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("cadio_app.wasm", "nsh.js", "nsh-bindgen.js"):
+        shutil.copy2(src_dir / name, dst_dir / name)
+    manifest = json.loads((src_dir / "web-manifest.json").read_text(encoding="utf-8"))
+    manifest["bundle_tag"] = bundle_tag
+    manifest["commit_sha"] = target_sha
+    (dst_dir / "web-manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    write_sha256sums(dst_dir)
+    return dst_dir
+
+
 def verify_bundle(
     out_dir: Path,
     *,
@@ -335,6 +376,14 @@ def verify_bundle(
         raise ValueError("web-manifest.json must be a JSON object")
     if manifest.get("schema_version") != 1:
         raise ValueError(f"unsupported web-manifest.json schema_version: {manifest.get('schema_version')!r}")
+    bundle_tag = manifest.get("bundle_tag")
+    if bundle_tag is not None:
+        if not isinstance(bundle_tag, str) or not IMMUTABLE_BUNDLE_TAG_RE.fullmatch(bundle_tag):
+            raise ValueError(f"invalid web-manifest.json bundle_tag: {bundle_tag!r}")
+    commit_sha = manifest.get("commit_sha")
+    if commit_sha is not None:
+        if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+            raise ValueError(f"invalid web-manifest.json commit_sha: {commit_sha!r}")
     if manifest.get("wasm_bindgen") is not True:
         raise ValueError("web-manifest.json must record wasm_bindgen=true")
     if require_wasm_opt and manifest.get("wasm_opt") is not True:
@@ -415,12 +464,15 @@ def render_release_notes(
     repo: str,
     target_sha: str,
     run_url: str = "",
+    title: str = ROLLING_RELEASE_TITLE,
+    bundle_tag: str = "",
 ) -> str:
     """Render concise Markdown release notes with commit SHA, size summary, and SHA-256 check."""
     manifest = json.loads((out_dir / "web-manifest.json").read_text(encoding="utf-8"))
     wasm = manifest["wasm"]
     assets = manifest["assets"]
     short_sha = target_sha[:7]
+    effective_bundle_tag = bundle_tag or str(manifest.get("bundle_tag") or "")
     raw_b = int(wasm["raw_bytes"])
     gz_b = int(wasm["gzip_bytes"])
     br_b = wasm.get("brotli_bytes")
@@ -433,17 +485,25 @@ def render_release_notes(
     glue_gz = int(assets["nsh-bindgen.js"]["gzip_bytes"])
 
     lines = [
-        f"## {ROLLING_RELEASE_TITLE}",
+        f"## {title}",
         "",
-        "Rolling pre-release assets streamed by `website/worker/index.js` for "
+        "Pre-release WebAssembly workbench assets streamed by `website/worker/index.js` for "
         "[https://usecad.io/app/](https://usecad.io/app/).",
         "",
         f"- **Commit**: [`{short_sha}`](https://github.com/{repo}/commit/{target_sha}) (`{target_sha}`)",
-        f"- **Profile**: `{manifest.get('profile', 'wasm-release')}` "
-        f"(`wasm-bindgen`: `{'yes' if manifest.get('wasm_bindgen') else 'no'}`, "
-        f"`wasm-opt -Oz`: `{'yes' if manifest.get('wasm_opt') else 'no'}`)",
-        f"- **Cloudflare 25 MiB cap**: {cf_cell}",
     ]
+    if effective_bundle_tag:
+        lines.append(
+            f"- **Immutable bundle**: [`{effective_bundle_tag}`](https://github.com/{repo}/releases/tag/{effective_bundle_tag})"
+        )
+    lines.extend(
+        [
+            f"- **Profile**: `{manifest.get('profile', 'wasm-release')}` "
+            f"(`wasm-bindgen`: `{'yes' if manifest.get('wasm_bindgen') else 'no'}`, "
+            f"`wasm-opt -Oz`: `{'yes' if manifest.get('wasm_opt') else 'no'}`)",
+            f"- **Cloudflare 25 MiB cap**: {cf_cell}",
+        ]
+    )
     if run_url:
         lines.append(f"- **Workflow run**: {run_url}")
     lines.extend(
@@ -666,69 +726,21 @@ def _verify_remote_release_assets(
                 )
 
 
-def publish_web_release(
-    out_dir: Path,
+def _stage_and_verify_draft(
+    gh: GithubReleaseClient,
     *,
-    repo: str,
+    stage_tag: str,
     target_sha: str,
-    tag: str = ROLLING_RELEASE_TAG,
-    run_url: str = "",
-    require_wasm_opt: bool = True,
-    check_node: bool = True,
-    node_bin: Path | None = None,
-    client: GithubReleaseClient | None = None,
-    retry_delay_seconds: float = 1.0,
-) -> None:
-    """Verify bundle + checksums, stage all assets on a private draft, then cut over atomically.
-
-    Never mutates or `--clobber`s live `web-app` assets in place: all five files are uploaded and
-    verified (state, byte size, and SHA-256 digest when reported) on a private draft release first.
-    During cutover, any prior live release is parked as a private draft (preserving its original
-    assets intact) and automatically restored if publishing the staged draft fails; the prior draft
-    is deleted only after the newly published `web-app` release passes live verification.
-    """
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise ValueError(f"invalid GitHub repository slug: {repo!r}")
-    if not re.fullmatch(r"[0-9a-f]{40}", target_sha):
-        raise ValueError(f"target_sha must be a 40-char lowercase hex commit SHA, got {target_sha!r}")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
-        raise ValueError(f"invalid release tag: {tag!r}")
-
-    verify_bundle(
-        out_dir,
-        require_wasm_opt=require_wasm_opt,
-        check_node=check_node,
-        check_checksums=True,
-        node_bin=node_bin,
-    )
-    upload_paths = [out_dir / name for name in PUBLISH_UPLOAD_ORDER]
-    expected_sizes = {p.name: p.stat().st_size for p in upload_paths}
-    expected_digests = {p.name: sha256_file(p) for p in upload_paths}
-    gh = client if client is not None else GithubReleaseClient(repo)
-
-    existing_live = gh.get_release_by_tag(tag)
-    if existing_live is not None and existing_live.get("tag_name") != tag:
-        raise ValueError(
-            f"existing release tag mismatch: {existing_live.get('tag_name')!r} != {tag!r}"
-        )
-    existing_tag_sha = gh.tag_commit(tag)
-    if existing_tag_sha is not None and existing_tag_sha != target_sha:
-        status = gh.compare_status(target_sha, existing_tag_sha)
-        if status == "ahead":
-            raise RuntimeError(
-                f"refusing to regress rolling release {tag!r} from newer commit "
-                f"{existing_tag_sha[:7]} to older ancestor {target_sha[:7]}"
-            )
-
-    notes_text = render_release_notes(out_dir, repo=repo, target_sha=target_sha, run_url=run_url)
-    nonce = secrets.token_hex(4)
-    stage_tag = f"{tag}-stage-{target_sha[:12]}-{nonce}"
-
-    # Phase 1: Stage and verify the complete bundle in a private draft while live `web-app` stays untouched.
+    title: str,
+    notes_text: str,
+    upload_paths: list[Path],
+    expected_sizes: dict[str, int],
+    expected_digests: dict[str, str],
+) -> int:
     staged_draft = gh.create_draft_release(
         tag_name=stage_tag,
         target_commitish=target_sha,
-        name=ROLLING_RELEASE_TITLE,
+        name=title,
         body=notes_text,
     )
     stage_id = int(staged_draft["id"])  # type: ignore[arg-type]
@@ -745,6 +757,7 @@ def publish_web_release(
             expected_digests,
             label=f"staged draft {stage_id}",
         )
+        return stage_id
     except Exception:
         try:
             gh.delete_release(stage_id)
@@ -755,43 +768,72 @@ def publish_web_release(
             )
         raise
 
-    # Phase 2: Atomic metadata cutover with automatic rollback of the previous live release.
-    old_id = int(existing_live["id"]) if existing_live is not None else None  # type: ignore[arg-type]
-    old_target = (
-        str(existing_live.get("target_commitish") or "")
-        if existing_live is not None
-        else ""
-    )
-    parked_old = False
-    tag_moved = False
-    stage_published = False
-    try:
-        if old_id is not None:
-            gh.update_release(
-                old_id,
-                tag_name=f"{tag}-rollback-{nonce}",
-                draft=True,
-                prerelease=True,
+
+def _publish_immutable_bundle_release(
+    gh: GithubReleaseClient,
+    *,
+    immutable_tag: str,
+    target_sha: str,
+    notes_text: str,
+    upload_paths: list[Path],
+    expected_sizes: dict[str, int],
+    expected_digests: dict[str, str],
+    retry_delay_seconds: float,
+) -> None:
+    """Publish an immutable versioned release (`web-app-<sha12>-<hash8>`) if not already present."""
+    title = f"{IMMUTABLE_RELEASE_TITLE_PREFIX} ({immutable_tag})"
+    existing = gh.get_release_by_tag(immutable_tag)
+    existing_tag_sha = gh.tag_commit(immutable_tag)
+    if existing is not None:
+        if existing.get("tag_name") != immutable_tag:
+            raise RuntimeError(
+                f"existing immutable release tag mismatch: {existing.get('tag_name')!r} != {immutable_tag!r}"
             )
-            parked_old = True
+        if existing.get("draft") is not False or existing.get("prerelease") is not True:
+            raise RuntimeError(f"existing immutable release {immutable_tag!r} has unexpected flags")
+        if existing_tag_sha != target_sha:
+            raise RuntimeError(
+                f"immutable tag {immutable_tag!r} points to {existing_tag_sha!r}, expected {target_sha!r}"
+            )
+        _verify_remote_release_assets(
+            existing,
+            expected_sizes,
+            expected_digests,
+            label=f"existing immutable {immutable_tag!r}",
+        )
+        return
 
-        if existing_tag_sha is not None and existing_tag_sha != target_sha:
-            gh.sync_tag(tag, target_sha, exists=True)
-            tag_moved = True
+    if existing_tag_sha is not None and existing_tag_sha != target_sha:
+        raise RuntimeError(
+            f"immutable tag {immutable_tag!r} already exists at {existing_tag_sha!r} != {target_sha!r}"
+        )
 
+    stage_tag = f"{immutable_tag}-stage-{secrets.token_hex(4)}"
+    stage_id = _stage_and_verify_draft(
+        gh,
+        stage_tag=stage_tag,
+        target_sha=target_sha,
+        title=title,
+        notes_text=notes_text,
+        upload_paths=upload_paths,
+        expected_sizes=expected_sizes,
+        expected_digests=expected_digests,
+    )
+    published = False
+    try:
         last_err: Exception | None = None
         for attempt in range(4):
             try:
                 gh.update_release(
                     stage_id,
-                    tag_name=tag,
+                    tag_name=immutable_tag,
                     target_commitish=target_sha,
-                    name=ROLLING_RELEASE_TITLE,
+                    name=title,
                     body=notes_text,
                     draft=False,
                     prerelease=True,
                 )
-                stage_published = True
+                published = True
                 last_err = None
                 break
             except Exception as exc:
@@ -801,84 +843,272 @@ def publish_web_release(
         if last_err is not None:
             raise last_err
 
-        final_release = gh.get_release_by_tag(tag)
-        if final_release is None:
-            raise RuntimeError(f"release {tag!r} not found after publish")
-        if int(final_release["id"]) != stage_id:  # type: ignore[arg-type]
-            raise RuntimeError(
-                f"published release id mismatch: {final_release.get('id')!r} != {stage_id}"
-            )
-        if final_release.get("tag_name") != tag:
-            raise RuntimeError(
-                f"published release tag mismatch: {final_release.get('tag_name')!r} != {tag!r}"
-            )
-        if final_release.get("draft") is not False:
-            raise RuntimeError(f"release {tag!r} remained a draft after publish")
-        if final_release.get("prerelease") is not True:
-            raise RuntimeError(
-                f"release {tag!r} must be a prerelease so it never hijacks releases/latest"
-            )
+        live = gh.get_release_by_tag(immutable_tag)
+        if live is None or int(live["id"]) != stage_id:  # type: ignore[arg-type]
+            raise RuntimeError(f"immutable release {immutable_tag!r} not live after publish")
+        if live.get("draft") is not False or live.get("prerelease") is not True:
+            raise RuntimeError(f"immutable release {immutable_tag!r} has invalid publish flags")
         _verify_remote_release_assets(
-            final_release,
+            live,
             expected_sizes,
             expected_digests,
-            label=f"published {tag!r}",
+            label=f"immutable {immutable_tag!r}",
         )
-        final_tag_sha = gh.tag_commit(tag)
-        if final_tag_sha != target_sha:
-            raise RuntimeError(
-                f"rolling tag {tag!r} points to {final_tag_sha!r}, expected {target_sha!r}"
-            )
+        if gh.tag_commit(immutable_tag) != target_sha:
+            raise RuntimeError(f"immutable tag {immutable_tag!r} does not resolve to {target_sha!r}")
     except Exception:
-        if stage_published:
-            try:
-                gh.delete_release(stage_id)
-            except Exception as rollback_exc:
-                print(
-                    f"[web-publish] warning: rollback failed to delete bad release {stage_id}: {rollback_exc}",
-                    file=sys.stderr,
-                )
-        if tag_moved and existing_tag_sha is not None:
-            try:
-                gh.sync_tag(tag, existing_tag_sha, exists=True)
-            except Exception as rollback_exc:
-                print(
-                    f"[web-publish] warning: rollback failed to restore tag {tag!r}: {rollback_exc}",
-                    file=sys.stderr,
-                )
-        if parked_old and old_id is not None:
-            try:
-                gh.update_release(
-                    old_id,
-                    tag_name=tag,
-                    target_commitish=old_target or (existing_tag_sha or target_sha),
-                    draft=False,
-                    prerelease=True,
-                )
-            except Exception as rollback_exc:
-                print(
-                    f"[web-publish] warning: rollback failed to restore previous release {old_id}: {rollback_exc}",
-                    file=sys.stderr,
-                )
-        if not stage_published:
+        if not published:
             try:
                 gh.delete_release(stage_id)
             except Exception as cleanup_exc:
                 print(
-                    f"[web-publish] warning: failed to delete unused draft {stage_id}: {cleanup_exc}",
+                    f"[web-publish] warning: failed to delete unused immutable draft {stage_id}: {cleanup_exc}",
                     file=sys.stderr,
                 )
         raise
 
-    # Phase 3: Delete parked prior release only after the new live `web-app` release is verified.
-    if old_id is not None:
-        try:
-            gh.delete_release(old_id)
-        except Exception as cleanup_exc:
-            print(
-                f"[web-publish] warning: published {tag!r} cleanly but failed to delete retired draft {old_id}: {cleanup_exc}",
-                file=sys.stderr,
+
+def publish_web_release(
+    out_dir: Path,
+    *,
+    repo: str,
+    target_sha: str,
+    tag: str = ROLLING_RELEASE_TAG,
+    run_url: str = "",
+    require_wasm_opt: bool = True,
+    check_node: bool = True,
+    node_bin: Path | None = None,
+    client: GithubReleaseClient | None = None,
+    retry_delay_seconds: float = 1.0,
+) -> str:
+    """Publish an immutable versioned bundle release, then atomically flip the rolling `web-app` pointer.
+
+    Phase 1 embeds the content-addressed immutable tag (`web-app-<sha12>-<hash8>`) into
+    `web-manifest.json`, stages all five assets in a private draft, verifies remote asset state,
+    byte sizes, and SHA-256 digests, and publishes the immutable versioned release without ever
+    retiring previous immutable releases (so returning/in-flight browsers keep resolving pinned
+    `/app/v/<bundle_tag>/*` assets with zero cross-version cache mixing).
+
+    Phase 2 updates the rolling `web-app` pointer release via a draft-staged cutover with
+    automatic rollback of the previous rolling release on failure. Returns the published immutable
+    `bundle_tag`.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError(f"invalid GitHub repository slug: {repo!r}")
+    if not re.fullmatch(r"[0-9a-f]{40}", target_sha):
+        raise ValueError(f"target_sha must be a 40-char lowercase hex commit SHA, got {target_sha!r}")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+        raise ValueError(f"invalid release tag: {tag!r}")
+
+    verify_bundle(
+        out_dir,
+        require_wasm_opt=require_wasm_opt,
+        check_node=check_node,
+        check_checksums=True,
+        node_bin=node_bin,
+    )
+    gh = client if client is not None else GithubReleaseClient(repo)
+
+    existing_live = gh.get_release_by_tag(tag)
+    if existing_live is not None and existing_live.get("tag_name") != tag:
+        raise ValueError(
+            f"existing release tag mismatch: {existing_live.get('tag_name')!r} != {tag!r}"
+        )
+    existing_tag_sha = gh.tag_commit(tag)
+    if existing_tag_sha is not None and existing_tag_sha != target_sha:
+        status = gh.compare_status(target_sha, existing_tag_sha)
+        if status == "ahead":
+            raise RuntimeError(
+                f"refusing to regress rolling release {tag!r} from newer commit "
+                f"{existing_tag_sha[:7]} to older ancestor {target_sha[:7]}"
             )
+
+    immutable_tag = compute_immutable_bundle_tag(out_dir, target_sha=target_sha, tag=tag)
+    with tempfile.TemporaryDirectory() as tmp:
+        versioned_dir = prepare_versioned_bundle(
+            out_dir,
+            Path(tmp) / "bundle",
+            bundle_tag=immutable_tag,
+            target_sha=target_sha,
+        )
+        verify_bundle(
+            versioned_dir,
+            require_wasm_opt=require_wasm_opt,
+            check_node=False,  # Already validated identical cadio_app.wasm bytes above.
+            check_checksums=True,
+            node_bin=node_bin,
+        )
+        upload_paths = [versioned_dir / name for name in PUBLISH_UPLOAD_ORDER]
+        expected_sizes = {p.name: p.stat().st_size for p in upload_paths}
+        expected_digests = {p.name: sha256_file(p) for p in upload_paths}
+
+        # Phase 1: Publish immutable versioned release (`web-app-<sha12>-<hash8>`) before touching `web-app`.
+        immutable_notes = render_release_notes(
+            versioned_dir,
+            repo=repo,
+            target_sha=target_sha,
+            run_url=run_url,
+            title=f"{IMMUTABLE_RELEASE_TITLE_PREFIX} ({immutable_tag})",
+            bundle_tag=immutable_tag,
+        )
+        _publish_immutable_bundle_release(
+            gh,
+            immutable_tag=immutable_tag,
+            target_sha=target_sha,
+            notes_text=immutable_notes,
+            upload_paths=upload_paths,
+            expected_sizes=expected_sizes,
+            expected_digests=expected_digests,
+            retry_delay_seconds=retry_delay_seconds,
+        )
+
+        # Phase 2: Stage and atomically swap the rolling `web-app` pointer release.
+        rolling_notes = render_release_notes(
+            versioned_dir,
+            repo=repo,
+            target_sha=target_sha,
+            run_url=run_url,
+            title=ROLLING_RELEASE_TITLE,
+            bundle_tag=immutable_tag,
+        )
+        nonce = secrets.token_hex(4)
+        stage_tag = f"{tag}-stage-{target_sha[:12]}-{nonce}"
+        stage_id = _stage_and_verify_draft(
+            gh,
+            stage_tag=stage_tag,
+            target_sha=target_sha,
+            title=ROLLING_RELEASE_TITLE,
+            notes_text=rolling_notes,
+            upload_paths=upload_paths,
+            expected_sizes=expected_sizes,
+            expected_digests=expected_digests,
+        )
+
+        old_id = int(existing_live["id"]) if existing_live is not None else None  # type: ignore[arg-type]
+        old_target = (
+            str(existing_live.get("target_commitish") or "")
+            if existing_live is not None
+            else ""
+        )
+        parked_old = False
+        tag_moved = False
+        stage_published = False
+        try:
+            if old_id is not None:
+                gh.update_release(
+                    old_id,
+                    tag_name=f"{tag}-rollback-{nonce}",
+                    draft=True,
+                    prerelease=True,
+                )
+                parked_old = True
+
+            if existing_tag_sha is not None and existing_tag_sha != target_sha:
+                gh.sync_tag(tag, target_sha, exists=True)
+                tag_moved = True
+
+            last_err: Exception | None = None
+            for attempt in range(4):
+                try:
+                    gh.update_release(
+                        stage_id,
+                        tag_name=tag,
+                        target_commitish=target_sha,
+                        name=ROLLING_RELEASE_TITLE,
+                        body=rolling_notes,
+                        draft=False,
+                        prerelease=True,
+                    )
+                    stage_published = True
+                    last_err = None
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt < 3 and retry_delay_seconds > 0:
+                        time.sleep(retry_delay_seconds * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+
+            final_release = gh.get_release_by_tag(tag)
+            if final_release is None:
+                raise RuntimeError(f"release {tag!r} not found after publish")
+            if int(final_release["id"]) != stage_id:  # type: ignore[arg-type]
+                raise RuntimeError(
+                    f"published release id mismatch: {final_release.get('id')!r} != {stage_id}"
+                )
+            if final_release.get("tag_name") != tag:
+                raise RuntimeError(
+                    f"published release tag mismatch: {final_release.get('tag_name')!r} != {tag!r}"
+                )
+            if final_release.get("draft") is not False:
+                raise RuntimeError(f"release {tag!r} remained a draft after publish")
+            if final_release.get("prerelease") is not True:
+                raise RuntimeError(
+                    f"release {tag!r} must be a prerelease so it never hijacks releases/latest"
+                )
+            _verify_remote_release_assets(
+                final_release,
+                expected_sizes,
+                expected_digests,
+                label=f"published {tag!r}",
+            )
+            final_tag_sha = gh.tag_commit(tag)
+            if final_tag_sha != target_sha:
+                raise RuntimeError(
+                    f"rolling tag {tag!r} points to {final_tag_sha!r}, expected {target_sha!r}"
+                )
+        except Exception:
+            if stage_published:
+                try:
+                    gh.delete_release(stage_id)
+                except Exception as rollback_exc:
+                    print(
+                        f"[web-publish] warning: rollback failed to delete bad release {stage_id}: {rollback_exc}",
+                        file=sys.stderr,
+                    )
+            if tag_moved and existing_tag_sha is not None:
+                try:
+                    gh.sync_tag(tag, existing_tag_sha, exists=True)
+                except Exception as rollback_exc:
+                    print(
+                        f"[web-publish] warning: rollback failed to restore tag {tag!r}: {rollback_exc}",
+                        file=sys.stderr,
+                    )
+            if parked_old and old_id is not None:
+                try:
+                    gh.update_release(
+                        old_id,
+                        tag_name=tag,
+                        target_commitish=old_target or (existing_tag_sha or target_sha),
+                        draft=False,
+                        prerelease=True,
+                    )
+                except Exception as rollback_exc:
+                    print(
+                        f"[web-publish] warning: rollback failed to restore previous release {old_id}: {rollback_exc}",
+                        file=sys.stderr,
+                    )
+            if not stage_published:
+                try:
+                    gh.delete_release(stage_id)
+                except Exception as cleanup_exc:
+                    print(
+                        f"[web-publish] warning: failed to delete unused draft {stage_id}: {cleanup_exc}",
+                        file=sys.stderr,
+                    )
+            raise
+
+        # Phase 3: Delete parked prior rolling release only after the new live `web-app` release is verified.
+        if old_id is not None:
+            try:
+                gh.delete_release(old_id)
+            except Exception as cleanup_exc:
+                print(
+                    f"[web-publish] warning: published {tag!r} cleanly but failed to delete retired draft {old_id}: {cleanup_exc}",
+                    file=sys.stderr,
+                )
+
+    return immutable_tag
 
 
 def measure_wasm_sizes(
@@ -1091,7 +1321,7 @@ def main() -> int:
             print("error: --publish-release requires --repo and --target-sha", file=sys.stderr)
             return 2
         try:
-            publish_web_release(
+            immutable_tag = publish_web_release(
                 out_dir,
                 repo=args.repo,
                 target_sha=args.target_sha,
@@ -1104,7 +1334,7 @@ def main() -> int:
             print(f"[web-publish] error: {exc}", file=sys.stderr)
             return 1
         print(
-            f"[web-publish] published rolling release {args.release_tag} "
+            f"[web-publish] published immutable {immutable_tag} and rolling {args.release_tag} "
             f"for {args.repo}@{args.target_sha[:7]}",
             flush=True,
         )

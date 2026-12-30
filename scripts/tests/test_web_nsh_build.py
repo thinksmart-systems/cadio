@@ -67,28 +67,31 @@ def build_minimal_nsh_wasm(
 
 
 class FakeGithubReleaseClient:
-    """In-memory GitHub Releases REST API + git tag simulator for offline publish & rollback tests."""
+    """In-memory GitHub Releases REST API + multi-tag simulator for offline publish & rollback tests."""
 
     def __init__(
         self,
         *,
-        live_release: dict[str, object] | None = None,
-        tag_sha: str | None = None,
+        live_releases: list[dict[str, object]] | None = None,
+        tags: dict[str, str] | None = None,
         compare_result: str | None = "behind",
-        fail_upload: bool = False,
+        fail_upload_on_call: int | None = None,
         corrupt_staged_size: str | None = None,
+        fail_publish_tag: str | None = None,
         fail_publish_attempts: int = 0,
     ) -> None:
         self.releases: dict[int, dict[str, object]] = {}
         self.next_id = 100
-        if live_release is not None:
-            rid = int(live_release["id"])  # type: ignore[arg-type]
-            self.releases[rid] = json.loads(json.dumps(live_release))
+        for rel in live_releases or []:
+            rid = int(rel["id"])  # type: ignore[arg-type]
+            self.releases[rid] = json.loads(json.dumps(rel))
             self.next_id = max(self.next_id, rid + 1)
-        self.tag_sha = tag_sha
+        self.tags: dict[str, str] = dict(tags or {})
         self.compare_result = compare_result
-        self.fail_upload = fail_upload
+        self.fail_upload_on_call = fail_upload_on_call
+        self.upload_calls = 0
         self.corrupt_staged_size = corrupt_staged_size
+        self.fail_publish_tag = fail_publish_tag
         self.fail_publish_attempts = fail_publish_attempts
         self.publish_attempts = 0
         self.calls: list[tuple[str, object]] = []
@@ -108,7 +111,7 @@ class FakeGithubReleaseClient:
 
     def tag_commit(self, tag: str) -> str | None:
         self.calls.append(("tag_commit", tag))
-        return self.tag_sha
+        return self.tags.get(tag)
 
     def compare_status(self, base_sha: str, head_sha: str) -> str | None:
         self.calls.append(("compare_status", (base_sha, head_sha)))
@@ -116,7 +119,7 @@ class FakeGithubReleaseClient:
 
     def sync_tag(self, tag: str, target_sha: str, *, exists: bool) -> None:
         self.calls.append(("sync_tag", (tag, target_sha, exists)))
-        self.tag_sha = target_sha
+        self.tags[tag] = target_sha
 
     def create_draft_release(
         self,
@@ -144,9 +147,10 @@ class FakeGithubReleaseClient:
         return json.loads(json.dumps(rel))
 
     def upload_assets(self, tag: str, paths: list[Path]) -> None:
+        self.upload_calls += 1
         self.calls.append(("upload_assets", (tag, [p.name for p in paths])))
         self.uploaded_to_tags.append((tag, [p.name for p in paths]))
-        if self.fail_upload:
+        if self.fail_upload_on_call is not None and self.upload_calls == self.fail_upload_on_call:
             raise RuntimeError("simulated asset upload failure")
         target = next((r for r in self.releases.values() if r.get("tag_name") == tag), None)
         assert target is not None, f"draft tag {tag!r} not found"
@@ -180,9 +184,9 @@ class FakeGithubReleaseClient:
     ) -> dict[str, object]:
         self.calls.append(("update_release", (release_id, tag_name, draft, prerelease)))
         rel = self.releases[release_id]
-        if draft is False and rel.get("draft") is True and tag_name == "web-app":
-            # Only inject transient publish failures on the newly staged release (not rollback of old release).
-            if release_id != 1:
+        if draft is False and rel.get("draft") is True:
+            # Inject publish failures only on the configured target tag and newly staged releases (id >= 100).
+            if self.fail_publish_tag == tag_name and release_id >= 100:
                 self.publish_attempts += 1
                 if self.publish_attempts <= self.fail_publish_attempts:
                     raise RuntimeError(f"simulated publish failure #{self.publish_attempts}")
@@ -200,8 +204,8 @@ class FakeGithubReleaseClient:
         if body is not None:
             rel["body"] = body
             self.last_notes = body
-        if draft is False and self.tag_sha is None and target_commitish is not None:
-            self.tag_sha = target_commitish
+        if draft is False and tag_name not in self.tags and target_commitish is not None:
+            self.tags[tag_name] = target_commitish
         return json.loads(json.dumps(rel))
 
     def delete_release(self, release_id: int) -> None:
@@ -249,10 +253,13 @@ class WebNshBuildTests(unittest.TestCase):
 
     def test_browser_harness_wires_nsh_player_and_host_protocol(self) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn('import("./nsh.js")', html)
-        self.assertIn("./cadio_app.wasm", html)
-        self.assertIn("./nsh-bindgen.js", html)
         self.assertIn("./web-manifest.json", html)
+        self.assertIn("bundle_tag", html)
+        self.assertIn("./v/${bundleTag}/${filename}", html)
+        self.assertIn('resolveAssetUrl("nsh.js", bundleTag)', html)
+        self.assertIn('resolveAssetUrl("cadio_app.wasm", bundleTag)', html)
+        self.assertIn('resolveAssetUrl("nsh-bindgen.js", bundleTag)', html)
+        self.assertIn("await import(nshJsUrl)", html)
         self.assertIn("player.runRust()", html)
         self.assertIn("cadio.download", html)
         self.assertIn("cadio.request_open", html)
@@ -501,11 +508,12 @@ class WebNshBuildTests(unittest.TestCase):
         mod = load_builder()
         sha_old = "1" * 40
         sha_new = "2" * 40
+        old_imm_tag = "web-app-111111111111-aaaaaaaa"
 
-        def make_live_release(rid: int, sha: str) -> dict[str, object]:
+        def make_live_release(rid: int, tag_name: str, sha: str) -> dict[str, object]:
             return {
                 "id": rid,
-                "tag_name": "web-app",
+                "tag_name": tag_name,
                 "target_commitish": sha,
                 "name": mod.ROLLING_RELEASE_TITLE,
                 "body": "old notes",
@@ -519,10 +527,18 @@ class WebNshBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             self._stage_valid_bundle(mod, out_dir, wasm_opt_used=True)
+            expected_imm_tag = mod.compute_immutable_bundle_tag(out_dir, target_sha=sha_new)
+            self.assertRegex(expected_imm_tag, r"^web-app-222222222222-[0-9a-f]{8}$")
 
-            # 1. First-time publish stages in a private draft, verifies assets, then publishes.
-            gh_first = FakeGithubReleaseClient(live_release=None, tag_sha=None)
-            mod.publish_web_release(
+            # Verify malformed bundle_tag is rejected by verify_bundle.
+            bad_dir = Path(tmp) / "bad_tag"
+            mod.prepare_versioned_bundle(out_dir, bad_dir, bundle_tag="not-valid-tag", target_sha=sha_new)
+            with self.assertRaisesRegex(ValueError, "invalid web-manifest.json bundle_tag"):
+                mod.verify_bundle(bad_dir, check_node=False)
+
+            # 1. First-time publish creates immutable versioned release first, then rolling `web-app`.
+            gh_first = FakeGithubReleaseClient()
+            published_tag = mod.publish_web_release(
                 out_dir,
                 repo="thinksmart-systems/cadio",
                 target_sha=sha_new,
@@ -530,22 +546,32 @@ class WebNshBuildTests(unittest.TestCase):
                 client=gh_first,
                 retry_delay_seconds=0.0,
             )
-            self.assertEqual(len(gh_first.uploaded_to_tags), 1)
-            stage_tag, uploaded_names = gh_first.uploaded_to_tags[0]
-            self.assertTrue(stage_tag.startswith("web-app-stage-"))
-            self.assertEqual(uploaded_names, list(mod.PUBLISH_UPLOAD_ORDER))
-            live_first = gh_first.get_release_by_tag("web-app")
-            self.assertIsNotNone(live_first)
-            assert live_first is not None
-            self.assertFalse(live_first["draft"])
-            self.assertTrue(live_first["prerelease"])
-            self.assertEqual(gh_first.tag_sha, sha_new)
-            self.assertEqual(len(gh_first.releases), 1)
+            self.assertEqual(published_tag, expected_imm_tag)
+            live_imm = gh_first.get_release_by_tag(expected_imm_tag)
+            live_rolling = gh_first.get_release_by_tag("web-app")
+            self.assertIsNotNone(live_imm)
+            self.assertIsNotNone(live_rolling)
+            assert live_imm is not None and live_rolling is not None
+            self.assertFalse(live_imm["draft"])
+            self.assertTrue(live_imm["prerelease"])
+            self.assertFalse(live_rolling["draft"])
+            self.assertTrue(live_rolling["prerelease"])
+            self.assertEqual(gh_first.tags[expected_imm_tag], sha_new)
+            self.assertEqual(gh_first.tags["web-app"], sha_new)
+            self.assertIn(expected_imm_tag, gh_first.last_notes)
+            # Both uploads targeted private staging drafts (never live tags).
+            self.assertEqual(len(gh_first.uploaded_to_tags), 2)
+            self.assertTrue(gh_first.uploaded_to_tags[0][0].startswith(f"{expected_imm_tag}-stage-"))
+            self.assertTrue(gh_first.uploaded_to_tags[1][0].startswith("web-app-stage-"))
 
-            # 2. Live update stages on private draft (never uploading to live `web-app`), swaps, and retires old release.
+            # 2. Live update publishes new immutable release, preserves old immutable release untouched,
+            #    atomically swaps rolling `web-app`, and retires only the prior rolling release record.
             gh_update = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_old),
-                tag_sha=sha_old,
+                live_releases=[
+                    make_live_release(1, "web-app", sha_old),
+                    make_live_release(2, old_imm_tag, sha_old),
+                ],
+                tags={"web-app": sha_old, old_imm_tag: sha_old},
                 compare_result="behind",
             )
             mod.publish_web_release(
@@ -555,21 +581,33 @@ class WebNshBuildTests(unittest.TestCase):
                 client=gh_update,
                 retry_delay_seconds=0.0,
             )
+            self.assertIsNotNone(gh_update.get_release_by_tag(old_imm_tag))  # old immutable preserved!
+            self.assertIsNotNone(gh_update.get_release_by_tag(expected_imm_tag))  # new immutable live!
             live_after = gh_update.get_release_by_tag("web-app")
             assert live_after is not None
             self.assertNotEqual(live_after["id"], 1)
-            self.assertEqual(gh_update.tag_sha, sha_new)
-            self.assertNotIn(1, gh_update.releases)  # retired only after live verification
-            call_names = [name for name, _ in gh_update.calls]
-            self.assertLess(call_names.index("upload_assets"), call_names.index("update_release"))
-            self.assertLess(call_names.index("update_release"), call_names.index("delete_release"))
+            self.assertEqual(gh_update.tags["web-app"], sha_new)
+            self.assertNotIn(1, gh_update.releases)  # prior rolling release retired after verification
+            self.assertIn(2, gh_update.releases)  # prior immutable release kept alive for cached browsers
 
-            # 3. Upload failure cleans up staging draft and leaves existing live `web-app` completely untouched.
+            # 3. Idempotent rerun of the same commit reuses the existing verified immutable release.
+            upload_count_before = gh_update.upload_calls
+            mod.publish_web_release(
+                out_dir,
+                repo="thinksmart-systems/cadio",
+                target_sha=sha_new,
+                client=gh_update,
+                retry_delay_seconds=0.0,
+            )
+            # Only 1 upload batch (for rolling pointer cutover), NOT re-uploading immutable release.
+            self.assertEqual(gh_update.upload_calls - upload_count_before, 1)
+
+            # 4. Upload failure in Phase 1 cleans up staging draft and leaves live `web-app` untouched.
             gh_upload_fail = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_old),
-                tag_sha=sha_old,
+                live_releases=[make_live_release(1, "web-app", sha_old)],
+                tags={"web-app": sha_old},
                 compare_result="behind",
-                fail_upload=True,
+                fail_upload_on_call=1,
             )
             with self.assertRaisesRegex(RuntimeError, "simulated asset upload failure"):
                 mod.publish_web_release(
@@ -582,13 +620,13 @@ class WebNshBuildTests(unittest.TestCase):
             live_untouched = gh_upload_fail.get_release_by_tag("web-app")
             assert live_untouched is not None
             self.assertEqual(live_untouched["id"], 1)
-            self.assertEqual(gh_upload_fail.tag_sha, sha_old)
+            self.assertEqual(gh_upload_fail.tags["web-app"], sha_old)
             self.assertEqual(list(gh_upload_fail.releases.keys()), [1])
 
-            # 4. Staged asset size mismatch aborts before touching live `web-app` and cleans up draft.
+            # 5. Staged asset size mismatch aborts before touching live `web-app` and cleans up draft.
             gh_size_fail = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_old),
-                tag_sha=sha_old,
+                live_releases=[make_live_release(1, "web-app", sha_old)],
+                tags={"web-app": sha_old},
                 compare_result="behind",
                 corrupt_staged_size="cadio_app.wasm",
             )
@@ -601,13 +639,14 @@ class WebNshBuildTests(unittest.TestCase):
                     retry_delay_seconds=0.0,
                 )
             self.assertEqual(list(gh_size_fail.releases.keys()), [1])
-            self.assertEqual(gh_size_fail.tag_sha, sha_old)
+            self.assertEqual(gh_size_fail.tags["web-app"], sha_old)
 
-            # 5. Cutover publish failure automatically rolls back tag + restores previous live `web-app`.
+            # 6. Rolling cutover failure automatically rolls back tag + restores previous live `web-app`.
             gh_cutover_fail = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_old),
-                tag_sha=sha_old,
+                live_releases=[make_live_release(1, "web-app", sha_old)],
+                tags={"web-app": sha_old},
                 compare_result="behind",
+                fail_publish_tag="web-app",
                 fail_publish_attempts=10,
             )
             with self.assertRaisesRegex(RuntimeError, "simulated publish failure"):
@@ -623,14 +662,16 @@ class WebNshBuildTests(unittest.TestCase):
             self.assertEqual(restored["id"], 1)
             self.assertFalse(restored["draft"])
             self.assertTrue(restored["prerelease"])
-            self.assertEqual(gh_cutover_fail.tag_sha, sha_old)
-            self.assertEqual(list(gh_cutover_fail.releases.keys()), [1])
+            self.assertEqual(gh_cutover_fail.tags["web-app"], sha_old)
+            # Immutable release published in Phase 1 remains intact while rolling pointer rolled back cleanly.
+            self.assertIsNotNone(gh_cutover_fail.get_release_by_tag(expected_imm_tag))
 
-            # 6. Transient cutover error retries and succeeds without losing live release.
+            # 7. Transient rolling cutover error retries and succeeds without losing live release.
             gh_retry_ok = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_old),
-                tag_sha=sha_old,
+                live_releases=[make_live_release(1, "web-app", sha_old)],
+                tags={"web-app": sha_old},
                 compare_result="behind",
+                fail_publish_tag="web-app",
                 fail_publish_attempts=2,
             )
             mod.publish_web_release(
@@ -641,13 +682,13 @@ class WebNshBuildTests(unittest.TestCase):
                 retry_delay_seconds=0.0,
             )
             self.assertEqual(gh_retry_ok.publish_attempts, 3)
-            self.assertEqual(gh_retry_ok.tag_sha, sha_new)
+            self.assertEqual(gh_retry_ok.tags["web-app"], sha_new)
             self.assertNotIn(1, gh_retry_ok.releases)
 
-            # 7. Regression guard blocks publishing an older ancestor commit over a newer release.
+            # 8. Regression guard blocks publishing an older ancestor commit over a newer release.
             gh_regress = FakeGithubReleaseClient(
-                live_release=make_live_release(1, sha_new),
-                tag_sha=sha_new,
+                live_releases=[make_live_release(1, "web-app", sha_new)],
+                tags={"web-app": sha_new},
                 compare_result="ahead",
             )
             with self.assertRaisesRegex(RuntimeError, "refusing to regress"):
@@ -660,9 +701,9 @@ class WebNshBuildTests(unittest.TestCase):
                 )
             self.assertEqual(gh_regress.uploaded_to_tags, [])
 
-            # 8. Missing checksums abort before touching GitHub.
+            # 9. Missing checksums abort before touching GitHub.
             (out_dir / "SHA256SUMS.txt").unlink()
-            gh_untouched = FakeGithubReleaseClient(live_release=None, tag_sha=None)
+            gh_untouched = FakeGithubReleaseClient()
             with self.assertRaisesRegex(ValueError, "missing SHA256SUMS.txt"):
                 mod.publish_web_release(
                     out_dir,

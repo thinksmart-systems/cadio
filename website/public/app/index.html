@@ -196,13 +196,34 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    const BUNDLE_TAG_RE = /^web-app-[0-9a-f]{7,40}(?:-[0-9a-f]{8,16})?$/;
+
+    function resolveBundleTag(manifest, originHeader) {
+      if (originHeader === "static") return null;
+      const tag = typeof manifest?.bundle_tag === "string" ? manifest.bundle_tag.trim() : "";
+      return BUNDLE_TAG_RE.test(tag) ? tag : null;
+    }
+
+    function resolveAssetUrl(filename, bundleTag) {
+      if (bundleTag) {
+        return new URL(`./v/${bundleTag}/${filename}`, location.href).href;
+      }
+      return `./${filename}`;
+    }
+
     async function readBundleManifest() {
       try {
         const res = await fetch("./web-manifest.json", { cache: "no-cache" });
-        if (!res.ok) return null;
-        return await res.json();
+        const origin = res.headers.get("x-cadio-web-origin");
+        if (res.status === 404) {
+          return { status: "unavailable", manifest: null, origin };
+        }
+        if (!res.ok) {
+          return { status: "error", manifest: null, origin, httpStatus: res.status };
+        }
+        return { status: "ok", manifest: await res.json(), origin };
       } catch {
-        return null;
+        return { status: "error", manifest: null, origin: null };
       }
     }
 
@@ -219,16 +240,38 @@
       const gpuHint = typeof navigator.gpu === "object"
         ? "WebGPU"
         : "2D fallback (WebGPU unavailable in this browser)";
-      const manifest = await readBundleManifest();
+      const manifestResult = await readBundleManifest();
+      if (manifestResult.status === "unavailable" && manifestResult.origin === "unavailable") {
+        renderFallback(
+          "CADIO WebAssembly bundle is not staged on this host yet",
+          "Large .wasm artifacts are published via release assets rather than committed to Git. Install the native desktop app for full GPU speed, or build the browser bundle locally.",
+          true,
+        );
+        return;
+      }
+      if (manifestResult.status === "error") {
+        renderFallback(
+          "CADIO WebAssembly release manifest is temporarily unavailable",
+          "Could not resolve a consistent WebAssembly bundle version from this host. Reload to retry, or install the native desktop app.",
+          true,
+        );
+        return;
+      }
+      const manifest = manifestResult.manifest;
+      const bundleTag = resolveBundleTag(manifest, manifestResult.origin);
       if (manifest?.wasm?.brotli_bytes) {
         status.textContent = `Loading CADIO WebAssembly workbench (${formatMiB(manifest.wasm.brotli_bytes)} compressed · ${gpuHint})…`;
       } else {
         status.textContent = `Loading CADIO WebAssembly workbench (${gpuHint})…`;
       }
 
+      const nshJsUrl = resolveAssetUrl("nsh.js", bundleTag);
+      const wasmUrl = resolveAssetUrl("cadio_app.wasm", bundleTag);
+      const glueUrl = resolveAssetUrl("nsh-bindgen.js", bundleTag);
+
       let createPlayer;
       try {
-        ({ createPlayer } = await import("./nsh.js"));
+        ({ createPlayer } = await import(nshJsUrl));
       } catch {
         renderFallback(
           "CADIO WebAssembly bundle is not staged on this host yet",
@@ -243,8 +286,8 @@
       const options = {
         idiom: "desktop",
         dialogs: "viewport",
-        wasm: "./cadio_app.wasm",
-        glue: "./nsh-bindgen.js",
+        wasm: wasmUrl,
+        glue: glueUrl,
         host: {
           post(name, args) {
             if (name === "cadio.download" && args) {
