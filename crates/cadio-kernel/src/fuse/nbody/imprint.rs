@@ -7,69 +7,6 @@
 
 use super::*;
 
-/// A single tangent line contact between two faces of two distinct operands.
-#[derive(Clone)]
-pub(super) struct NBodyTangentContact {
-    pub(super) operands: [usize; 2],
-    pub(super) origins: [usize; 2],
-    probes: [[(f64, f64); 2]; 2],
-    retained: [[bool; 2]; 2],
-}
-
-impl NBodyTangentContact {
-    fn new(
-        operands: [usize; 2],
-        origins: [usize; 2],
-        first: (&SurfaceDef, &SplitCurve),
-        second: (&SurfaceDef, &SplitCurve),
-        tol: Tolerance,
-    ) -> Option<Self> {
-        let make_probes = |(surface, cut): (&SurfaceDef, &SplitCurve)| {
-            let p = cut.pcurve.point_at(0.5);
-            let along = cut.curve_3d.point_at(1.0) - cut.curve_3d.point_at(0.0);
-            let sample = surface.eval(p.x, p.y);
-            let (u, v) = (-along.dot(sample.dv), along.dot(sample.du));
-            let length = (sample.du * u + sample.dv * v).length();
-            if !length.is_finite() || length <= 0.0 {
-                return None;
-            }
-            let step = 8.0 * tol.linear() / length;
-            Some([
-                (p.x - step * u, p.y - step * v),
-                (p.x + step * u, p.y + step * v),
-            ])
-        };
-        Some(Self {
-            operands,
-            origins,
-            probes: [make_probes(first)?, make_probes(second)?],
-            retained: [[false; 2]; 2],
-        })
-    }
-
-    pub(super) fn mark_and_check_pinch(
-        &mut self,
-        operand: usize,
-        origin: usize,
-        body: &Body,
-        face: &Face,
-        tol: Tolerance,
-    ) -> Option<bool> {
-        let slot = if self.operands[0] == operand && self.origins[0] == origin {
-            0
-        } else if self.operands[1] == operand && self.origins[1] == origin {
-            1
-        } else {
-            return Some(false);
-        };
-        let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
-        for (covered, uv) in self.retained[slot].iter_mut().zip(self.probes[slot]) {
-            *covered |= trim.contains_uv(uv);
-        }
-        Some(self.retained == [[true; 2]; 2])
-    }
-}
-
 /// A tagged cut on `(operand, face)` recording which partner `(partner_k, partner_f)` produced it.
 struct TaggedCut {
     partner: (usize, usize),
@@ -87,7 +24,7 @@ pub(super) struct ImprintedNBody {
     pub(super) coincident: Vec<CoincidentFaceMap>,
     pub(super) work: Vec<Vec<WorkFace>>,
     pub(super) sheets: Vec<Body>,
-    pub(super) contacts: Vec<NBodyTangentContact>,
+    pub(super) contacts: Vec<TangentContact>,
 }
 
 pub(super) fn imprint_nbody(
@@ -158,7 +95,7 @@ pub(super) fn imprint_nbody(
         .map(|p| (0..p.faces.len()).map(|_| Vec::new()).collect())
         .collect();
     let mut coincident: Vec<CoincidentFaceMap> = (0..n).map(|_| BTreeMap::new()).collect();
-    let mut contacts: Vec<NBodyTangentContact> = Vec::new();
+    let mut contacts: Vec<TangentContact> = Vec::new();
 
     for ((k1, f1), (k2, f2)) in pairs {
         let swapped = face_keys[k2][f2] < face_keys[k1][f1];
@@ -238,6 +175,11 @@ pub(super) fn imprint_nbody(
                     push_unique_tagged(&mut tagged_cuts[kb][fb], (ka, fa), cut_b, tolerance);
                 }
             }
+            SsiOutcome::TangentCircle { arcs } => {
+                for arc in arcs {
+                    contacts.push(TangentContact::circle([ka, kb], surface_a, surface_b, arc));
+                }
+            }
             SsiOutcome::TangentLine { origin, direction } => {
                 if let Some((cut_a, cut_b)) = tangent_line_cuts(
                     body_a, face_a, surface_a, domain_a, body_b, face_b, surface_b, domain_b,
@@ -255,7 +197,7 @@ pub(super) fn imprint_nbody(
                     {
                         continue;
                     }
-                    if let Some(contact) = NBodyTangentContact::new(
+                    if let Some(contact) = TangentContact::line(
                         [ka, kb],
                         [fa, fb],
                         (surface_a, &cut_a),

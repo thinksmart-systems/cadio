@@ -348,6 +348,11 @@ pub(crate) fn fuse_region(
                     push_unique_cut(&mut cuts_b[index_b], cut_b, tolerance);
                 }
             }
+            SsiOutcome::TangentCircle { arcs } => {
+                for arc in arcs {
+                    contacts.push(TangentContact::circle([0, 1], surface_a, surface_b, arc));
+                }
+            }
             SsiOutcome::TangentLine { origin, direction } => {
                 if let Some((cut_a, cut_b)) = tangent_line_cuts(
                     &prepared_a.body,
@@ -381,7 +386,8 @@ pub(crate) fn fuse_region(
                     }
                     if matches!(selection, Selection::Cut) {
                         contacts.push(
-                            CutContact::new(
+                            TangentContact::line(
+                                [0, 1],
                                 [index_a, index_b],
                                 (surface_a, &cut_a),
                                 (surface_b, &cut_b),
@@ -497,7 +503,13 @@ pub(crate) fn fuse_region(
             }
             for contact in &mut contacts {
                 if contact
-                    .pinches(side, item.origin, body, face, tolerance)
+                    .mark_and_check_pinch(
+                        usize::from(side == Side::Right),
+                        item.origin,
+                        body,
+                        face,
+                        tolerance,
+                    )
                     .ok_or_else(|| refuse("cannot verify the trim at a tangent contact".into()))?
                 {
                     return Err(refuse("tangent walls leave a zero-thickness web".into()));
@@ -935,7 +947,9 @@ fn split_solid_by_sheet_with_options(
                     push_unique_cut(&mut cuts_sheet[index_sheet], sheet_cut, tolerance);
                 }
             }
-            SsiOutcome::Disjoint | SsiOutcome::TangentPoint { .. } => {}
+            SsiOutcome::Disjoint
+            | SsiOutcome::TangentPoint { .. }
+            | SsiOutcome::TangentCircle { .. } => {}
         }
     }
 

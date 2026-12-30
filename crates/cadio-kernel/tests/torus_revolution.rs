@@ -983,16 +983,21 @@ fn a_torus_and_a_plane_or_another_torus_are_decided_only_where_the_closed_form_d
         classify_surfaces(&ring, &same, tolerance),
         Some(SurfaceRelation::Coincident { same_sense: true })
     );
-    // A torus is **not** translation invariant along its axis: `centre` is the centre of the tube's
-    // centre circle, so a ring two units up the axis is a different ring, and whether the two meet
-    // is the march's answer rather than a claim. Three units up is out of reach of both tubes.
+    // Axial separation equal to the sum of the tube radii gives one circle.
     let shifted = SurfaceDef::torus(
         Point3::new(0.0, 0.0, 2.0),
         vector([0.0, 0.0, 1.0]),
         3.0,
         1.0,
     );
-    assert_eq!(classify_surfaces(&ring, &shifted, tolerance), None);
+    assert_eq!(
+        classify_surfaces(&ring, &shifted, tolerance),
+        Some(SurfaceRelation::TangentCircle {
+            centre: Point3::new(0., 0., 1.),
+            axis: vector([0., 0., 1.]),
+            radius: 3.,
+        })
+    );
     let lifted = SurfaceDef::torus(
         Point3::new(0.0, 0.0, 3.0),
         vector([0.0, 0.0, 1.0]),

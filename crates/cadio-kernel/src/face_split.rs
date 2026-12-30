@@ -42,6 +42,7 @@ use cycles::{
     Outline, cycle_polygon, cycle_representative, inside_polygon, invert_curve_pcurve,
     point_in_region, region_area, region_polygons, signed_area, trace,
 };
+pub(crate) use imprint::contact_stops;
 use imprint::{imprint, samples};
 
 use crate::nurbs_ops;

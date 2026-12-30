@@ -24,6 +24,7 @@ use cadio_model::{
     Vector3,
 };
 
+mod circle;
 mod fit;
 mod line;
 pub(crate) use line::line_interval;
@@ -106,6 +107,8 @@ pub enum SsiOutcome {
     TangentPoint { point: Point3, normal: Vector3 },
     /// They touch along one straight line that both patches carry.
     TangentLine { origin: Point3, direction: Vector3 },
+    /// The arcs where both patches carry a circular tangency.
+    TangentCircle { arcs: Vec<CurveDef> },
     /// They cross: one branch per connected curve, sorted by start point.
     Transverse { branches: Vec<SsiBranch> },
 }
@@ -158,6 +161,17 @@ pub fn intersect_surfaces(
                 Ok(SsiOutcome::Disjoint)
             }
         }
+        Some(SurfaceRelation::TangentCircle {
+            centre,
+            axis,
+            radius,
+        }) => Ok(circle::contact(
+            [(a, domain_a), (b, domain_b)],
+            centre,
+            axis,
+            radius,
+            tolerance,
+        )),
         Some(SurfaceRelation::TangentLine { origin, direction }) => {
             if line::line_reaches_both(a, domain_a, b, domain_b, origin, direction, tolerance) {
                 Ok(SsiOutcome::TangentLine { origin, direction })

@@ -163,9 +163,8 @@ impl<'a> PreparedFaceTrim<'a> {
         self.chart.rim_within(at, self.bound)
     }
 
-    /// Clip UV line segment `a -> b` (`t in [0, 1]`) against all trim rims and return merged
-    /// parameter sub-intervals `[(t0, t1), ...]` whose interiors lie inside the trimmed face.
-    pub(crate) fn clip_segment_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+    /// Segment parameters at trim crossings, including the two endpoints.
+    pub(crate) fn segment_stops_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<f64> {
         let mut ts = vec![0.0_f64, 1.0_f64];
         let middle = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
         let mut push_intersections = |p0: (f64, f64), p1: (f64, f64)| {
@@ -194,6 +193,13 @@ impl<'a> PreparedFaceTrim<'a> {
             }
         }
         ts.sort_by(f64::total_cmp);
+        ts
+    }
+
+    /// Clip UV line segment `a -> b` (`t in [0, 1]`) against all trim rims and return merged
+    /// parameter sub-intervals `[(t0, t1), ...]` whose interiors lie inside the trimmed face.
+    pub(crate) fn clip_segment_uv(&self, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+        let ts = self.segment_stops_uv(a, b);
         let mut valid: Vec<(f64, f64)> = Vec::new();
         for pair in ts.windows(2) {
             if pair[1] - pair[0] <= 1e-6 {

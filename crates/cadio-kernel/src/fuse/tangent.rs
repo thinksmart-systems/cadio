@@ -1,4 +1,4 @@
-//! Clipping a tangency line to both trimmed faces and stating its cuts.
+//! Imprint tangent lines and check the retained material on both sides of each contact.
 
 use super::*;
 
@@ -114,62 +114,161 @@ pub(super) fn tangent_line_cuts(
     ))
 }
 
-/// A cut cannot leave two material walls touching along an interior line.
-/// A tangency on a real rim or on a discarded cell need not pinch the stock.
-pub(super) struct CutContact {
-    origins: [usize; 2],
-    probes: [[(f64, f64); 2]; 2],
-    retained: [[bool; 2]; 2],
+type ProbePair = [(f64, f64); 2];
+
+/// Lines are imprinted. A circular contact can lie on a seam, so its sides
+/// can be retained by different faces on the same supporting surface.
+#[derive(Clone)]
+enum Incident {
+    Line {
+        origins: [usize; 2],
+        probes: [ProbePair; 2],
+    },
+    Circle(Box<([SurfaceDef; 2], CurveDef)>),
 }
 
-impl CutContact {
-    pub(super) fn new(
+#[derive(Clone)]
+pub(super) struct TangentContact {
+    operands: [usize; 2],
+    incident: Incident,
+    // Parameter spans kept on either side, for each of the two operands.
+    retained: [[Vec<(f64, f64)>; 2]; 2],
+}
+
+fn probes(
+    surface: &SurfaceDef,
+    p: Point2,
+    along: Vector3,
+    tol: Tolerance,
+    trim: Option<&crate::classify::PreparedFaceTrim<'_>>,
+) -> Option<ProbePair> {
+    let sample = surface.eval(p.x, p.y);
+    let (u, v) = (-along.dot(sample.dv), along.dot(sample.du));
+    let length = (sample.du * u + sample.dv * v).length();
+    if !length.is_finite() || length <= 0. {
+        return None;
+    }
+    let mut step = 8. * tol.linear() / length;
+    // A fixed offset can step across the rim of a narrow surviving strip.
+    if let Some(trim) = trim {
+        let speed = u.hypot(v);
+        step = trim.probe_step((p.x, p.y), step * speed) / speed;
+    }
+    Some([
+        (p.x - step * u, p.y - step * v),
+        (p.x + step * u, p.y + step * v),
+    ])
+}
+
+impl TangentContact {
+    pub(super) fn line(
+        operands: [usize; 2],
         origins: [usize; 2],
-        stock: (&SurfaceDef, &SplitCurve),
-        tool: (&SurfaceDef, &SplitCurve),
+        (a, ca): (&SurfaceDef, &SplitCurve),
+        (b, cb): (&SurfaceDef, &SplitCurve),
         tol: Tolerance,
     ) -> Option<Self> {
-        // The two faces can use different coordinates and scales. Pick
-        // points on either side in each original chart, outside rim tolerance.
-        let probes = |(surface, cut): (&SurfaceDef, &SplitCurve)| {
-            let p = cut.pcurve.point_at(0.5);
-            let along = cut.curve_3d.point_at(1.) - cut.curve_3d.point_at(0.);
-            let sample = surface.eval(p.x, p.y);
-            let (u, v) = (-along.dot(sample.dv), along.dot(sample.du));
-            let length = (sample.du * u + sample.dv * v).length();
-            if !length.is_finite() || length <= 0. {
-                return None;
-            }
-            let step = 8. * tol.linear() / length;
-            Some([
-                (p.x - step * u, p.y - step * v),
-                (p.x + step * u, p.y + step * v),
-            ])
-        };
+        let along = ca.curve_3d.point_at(1.) - ca.curve_3d.point_at(0.);
+        let probes = [
+            probes(a, ca.pcurve.point_at(0.5), along, tol, None)?,
+            probes(b, cb.pcurve.point_at(0.5), along, tol, None)?,
+        ];
         Some(Self {
-            origins,
-            probes: [probes(stock)?, probes(tool)?],
-            retained: [[false; 2]; 2],
+            operands,
+            incident: Incident::Line { origins, probes },
+            retained: Default::default(),
         })
     }
 
-    pub(super) fn pinches(
+    pub(super) fn circle(
+        operands: [usize; 2],
+        a: &SurfaceDef,
+        b: &SurfaceDef,
+        arc: CurveDef,
+    ) -> Self {
+        Self {
+            operands,
+            incident: Incident::Circle(Box::new(([a.clone(), b.clone()], arc))),
+            retained: Default::default(),
+        }
+    }
+
+    pub(super) fn mark_and_check_pinch(
         &mut self,
-        side: Side,
+        operand: usize,
         origin: usize,
         body: &Body,
         face: &Face,
         tol: Tolerance,
     ) -> Option<bool> {
-        let i = usize::from(side == Side::Right);
-        if self.origins[i] != origin {
+        let Some(i) = self.operands.iter().position(|&owner| owner == operand) else {
             return Some(false);
-        }
-        // Imprinting can separate the two probes into different cells.
-        let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
-        for (covered, uv) in self.retained[i].iter_mut().zip(self.probes[i]) {
-            *covered |= trim.contains_uv(uv);
-        }
-        Some(self.retained == [[true; 2]; 2])
+        };
+        let side = &mut self.retained[i];
+        let epsilon = match &self.incident {
+            Incident::Line { origins, probes } => {
+                if origins[i] != origin {
+                    return Some(false);
+                }
+                let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
+                for (spans, uv) in side.iter_mut().zip(probes[i]) {
+                    if trim.contains_uv(uv) {
+                        spans.push((0., 1.));
+                    }
+                }
+                0.
+            }
+            Incident::Circle(data) => {
+                let (surfaces, arc) = data.as_ref();
+                let surface = &surfaces[i];
+                if body.surface(face.surface)? != surface {
+                    return Some(false);
+                }
+                let CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius,
+                    span,
+                    ..
+                } = arc
+                else {
+                    return None;
+                };
+                let trim = crate::classify::PreparedFaceTrim::new(body, face, tol)?;
+                let path = pcurve::curve_on(surface, arc)?;
+                let stops = crate::face_split::contact_stops(body, face, &trim, &path, tol)?;
+                let epsilon = tol.linear() / (radius * span.abs());
+                for pair in stops.windows(2) {
+                    let (lo, hi) = (pair[0], pair[1]);
+                    if hi - lo <= epsilon {
+                        continue;
+                    }
+                    let t = (lo + hi) * 0.5;
+                    let along = normal.cross(arc.point_at(t) - *centre);
+                    for (spans, uv) in side.iter_mut().zip(probes(
+                        surface,
+                        path.point_at(t),
+                        along,
+                        tol,
+                        Some(&trim),
+                    )?) {
+                        if trim.contains_uv(uv) {
+                            spans.push((lo, hi));
+                        }
+                    }
+                }
+                epsilon
+            }
+        };
+        // A pinch requires all four sheets over the same stretch. Its first
+        // parameter must be the start of one of the retained spans.
+        let sides = self.retained.iter().flatten();
+        Some(sides.clone().flatten().any(|&(start, _)| {
+            sides.clone().all(|spans| {
+                spans
+                    .iter()
+                    .any(|&(lo, hi)| lo <= start && hi - start > epsilon)
+            })
+        }))
     }
 }
