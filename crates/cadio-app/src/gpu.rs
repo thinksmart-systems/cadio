@@ -28,13 +28,22 @@ pub mod ghost_preview;
 pub mod instanced;
 pub mod pathtrace;
 mod pathtrace_gbuffer;
+#[cfg(not(target_arch = "wasm32"))]
 mod pathtrace_hw;
 pub mod pathtrace_instancing;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pathtrace_oidn;
 pub(crate) mod pathtrace_present;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pathtrace_restir;
 pub mod pathtrace_svgf;
 pub mod pathtrace_unet;
+#[cfg(target_arch = "wasm32")]
+mod pathtrace_web_stubs;
+#[cfg(target_arch = "wasm32")]
+use pathtrace_web_stubs::pathtrace_hw;
+#[cfg(target_arch = "wasm32")]
+pub use pathtrace_web_stubs::{pathtrace_oidn, pathtrace_restir};
 pub mod pbr;
 mod pbr_presets;
 mod pbr_table;
@@ -691,11 +700,19 @@ pub fn requested_rt_denoiser_name() -> &'static str {
     pathtrace_oidn::requested_denoiser_name()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
+    // On `wasm32`, WebGPU adapter/device acquisition is asynchronous and owned by `nsh-gpu`;
+    // synchronous `pollster::block_on` cannot run on the browser main thread.
+    None
+}
+
 /// One device and queue for the process.
 ///
 /// A device costs tens of milliseconds to open, and a window, a test and a screenshot all want
 /// one. Opening it once means the second renderer is cheap; a machine without an adapter
 /// answers `None` once, and every caller keeps its fallback.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 fn shared_device() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
     static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =

@@ -115,6 +115,7 @@ pub struct StudioPathTracer {
     svgf: SvgfPipeline,
     restir: Option<RestirDiPipeline>,
     _fallback_direct_tex: wgpu::Texture,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fallback_direct_view: wgpu::TextureView,
     gbuffer_dirty: bool,
     use_gbuffer: bool,
@@ -1202,29 +1203,37 @@ impl StudioPathTracer {
             resource: self.pt_uniforms.as_entire_binding(),
         });
         let (layout, pipeline, materials_buf, tri_shade_buf) = if use_hw {
-            let (Some(hw_trace), Some(hw_scene)) = (&self.trace_hw, &self.hw_scene) else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = restir_view;
                 return;
-            };
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 2,
-                resource: hw_scene.instances_buf().as_entire_binding(),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 10,
-                resource: wgpu::BindingResource::TextureView(
-                    restir_view.unwrap_or(&self.fallback_direct_view),
-                ),
-            });
-            (
-                &hw_trace.bgl,
-                &hw_trace.pipeline,
-                hw_scene.materials(),
-                hw_scene.tri_shade(),
-            )
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let (Some(hw_trace), Some(hw_scene)) = (&self.trace_hw, &self.hw_scene) else {
+                    return;
+                };
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: hw_scene.instances_buf().as_entire_binding(),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(
+                        restir_view.unwrap_or(&self.fallback_direct_view),
+                    ),
+                });
+                (
+                    &hw_trace.bgl,
+                    &hw_trace.pipeline,
+                    hw_scene.materials(),
+                    hw_scene.tri_shade(),
+                )
+            }
         } else {
             let Some(ref bvh) = self.bvh else {
                 return;

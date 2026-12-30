@@ -7,6 +7,7 @@
 //! `alan` / `cadio agent ap --stdio` clients can mount `/mnt/cadio` concurrently.
 
 use std::cell::RefCell;
+#[cfg(any(unix, test))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(unix)]
@@ -708,7 +709,7 @@ pub(super) fn mount(
             if let Some(prompt) = pending_submit
                 && let Some(w) = slot.as_ref()
                 && w.cmd_tx
-                    .send_blocking(WorkerCommand::Submit { prompt, revision })
+                    .try_send(WorkerCommand::Submit { prompt, revision })
                     .is_err()
             {
                 *slot = None;
@@ -723,7 +724,7 @@ pub(super) fn mount(
         if pending_stop {
             let mut slot = worker.borrow_mut();
             if let Some(w) = slot.as_ref()
-                && w.cmd_tx.send_blocking(WorkerCommand::Stop).is_err()
+                && w.cmd_tx.try_send(WorkerCommand::Stop).is_err()
             {
                 *slot = None;
             }

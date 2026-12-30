@@ -91,6 +91,23 @@ wasm-check:
         -p cadio-model -p cadio-kernel -p cadio-design --no-default-features
     {{cargo}} test --offline --locked --profile ci -p cadio-design --no-default-features --test wasm_core_preview
 
+# Check that the full Cadio NSH + wgpu application shell compiles cleanly to wasm32-unknown-unknown.
+web-check:
+    @if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then \
+        echo "error: wasm32-unknown-unknown target is not installed (install with: rustup target add wasm32-unknown-unknown)" >&2; \
+        exit 1; \
+    fi
+    RUSTFLAGS="-D warnings" {{cargo}} check --offline --locked --target wasm32-unknown-unknown \
+        -p cadio-app --no-default-features --features nsh-web
+
+# Build the full Cadio NSH WebAssembly cdylib bundle (.wasm + nsh.js + bindgen glue + index.html).
+web-build out="website/public/app" profile="release":
+    @if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then \
+        echo "error: wasm32-unknown-unknown target is not installed (install with: rustup target add wasm32-unknown-unknown)" >&2; \
+        exit 1; \
+    fi
+    python3 scripts/build-web-nsh.py --out {{out}} --profile {{profile}}
+
 # Score the offline Blend Lab sections with per-attempt subprocess isolation and emit one JSON report.
 kernel-eval:
     #!/usr/bin/env bash

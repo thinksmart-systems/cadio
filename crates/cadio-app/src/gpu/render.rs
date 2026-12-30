@@ -287,6 +287,7 @@ impl Renderer {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn ensure_readback<'a>(
         &self,
         slot: &'a std::cell::RefCell<Option<wgpu::Buffer>>,
@@ -424,53 +425,60 @@ impl Renderer {
         texture: &wgpu::Texture,
         slot: &std::cell::RefCell<Option<wgpu::Buffer>>,
         label: &'static str,
-        mut encoder: wgpu::CommandEncoder,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut encoder: wgpu::CommandEncoder,
         mut on_chunk: impl FnMut(&[u8]),
     ) {
-        let unpadded = self.width * 4;
-        let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback = self.ensure_readback(
-            slot,
-            label,
-            u64::from(bytes_per_row) * u64::from(self.height),
-        );
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(self.height),
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (texture, slot, label, encoder, &mut on_chunk);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let unpadded = self.width * 4;
+            let bytes_per_row = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let readback = self.ensure_readback(
+                slot,
+                label,
+                u64::from(bytes_per_row) * u64::from(self.height),
+            );
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(encoder.finish()));
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if let Ok(mapped) = slice.get_mapped_range() {
-            if bytes_per_row == unpadded {
-                on_chunk(&mapped[..(unpadded * self.height) as usize]);
-            } else {
-                for row in 0..self.height as usize {
-                    let start = row * (bytes_per_row as usize);
-                    on_chunk(&mapped[start..start + unpadded as usize]);
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(self.height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit(Some(encoder.finish()));
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(mapped) = slice.get_mapped_range() {
+                if bytes_per_row == unpadded {
+                    on_chunk(&mapped[..(unpadded * self.height) as usize]);
+                } else {
+                    for row in 0..self.height as usize {
+                        let start = row * (bytes_per_row as usize);
+                        on_chunk(&mapped[start..start + unpadded as usize]);
+                    }
                 }
             }
+            readback.unmap();
         }
-        readback.unmap();
     }
 
     /// The size the target actually is, which is **not** always the size that was asked for: an adapter

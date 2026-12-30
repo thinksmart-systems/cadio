@@ -1,7 +1,7 @@
 //! Running a request: the part that is the same whether a window or no window owns the session.
 
+use crate::time::Instant;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use crate::session::{Registry, Session, UiSnapshot};
 
@@ -410,7 +410,7 @@ mod tests {
             &session,
             &request,
             session.revision(),
-            std::time::Instant::now(),
+            crate::time::Instant::now(),
             Response::ok(json!({})),
         );
         assert!(response.ok);

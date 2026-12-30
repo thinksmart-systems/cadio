@@ -69,13 +69,14 @@ pub(super) fn dispatch_pick_result(
     // snapshot's scene without deep-cloning `Session::scene()`.
     let edge = view.filter.allows(PickKind::Edge)
         && (hit.is_none() || !view.filter.allows(PickKind::Face))
-        && cadio_viewer::Pick::resolve(
+        && crate::session::resolve_pick_with_section(
             &geometry.flat_scene(),
             &view.camera,
             s.view().viewport(),
             cadio_viewer::Point2::new(x, y),
             PickFilter::Edges,
             6.0,
+            view.plane,
         )
         .is_some();
     if request.click && std::env::var_os("CADIO_TRACE_VIEW").is_some() {

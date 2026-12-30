@@ -1,5 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
 use cadio_app::distribution;
 
+#[cfg(not(target_arch = "wasm32"))]
 const TOP_USAGE: &str = "\
 usage: cadio [OPTIONS] [document.cadio|design.rs]
        cadio <COMMAND> [ARGS]
@@ -24,6 +26,10 @@ COMMANDS:
   merge-driver       Git 3-way merge driver for .cadio documents
   update             Check for or install Cadio updates";
 
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     cadio_app::trace::init_tracing();
     let mut args = std::env::args().skip(1);

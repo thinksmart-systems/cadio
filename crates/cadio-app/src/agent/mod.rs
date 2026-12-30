@@ -11,23 +11,32 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ap_fs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ap_server;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ap_wire;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod channel;
 pub mod host;
 pub mod journal;
 pub mod policy;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use ap_fs::{CadioApBackend, CadioApFs};
+#[cfg(not(target_arch = "wasm32"))]
 pub use ap_server::{AP_SOCKET_NAME, ApClient, ApServer};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 pub use ap_server::{ApRpc, ApServerHandle};
+#[cfg(not(target_arch = "wasm32"))]
 pub use channel::{Channel, Next};
 pub use host::{AgentCore, Decision, Host};
 pub use journal::{Entry, Journal};
 pub use policy::Policy;
+#[cfg(not(target_arch = "wasm32"))]
 pub use transport::{EndpointPath, LocalListener, LocalStream};
 
 /// One request on the channel.
@@ -325,6 +334,7 @@ pub struct AgentState {
 /// Rejects non-multiple-of-4 lengths, invalid alphabet bytes, non-terminal padding (`=` before
 /// the final 4-character quantum), lone `=` in position 2 without `=` in position 3, and
 /// non-zero unused pad bits.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     fn val(b: u8) -> Result<u8, String> {
         match b {

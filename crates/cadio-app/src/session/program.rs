@@ -468,7 +468,7 @@ fn atomic_write_with_mode(
             Err(err) => return Err(err),
         }
     }
-    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
+    let (Some(tmp_path), Some(file)) = (tmp_path, tmp_file) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "could not allocate unique temporary file for atomic write",
@@ -476,14 +476,16 @@ fn atomic_write_with_mode(
     };
 
     let write_res = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
-        if let Some(mode) = effective_mode {
-            use std::os::unix::fs::PermissionsExt as _;
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        {
+            let mut file = file;
+            #[cfg(unix)]
+            if let Some(mode) = effective_mode {
+                use std::os::unix::fs::PermissionsExt as _;
+                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            file.write_all(bytes)?;
+            file.sync_all()?;
         }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
         std::fs::rename(&tmp_path, path)?;
         Ok(())
     })();
@@ -578,8 +580,8 @@ pub fn remember(path: &str) {
 
 /// Remember a document in a given directory as opened now.
 pub fn remember_at(dir: &std::path::Path, path: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now = crate::time::SystemTime::now()
+        .duration_since(crate::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default();
     remember_at_time(dir, path, now);
@@ -604,18 +606,19 @@ pub fn remember_at_time(dir: &std::path::Path, path: &str, opened_at: u64) {
     if let Some(parent) = file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let Ok(mut log) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file)
-    else {
-        return;
-    };
-    // One write, one line: formatting first keeps the append atomic, so two
-    // documents opened at once cannot interleave into one mangled record.
-    let line = format!("{opened_at}\t{path}\n");
-    let _ = log.write_all(line.as_bytes());
-    drop(log);
+    {
+        let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+        else {
+            return;
+        };
+        // One write, one line: formatting first keeps the append atomic, so two
+        // documents opened at once cannot interleave into one mangled record.
+        let line = format!("{opened_at}\t{path}\n");
+        let _ = log.write_all(line.as_bytes());
+    }
     let lines = std::fs::read_to_string(&file)
         .map(|text| text.lines().count())
         .unwrap_or_default();

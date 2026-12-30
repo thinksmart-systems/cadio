@@ -39,6 +39,7 @@ mod placement;
 mod profiles;
 mod recipes;
 mod selection;
+pub(crate) use selection::resolve_pick_with_section;
 mod snapshot;
 use placement::compose_occurrence_placements;
 pub mod m4;

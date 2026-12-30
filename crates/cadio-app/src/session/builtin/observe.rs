@@ -939,6 +939,7 @@ fn lint_body_checks(
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn evaluate_connectivity_fast(
     session: &Session,
 ) -> Result<cadio_kernel::contact::ConnectivitySummary, String> {
@@ -1058,63 +1059,69 @@ pub(super) fn lint_session(
         .collect();
 
     let mut findings = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
     let validate_workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(placed_bodies.len());
+    #[cfg(target_arch = "wasm32")]
+    let validate_workers = 1usize;
     if validate_workers <= 1 {
         for (id, body) in &placed_bodies {
             lint_body_checks(id, body.as_ref(), params.min_wall, tolerance, &mut findings);
             super::observe_dfm::lint_body_dfm(id, body.as_ref(), &dfm, tolerance, &mut findings);
         }
     } else {
-        let cursor = std::sync::atomic::AtomicUsize::new(0);
-        let cursor_ref = &cursor;
-        let bodies_ref = &placed_bodies;
-        let min_wall = params.min_wall;
-        let dfm_ref = &dfm;
-        let mut per_body = Vec::new();
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(validate_workers);
-            for _ in 0..validate_workers {
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if idx >= bodies_ref.len() {
-                            break;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
+            let cursor_ref = &cursor;
+            let bodies_ref = &placed_bodies;
+            let min_wall = params.min_wall;
+            let dfm_ref = &dfm;
+            let mut per_body = Vec::new();
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(validate_workers);
+                for _ in 0..validate_workers {
+                    handles.push(s.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= bodies_ref.len() {
+                                break;
+                            }
+                            let (id, body) = &bodies_ref[idx];
+                            let mut body_findings = Vec::new();
+                            lint_body_checks(
+                                id,
+                                body.as_ref(),
+                                min_wall,
+                                tolerance,
+                                &mut body_findings,
+                            );
+                            super::observe_dfm::lint_body_dfm(
+                                id,
+                                body.as_ref(),
+                                dfm_ref,
+                                tolerance,
+                                &mut body_findings,
+                            );
+                            if !body_findings.is_empty() {
+                                local.push((idx, body_findings));
+                            }
                         }
-                        let (id, body) = &bodies_ref[idx];
-                        let mut body_findings = Vec::new();
-                        lint_body_checks(
-                            id,
-                            body.as_ref(),
-                            min_wall,
-                            tolerance,
-                            &mut body_findings,
-                        );
-                        super::observe_dfm::lint_body_dfm(
-                            id,
-                            body.as_ref(),
-                            dfm_ref,
-                            tolerance,
-                            &mut body_findings,
-                        );
-                        if !body_findings.is_empty() {
-                            local.push((idx, body_findings));
-                        }
-                    }
-                    local
-                }));
-            }
-            for handle in handles {
-                if let Ok(local) = handle.join() {
-                    per_body.extend(local);
+                        local
+                    }));
                 }
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        per_body.extend(local);
+                    }
+                }
+            });
+            per_body.sort_unstable_by_key(|(idx, _)| *idx);
+            for (_, body_findings) in per_body {
+                findings.extend(body_findings);
             }
-        });
-        per_body.sort_unstable_by_key(|(idx, _)| *idx);
-        for (_, body_findings) in per_body {
-            findings.extend(body_findings);
         }
     }
 

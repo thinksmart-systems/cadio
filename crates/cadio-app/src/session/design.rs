@@ -226,10 +226,14 @@ pub struct BuilderLock {
     identity: Option<(u64, u64)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const BUILDER_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+#[cfg(not(target_arch = "wasm32"))]
 const BUILDER_LOCK_UNREADABLE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_STALE_LOCK_REMOVALS: usize = 8;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lock_holder_is_dead(path: &Path) -> bool {
     let content = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -267,7 +271,7 @@ fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn is_pid_alive(_pid: u32) -> bool {
     true
 }
@@ -276,57 +280,65 @@ impl BuilderLock {
     /// The right to build in `target`, or `None` when the directory cannot be prepared — a builder
     /// that cannot lock still builds, it just cannot promise the artifact is still its own.
     pub fn take(target: &Path) -> Option<Self> {
-        use std::io::Write as _;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = target;
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write as _;
 
-        let beside = target.parent()?;
-        std::fs::create_dir_all(beside).ok()?;
-        let path = beside.join(".cadio-builder.lock");
-        let deadline = std::time::Instant::now() + BUILDER_LOCK_TIMEOUT;
-        let mut stale_removals = 0usize;
-        let mut last_probe = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(1))
-            .unwrap_or_else(std::time::Instant::now);
+            let beside = target.parent()?;
+            std::fs::create_dir_all(beside).ok()?;
+            let path = beside.join(".cadio-builder.lock");
+            let deadline = crate::time::Instant::now() + BUILDER_LOCK_TIMEOUT;
+            let mut stale_removals = 0usize;
+            let mut last_probe = crate::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or_else(crate::time::Instant::now);
 
-        loop {
-            let opened = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path);
-            match opened {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{}", std::process::id());
-                    let _ = file.sync_all();
-                    #[cfg(unix)]
-                    let identity = {
-                        use std::os::unix::fs::MetadataExt as _;
-                        file.metadata().ok().map(|m| (m.dev(), m.ino()))
-                    };
-                    return Some(Self {
-                        path,
+            loop {
+                let opened = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path);
+                match opened {
+                    Ok(mut file) => {
+                        let _ = writeln!(file, "{}", std::process::id());
+                        let _ = file.sync_all();
                         #[cfg(unix)]
-                        identity,
-                    });
-                }
-                Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
-                    // Fail immediately on permission/read-only/I/O errors instead of stalling or spinning.
-                    return None;
-                }
-                Err(_) => {
-                    let timed_out = std::time::Instant::now() >= deadline;
-                    let should_probe =
-                        timed_out || last_probe.elapsed() >= std::time::Duration::from_millis(100);
-                    if should_probe {
-                        last_probe = std::time::Instant::now();
-                        if timed_out || lock_holder_is_dead(&path) {
-                            if stale_removals >= MAX_STALE_LOCK_REMOVALS {
-                                return None;
-                            }
-                            stale_removals += 1;
-                            let _ = std::fs::remove_file(&path);
-                            continue;
-                        }
+                        let identity = {
+                            use std::os::unix::fs::MetadataExt as _;
+                            file.metadata().ok().map(|m| (m.dev(), m.ino()))
+                        };
+                        return Some(Self {
+                            path,
+                            #[cfg(unix)]
+                            identity,
+                        });
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
+                        // Fail immediately on permission/read-only/I/O errors instead of stalling or spinning.
+                        return None;
+                    }
+                    Err(_) => {
+                        let timed_out = crate::time::Instant::now() >= deadline;
+                        let should_probe = timed_out
+                            || last_probe.elapsed() >= std::time::Duration::from_millis(100);
+                        if should_probe {
+                            last_probe = crate::time::Instant::now();
+                            if timed_out || lock_holder_is_dead(&path) {
+                                if stale_removals >= MAX_STALE_LOCK_REMOVALS {
+                                    return None;
+                                }
+                                stale_removals += 1;
+                                let _ = std::fs::remove_file(&path);
+                                continue;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
                 }
             }
         }
@@ -624,7 +636,7 @@ mod builder_lock_tests {
         std::fs::create_dir_all(&ro_dir).expect("mkdir ro");
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o500)).expect("chmod");
 
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let locked = BuilderLock::take(&ro_dir.join("target"));
         let elapsed = started.elapsed();
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700)).expect("restore");
@@ -650,7 +662,7 @@ mod builder_lock_tests {
         let _ = child.wait();
         std::fs::write(&stale_lock, format!("{dead_pid}\n")).expect("write stale lock");
 
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let recovered = BuilderLock::take(&rw_dir.join("target")).expect("recover stale lock");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),

@@ -269,6 +269,7 @@ pub enum ShareWorkerEvent {
 pub struct ShareJobHandle {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<ShareProgress>>,
+    #[cfg(not(target_arch = "wasm32"))]
     join: Option<std::thread::JoinHandle<Result<ShareArtifact, ShareError>>>,
 }
 
@@ -292,7 +293,16 @@ impl ShareJobHandle {
     }
 
     /// Block until the background worker finishes and return its outcome.
-    pub fn join(mut self) -> Result<ShareArtifact, ShareError> {
+    pub fn join(
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut self,
+    ) -> Result<ShareArtifact, ShareError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(ShareError::Failed(
+                "background showcase render worker is unavailable on wasm32".to_owned(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         match self.join.take() {
             Some(handle) => match handle.join() {
                 Ok(outcome) => outcome,
@@ -365,43 +375,66 @@ pub fn spawn_share_job(
     cancel: Arc<AtomicBool>,
     events: Option<async_channel::Sender<ShareWorkerEvent>>,
 ) -> Result<ShareJobHandle, ShareError> {
-    let total = if preset == SharePreset::StudioRtStillPng {
-        1
-    } else {
-        config.frames.max(2)
-    };
-    let progress = Arc::new(Mutex::new(ShareProgress {
-        preset,
-        completed: 0,
-        total,
-        stage: "PREPARING",
-    }));
-    let progress_thread = progress.clone();
-    let cancel_thread = cancel.clone();
-    let handle = std::thread::Builder::new()
-        .name("cadio-share-render".to_owned())
-        .spawn(move || {
-            let outcome =
-                render_share_preset(&snapshot, preset, config, &cancel_thread, |update| {
-                    if let Ok(mut guard) = progress_thread.lock() {
-                        *guard = update.clone();
-                    }
-                    if let Some(tx) = &events {
-                        let _ = tx.try_send(ShareWorkerEvent::Progress(update));
-                    }
-                });
-            if let Some(tx) = &events {
-                let _ = tx.send_blocking(ShareWorkerEvent::Finished(outcome.clone()));
-            }
-            outcome
-        })
-        .map_err(|err| ShareError::Failed(format!("failed to spawn showcase worker: {err}")))?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (snapshot, preset, config, cancel, events);
+        Err(ShareError::Failed(
+            "background showcase thread rendering is only available on native desktop builds"
+                .to_owned(),
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let total = if preset == SharePreset::StudioRtStillPng {
+            1
+        } else {
+            config.frames.max(2)
+        };
+        let progress = Arc::new(Mutex::new(ShareProgress {
+            preset,
+            completed: 0,
+            total,
+            stage: "PREPARING",
+        }));
+        let progress_thread = progress.clone();
+        let cancel_thread = cancel.clone();
+        let handle = std::thread::Builder::new()
+            .name("cadio-share-render".to_owned())
+            .spawn(move || {
+                let outcome =
+                    render_share_preset(&snapshot, preset, config, &cancel_thread, |update| {
+                        if let Ok(mut guard) = progress_thread.lock() {
+                            *guard = update.clone();
+                        }
+                        if let Some(tx) = &events {
+                            let _ = tx.try_send(ShareWorkerEvent::Progress(update));
+                        }
+                    });
+                if let Some(tx) = &events {
+                    let _ = tx.send_blocking(ShareWorkerEvent::Finished(outcome.clone()));
+                }
+                outcome
+            })
+            .map_err(|err| ShareError::Failed(format!("failed to spawn showcase worker: {err}")))?;
 
-    Ok(ShareJobHandle {
-        cancel,
-        progress,
-        join: Some(handle),
-    })
+        Ok(ShareJobHandle {
+            cancel,
+            progress,
+            join: Some(handle),
+        })
+    }
+}
+
+fn encode_gif_frames(png_frames: &[Vec<u8>], fps: u16) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::eval_cli::gif::encode_png_frames_to_gif(png_frames, fps)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (png_frames, fps);
+        Err("GIF showcase encoding is only available on native desktop builds".to_owned())
+    }
 }
 
 /// Execute `preset` offscreen against `snapshot` without touching any live session.
@@ -550,8 +583,7 @@ fn render_turntable_gif(
         total: frames,
         stage: "ENCODING",
     });
-    let bytes = crate::eval_cli::gif::encode_png_frames_to_gif(&png_frames, fps)
-        .map_err(ShareError::Failed)?;
+    let bytes = encode_gif_frames(&png_frames, fps).map_err(ShareError::Failed)?;
     Ok(ShareArtifact {
         preset: SharePreset::TurntableGif,
         bytes,
@@ -708,8 +740,7 @@ fn render_motion_sweep_gif(
         total: frames * 2,
         stage: "ENCODING",
     });
-    let bytes = crate::eval_cli::gif::encode_png_frames_to_gif(&png_frames, fps)
-        .map_err(ShareError::Failed)?;
+    let bytes = encode_gif_frames(&png_frames, fps).map_err(ShareError::Failed)?;
     Ok(ShareArtifact {
         preset: SharePreset::MotionSweepGif,
         bytes,
@@ -789,8 +820,7 @@ fn render_section_cutaway_gif(
         total: frames,
         stage: "ENCODING",
     });
-    let bytes = crate::eval_cli::gif::encode_png_frames_to_gif(&png_frames, fps)
-        .map_err(ShareError::Failed)?;
+    let bytes = encode_gif_frames(&png_frames, fps).map_err(ShareError::Failed)?;
     Ok(ShareArtifact {
         preset: SharePreset::SectionCutawayGif,
         bytes,

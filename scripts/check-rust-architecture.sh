@@ -245,9 +245,14 @@ ui_gpu_crates = (
     "nsh-platform-macos",
     "nsh-platform-linux",
     "nsh-platform-windows",
+    "nsh-platform-web",
     "nsh-ui-sdk",
     "nsh-ui-agent",
     "nsh-ui-behaviors",
+    "wasm-bindgen",
+    "web-sys",
+    "js-sys",
+    "web-time",
 )
 for core_crate in core_crates:
     check_forbidden_deps(core_crate, ui_gpu_crates)

@@ -32,6 +32,7 @@ pub(in crate::shell_nsh) mod direct_gizmo;
 pub(in crate::shell_nsh) mod joint_gizmo;
 mod pin;
 mod studio_rt;
+#[cfg(not(target_arch = "wasm32"))]
 mod studio_rt_offload;
 mod surface_diagnostics;
 pub(in crate::shell_nsh) mod tag_input;
@@ -417,7 +418,7 @@ impl ModelRenderer {
         };
         let (width, height) = (frame.width(), frame.height());
         let renderer = self.renderer.get_or_insert_with(|| {
-            let started = std::time::Instant::now();
+            let started = crate::time::Instant::now();
             let r = gpu::Renderer::on_device(frame.device(), frame.queue(), width, height);
             if std::env::var_os("CADIO_TRACE_VIEW").is_some() {
                 let _ = std::io::Write::write_fmt(
@@ -660,7 +661,7 @@ impl Interaction {
             return;
         }
         let pin_mode = self.state.borrow().pin_mode();
-        if !self.ready.get_untracked() {
+        if cfg!(target_arch = "wasm32") || !self.ready.get_untracked() {
             if pin_mode && click {
                 let _ = self.state.borrow_mut().pin_at_viewport(point);
                 self.changed.update(|n| *n = n.wrapping_add(1));

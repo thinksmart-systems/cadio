@@ -504,10 +504,15 @@ pub(super) fn links(commands: &mut Vec<Command>) {
             Group::Document,
             None,
             |ctx, params| {
-                let made = ctx
-                    .session
-                    .import_assembly(&params.path)
-                    .map_err(CommandError::Refused)?;
+                let made = if let Some(text) = params.text.as_deref() {
+                    ctx.session
+                        .import_assembly_text(&params.path, text)
+                        .map_err(CommandError::Refused)?
+                } else {
+                    ctx.session
+                        .import_assembly(&params.path)
+                        .map_err(CommandError::Refused)?
+                };
                 // The instances are what the file placed; the definition is the part they refer to,
                 // counted once by the bill rather than per instance.
                 let placed = made.iter().filter(|f| f.occurrence().is_some());

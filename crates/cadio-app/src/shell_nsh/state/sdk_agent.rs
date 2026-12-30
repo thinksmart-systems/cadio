@@ -242,7 +242,7 @@ impl Workbench {
         request: Request,
     ) -> Response {
         let before = self.session().revision();
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let origin = (
             self.active_tab_id(),
             self.tabs[self.active].document_generation,
@@ -309,7 +309,7 @@ pub fn answer_agent_with_sdk(
         let mut guard = ui.borrow_mut();
         let w = &mut *guard;
         let before = w.session().revision();
-        let started = std::time::Instant::now();
+        let started = crate::time::Instant::now();
         let active = w.active;
         let origin = (w.active_tab_id(), w.tabs[active].document_generation);
         let parameters = restore::Restore::capture(&request, w.session());

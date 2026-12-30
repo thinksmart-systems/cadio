@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CADIO — Web Workbench (NSH + WebGPU)</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #141517;
+      color: #e4e6ea;
+      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      html, body {
+        background: #f4f2ea;
+        color: #181917;
+      }
+    }
+    #app {
+      position: fixed;
+      inset: 0;
+    }
+    #status {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 24px;
+      text-align: center;
+      letter-spacing: 0.02em;
+    }
+    #status code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(128, 128, 128, 0.16);
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="status">Loading CADIO WebAssembly workbench…</div>
+  <input id="cadio-file-input" type="file" accept=".cadio,.step,.stp,.rs" hidden>
+  <script type="module">
+    const status = document.getElementById("status");
+    const fileInput = document.getElementById("cadio-file-input");
+
+    function triggerDownload({ filename, mime, encoding, data }) {
+      let blob;
+      if (encoding === "base64") {
+        const binary = atob(data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        blob = new Blob([bytes], { type: mime || "application/octet-stream" });
+      } else {
+        blob = new Blob([data], { type: mime || "text/plain;charset=utf-8" });
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename || "cadio_model.cadio";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function boot() {
+      let createPlayer;
+      try {
+        ({ createPlayer } = await import("./nsh.js"));
+      } catch {
+        status.innerHTML =
+          '<div>CADIO WebAssembly bundle has not been staged yet.</div>' +
+          '<div>Run <code>just web-build</code> to build <code>cadio_app.wasm</code>, <code>nsh.js</code>, and <code>nsh-bindgen.js</code>.</div>';
+        return;
+      }
+
+      const params = new URLSearchParams(location.search);
+      const theme = params.get("theme");
+      const options = {
+        idiom: "desktop",
+        dialogs: "viewport",
+        wasm: "./cadio_app.wasm",
+        glue: "./nsh-bindgen.js",
+        host: {
+          post(name, args) {
+            if (name === "cadio.download" && args) {
+              triggerDownload(args);
+            } else if (name === "cadio.request_open") {
+              fileInput.accept = args?.accept || ".cadio,.step,.stp,.rs";
+              fileInput.value = "";
+              fileInput.click();
+            } else if (name === "cadio.ready") {
+              const example = params.get("example");
+              if (example && window.cadioPlayer) {
+                window.cadioPlayer.hostEvent("cadio.open_example", { id: example });
+              }
+            }
+          },
+        },
+        onError(message) {
+          console.error("[cadio-web]", message);
+        },
+      };
+      if (theme === "dark" || theme === "light") {
+        options.dark = theme === "dark";
+      }
+
+      try {
+        const player = await createPlayer(document.getElementById("app"), options);
+        window.cadioPlayer = player;
+        fileInput.addEventListener("change", async () => {
+          const file = fileInput.files?.[0];
+          if (!file) return;
+          const text = await file.text();
+          player.hostEvent("cadio.open_text", { filename: file.name, text });
+        });
+        status.style.display = "none";
+        player.runRust();
+      } catch (err) {
+        status.textContent = `Failed to start CADIO WebAssembly workbench: ${err?.message ?? err}`;
+        status.style.display = "";
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

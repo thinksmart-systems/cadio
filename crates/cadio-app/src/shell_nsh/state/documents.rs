@@ -53,6 +53,135 @@ impl Workbench {
         }
     }
 
+    /// True when the active tab is blank and has no edits, history, active task, or open sketch,
+    /// matching desktop `Workbench::open_tab`'s fresh-tab replacement check.
+    pub(super) fn active_tab_is_fresh(&self) -> bool {
+        let s = self.session();
+        s.path().is_none()
+            && !s.is_dirty()
+            && s.features().is_empty()
+            && s.undo_depth() == 0
+            && s.redo_depth() == 0
+            && s.pending().is_none()
+            && self.task.is_none()
+            && !self.sketch_open()
+            && self.panels().source_draft.is_none()
+            && !self.source().rust_dirty
+    }
+
+    /// Install a freshly loaded `Session` into the active tab when it is blank, or open a new tab
+    /// so any edited document and undo history in the active tab are preserved untouched.
+    fn install_opened_session(&mut self, candidate: Session, activate_motor: bool) {
+        if self.active_tab_is_fresh() {
+            self.dismiss();
+            let tab = &mut self.tabs[self.active];
+            tab.rebuild = None;
+            tab.reports = Default::default();
+            tab.session = candidate;
+            tab.panels.motor = activate_motor;
+            tab.panels.pin_mode = false;
+            tab.pin = Default::default();
+            tab.document_generation = tab.document_generation.wrapping_add(1);
+        } else {
+            self.add_tab(candidate);
+            self.tabs[self.active].panels.motor = activate_motor;
+        }
+        if self.session().authored_rust_source().is_some() {
+            self.tabs[self.active].source.mode = builtin::SourceMode::Rust;
+        }
+        self.tabs[self.active].fit_pending = true;
+        self.start = false;
+        if activate_motor {
+            self.select_bore();
+        }
+        self.fit_open_document();
+    }
+
+    /// Load a STEP part or assembly directly from UTF-8 text without touching the host filesystem.
+    ///
+    /// Runs through recorded registry commands (`doc.import_step` / `doc.import_assembly` with
+    /// inline `text`) so `.cadio` downloads retain replayable geometry, and opens a new tab when
+    /// the active document is not fresh so unsaved edits are never silently discarded.
+    pub(in crate::shell_nsh) fn open_step_text(
+        &mut self,
+        label: &str,
+        text: &str,
+    ) -> Result<(), CommandError> {
+        let mut candidate = Session::new();
+        let params = json!({ "path": label, "text": text });
+        let snapshot = self.command_snapshot();
+        match self
+            .registry
+            .call("doc.import_step", params.clone(), &mut candidate, &snapshot)
+        {
+            Ok(_) => {}
+            Err(_)
+                if matches!(
+                    cadio_exchange::step::parse_step_with_report(text),
+                    Err(cadio_exchange::StepError::IsAssembly)
+                ) =>
+            {
+                let mut asm_candidate = Session::new();
+                self.registry
+                    .call("doc.import_assembly", params, &mut asm_candidate, &snapshot)?;
+                candidate = asm_candidate;
+            }
+            Err(error) => return Err(error),
+        }
+        let stem = Path::new(label)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Imported STEP");
+        candidate.set_name(stem.to_owned());
+        self.install_opened_session(candidate, false);
+        Ok(())
+    }
+
+    /// Load a `.cadio` document from UTF-8 text without touching the host filesystem, preserving
+    /// any non-fresh active document in its own tab.
+    pub(in crate::shell_nsh) fn open_cadio_text(&mut self, text: &str) -> Result<(), CommandError> {
+        let mut candidate = Session::new();
+        let snapshot = self.command_snapshot();
+        self.registry.call(
+            "doc.load_text",
+            json!({ "text": text }),
+            &mut candidate,
+            &snapshot,
+        )?;
+        let activate_motor =
+            self.start && text == include_str!("../../../../../examples/gallery/motor_plate.cadio");
+        self.install_opened_session(candidate, activate_motor);
+        Ok(())
+    }
+
+    /// Evaluate a `.rs` CAD design source from memory without touching the host filesystem,
+    /// preserving any non-fresh active document in its own tab.
+    pub(in crate::shell_nsh) fn open_rust_text(
+        &mut self,
+        label: &str,
+        source: &str,
+    ) -> Result<(), CommandError> {
+        let mut candidate = Session::new();
+        let snapshot = self.command_snapshot();
+        self.registry.call(
+            "doc.apply_rust_dsl",
+            json!({ "source": source }),
+            &mut candidate,
+            &snapshot,
+        )?;
+        if candidate.name().trim().is_empty() || candidate.name() == "Untitled" {
+            let stem = Path::new(label)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Design");
+            candidate.set_name(stem.to_owned());
+        }
+        self.install_opened_session(candidate, false);
+        Ok(())
+    }
+
     pub(in crate::shell_nsh) fn document_origin(&self) -> (u64, u64) {
         (
             self.active_tab_id(),
@@ -95,6 +224,26 @@ impl Workbench {
             });
             return Ok(done(json!({"choose_path":true})));
         }
+        #[cfg(target_arch = "wasm32")]
+        if policy.is_none() {
+            if let Some(outcome) = super::super::web::try_web_export_command(self, id, &params) {
+                let payload = outcome?;
+                super::super::web::emit_download(&payload);
+                return Ok(done(json!({
+                    "download": true,
+                    "filename": payload.filename,
+                    "mime": payload.mime,
+                    "bytes": payload.byte_len,
+                })));
+            }
+            if id == "ui.task"
+                && params.get("command").and_then(Value::as_str) == Some("doc.import_step")
+            {
+                super::super::web::request_browser_open();
+                self.status = "Select a .cadio, .step, .stp, or .rs file to open".to_owned();
+                return Ok(done(json!({ "choose_file": true })));
+            }
+        }
         if id == "ui.close_tab" {
             let p: CloseTabParams = parsed(params.clone())?;
             let index = p.index.unwrap_or(self.active);
@@ -115,6 +264,7 @@ impl Workbench {
     }
 
     /// A path chosen for one document can never save a replacement.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::shell_nsh) fn save_at(
         &mut self,
         target: SaveTarget,

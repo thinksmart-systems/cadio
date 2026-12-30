@@ -79,7 +79,7 @@ pub(super) fn file_label(path: &Path) -> String {
 
 /// One definition a linked file contributes: its identity inside that file, the name a tree shows,
 /// and the body shared by its occurrences.
-pub(super) struct LinkedDefinition {
+pub(crate) struct LinkedDefinition {
     pub id: String,
     pub name: String,
     pub body: Arc<Body>,
@@ -91,7 +91,7 @@ pub(super) struct LinkedDefinition {
 /// file stated instead of re-deriving it from geometry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct LinkedPart {
+pub(crate) struct LinkedPart {
     pub parents: Vec<cadio_model::AssemblyFrame>,
     pub member: Vec<String>,
     pub definition: String,
@@ -170,8 +170,8 @@ pub(super) fn placement_of(feature: &Feature) -> Option<LinkPlacement> {
 }
 
 /// What one linked file states.
-pub(super) struct LoadedFile {
-    pub inputs: Vec<super::imports::Input>,
+pub(crate) struct LoadedFile {
+    pub(super) inputs: Vec<super::imports::Input>,
     pub definitions: Vec<LinkedDefinition>,
     pub parts: Vec<LinkedPart>,
 }
@@ -494,7 +494,7 @@ pub(super) fn try_placed_body<'a>(
 }
 
 /// Resolve the evaluated occurrence graph once, for both linked documents and STEP export.
-pub(super) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile, String> {
+pub(crate) fn document_parts(child: &Session, prefix: &str) -> Result<LoadedFile, String> {
     let mut definitions = Vec::new();
     let mut parts = Vec::new();
     let referenced: std::collections::BTreeSet<_> = child

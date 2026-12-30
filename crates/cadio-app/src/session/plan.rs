@@ -4,7 +4,7 @@
 //! by the registry. A step that fails stops the run and is reported with its
 //! index, so a caller can see exactly where the plan stopped.
 
-use std::time::Instant;
+use crate::time::Instant;
 
 use cadio_model::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
