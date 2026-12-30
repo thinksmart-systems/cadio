@@ -375,6 +375,7 @@ def _find_central_cylinder(body_facts: dict[str, Any], kind: str) -> dict[str, A
 
 
 def _find_bolt_holes(body_facts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the 4 perimeter M5 bolt holes sorted deterministically by angle (0, 90, 180, 270 deg)."""
     holes = [
         cyl
         for cyl in body_facts["cylinders"]
@@ -385,7 +386,31 @@ def _find_bolt_holes(body_facts: dict[str, Any]) -> list[dict[str, Any]]:
         raise RuntimeError(
             f"expected 4 perimeter bolt holes on {body_facts['id']}, found {len(holes)}"
         )
-    return holes
+
+    def _angle_key(hole: dict[str, Any]) -> float:
+        ang = math.atan2(float(hole["center"][1]), float(hole["center"][0]))
+        if ang < -1e-6:
+            ang += 2.0 * math.pi
+        return ang
+
+    return sorted(holes, key=_angle_key)
+
+
+def _hole_cardinal_label(idx: int, rel_x: float, rel_y: float) -> str:
+    if abs(rel_x) >= abs(rel_y):
+        quad = "+X" if rel_x >= 0.0 else "-X"
+    else:
+        quad = "+Y" if rel_y >= 0.0 else "-Y"
+    return f"H{idx} ({quad})"
+
+
+def _checked_uniform_diameter(holes: list[dict[str, Any]], body_id: str) -> float:
+    diameters = [float(h["diameter"]) for h in holes]
+    if max(diameters) - min(diameters) > 1e-4:
+        raise RuntimeError(
+            f"{body_id}: non-uniform M5 bolt-hole diameters detected: {diameters}"
+        )
+    return diameters[0]
 
 
 def _find_contact_gap(contacts: list[dict[str, Any]], a: str, b: str) -> float:
@@ -474,19 +499,19 @@ def build_inspection_plan(
     f38 = facts_by_id["f38"]
 
     shaft_od = float(_find_central_cylinder(f34, "boss")["diameter"])
-    flange_bore = float(_find_central_cylinder(f37, "bore")["diameter"])
-    reducer_bore = float(_find_central_cylinder(f36, "bore")["diameter"])
-    bracket_bore = float(_find_central_cylinder(f35, "bore")["diameter"])
+    flange_bore_cyl = _find_central_cylinder(f37, "bore")
+    reducer_bore_cyl = _find_central_cylinder(f36, "bore")
+    bracket_bore_cyl = _find_central_cylinder(f35, "bore")
+    flange_bore = float(flange_bore_cyl["diameter"])
+    reducer_bore = float(reducer_bore_cyl["diameter"])
+    bracket_bore = float(bracket_bore_cyl["diameter"])
 
     f35_holes = _find_bolt_holes(f35)
     f36_holes = _find_bolt_holes(f36)
     f37_holes = _find_bolt_holes(f37)
-    f35_hole_d = sum(float(h["diameter"]) for h in f35_holes) / 4.0
-    f36_hole_d = sum(float(h["diameter"]) for h in f36_holes) / 4.0
-    f37_hole_d = sum(float(h["diameter"]) for h in f37_holes) / 4.0
-    f35_bcd = 2.0 * sum(math.hypot(h["center"][0], h["center"][1]) for h in f35_holes) / 4.0
-    f36_bcd = 2.0 * sum(math.hypot(h["center"][0], h["center"][1]) for h in f36_holes) / 4.0
-    f37_bcd = 2.0 * sum(math.hypot(h["center"][0], h["center"][1]) for h in f37_holes) / 4.0
+    f35_hole_d = _checked_uniform_diameter(f35_holes, "f35")
+    f36_hole_d = _checked_uniform_diameter(f36_holes, "f36")
+    f37_hole_d = _checked_uniform_diameter(f37_holes, "f37")
 
     motor_od = float(_find_central_cylinder(f33, "boss")["diameter"])
     bracket_w = float(f35["bounds"][1][0] - f35["bounds"][0][0])
@@ -710,46 +735,8 @@ def build_inspection_plan(
             "Bore gauge / CMM",
             "observe.facts:f38.cylinders[bore].diameter",
         ),
-        # Bolt circle diameters (tight CNC positional tolerance for M5 clearance assembly)
-        _make_check(
-            "CTQ-15",
-            "bolt_circle",
-            "f35",
-            "Mounting bracket 4x M5 bolt circle diameter",
-            "mm",
-            f35_bcd,
-            -0.05,
-            0.05,
-            "CNC positional ±0.05 mm (M5 in Ø5.20 clearance)",
-            "CMM",
-            "observe.facts:f35.cylinders[bolt_holes].pcd",
-        ),
-        _make_check(
-            "CTQ-16",
-            "bolt_circle",
-            "f36",
-            "Reducer housing 4x M5 bolt circle diameter",
-            "mm",
-            f36_bcd,
-            -0.05,
-            0.05,
-            "CNC positional ±0.05 mm (M5 in Ø5.20 clearance)",
-            "CMM",
-            "observe.facts:f36.cylinders[bolt_holes].pcd",
-        ),
-        _make_check(
-            "CTQ-17",
-            "bolt_circle",
-            "f37",
-            "Output flange 4x M5 bolt circle diameter",
-            "mm",
-            f37_bcd,
-            -0.05,
-            0.05,
-            "CNC positional ±0.05 mm (M5 in Ø5.20 clearance)",
-            "CMM",
-            "observe.facts:f37.cylinders[bolt_holes].pcd",
-        ),
+        # Per-hole datum-referenced (X, Y) coordinates relative to central bore Datum A
+        # (populated immediately below alongside cylindrical true-position `position_groups`).
         # Functional radial clearances
         _make_check(
             "CTQ-18",
@@ -910,6 +897,80 @@ def build_inspection_plan(
         ),
     ]
 
+    # 2b. Per-hole datum-referenced bolt-pattern position checks (12 holes x 2 axes = 24 checks)
+    # plus ASME Y14.5 / ISO 1101 cylindrical true-position groups (⌖ Ø0.10 | A) so tangential
+    # displacement or opposing radial errors can never cancel in an average radius.
+    pos_tol_dia_mm = 0.10
+    pos_axis_half_mm = pos_tol_dia_mm * 0.5
+    position_groups: list[dict[str, Any]] = []
+    hole_position_checks: list[dict[str, Any]] = []
+    for part_id, part_label, datum_bore, holes in (
+        ("f35", "Mounting bracket", bracket_bore_cyl, f35_holes),
+        ("f36", "Reducer housing", reducer_bore_cyl, f36_holes),
+        ("f37", "Output flange", flange_bore_cyl, f37_holes),
+    ):
+        datum_x = float(datum_bore["center"][0])
+        datum_y = float(datum_bore["center"][1])
+        part_tag = part_id.upper()
+        for h_idx, hole in enumerate(holes, start=1):
+            rel_x = float(hole["center"][0]) - datum_x
+            rel_y = float(hole["center"][1]) - datum_y
+            hole_label = _hole_cardinal_label(h_idx, rel_x, rel_y)
+            x_cid = f"POS-{part_tag}-H{h_idx}-X"
+            y_cid = f"POS-{part_tag}-H{h_idx}-Y"
+            tp_id = f"TP-{part_tag}-H{h_idx}"
+            hole_position_checks.append(
+                _make_check(
+                    x_cid,
+                    "hole_position",
+                    part_id,
+                    f"{part_label} M5 bolt {hole_label} X rel. Datum A",
+                    "mm",
+                    rel_x,
+                    -pos_axis_half_mm,
+                    pos_axis_half_mm,
+                    f"Datum A ±{pos_axis_half_mm:.3f} mm (⌖ Ø{pos_tol_dia_mm:.2f} | A)",
+                    "CMM",
+                    f"observe.facts:{part_id}.cylinders[bolt_hole_{h_idx}].center.x - datum_a.x",
+                )
+            )
+            hole_position_checks.append(
+                _make_check(
+                    y_cid,
+                    "hole_position",
+                    part_id,
+                    f"{part_label} M5 bolt {hole_label} Y rel. Datum A",
+                    "mm",
+                    rel_y,
+                    -pos_axis_half_mm,
+                    pos_axis_half_mm,
+                    f"Datum A ±{pos_axis_half_mm:.3f} mm (⌖ Ø{pos_tol_dia_mm:.2f} | A)",
+                    "CMM",
+                    f"observe.facts:{part_id}.cylinders[bolt_hole_{h_idx}].center.y - datum_a.y",
+                )
+            )
+            position_groups.append(
+                {
+                    "position_id": tp_id,
+                    "part_id": part_id,
+                    "hole_label": hole_label,
+                    "datum": "A (central bore axis)",
+                    "x_check_id": x_cid,
+                    "y_check_id": y_cid,
+                    "nominal_x_mm": round(rel_x, 6),
+                    "nominal_y_mm": round(rel_y, 6),
+                    "pos_tolerance_dia_mm": pos_tol_dia_mm,
+                    "tolerance_spec": (
+                        f"⌖ Ø{pos_tol_dia_mm:.2f} | A "
+                        f"(2*sqrt(dx^2+dy^2) <= {pos_tol_dia_mm:.4f} mm)"
+                    ),
+                }
+            )
+
+    # Insert per-hole position checks right after CTQ-14 (before functional clearances).
+    insert_at = next(i for i, c in enumerate(checks) if c["check_id"] == "CTQ-18")
+    checks[insert_at:insert_at] = hole_position_checks
+
     # 3. Digital-scale mass checks (g) for every part, machined aluminum sub-kit, and assembly.
     for idx, (part, mpart) in enumerate(zip(PARTS, mass_parts), start=1):
         vol_total = float(bom_by_def[part.definition_id]["volume"])
@@ -994,7 +1055,7 @@ def build_inspection_plan(
             "general_linear": "ISO 2768-m",
             "shaft_fit": "ISO 286-2 g6",
             "flange_bore_fit": "ISO 286-2 H7",
-            "bolt_circle_position": "CNC positional ±0.05 mm (enforces M5x34 in Ø5.20 clearance assembly)",
+            "bolt_hole_true_position": "ASME Y14.5 / ISO 1101 ⌖ Ø0.10 | A per hole (individual X/Y rel. central bore Datum A, enforces M5x34 in Ø5.20 clearance assembly)",
             "mass_tolerance_pct": {
                 "cnc_machined": 2.0,
                 "acrylic_and_fasteners": 3.0,
@@ -1014,6 +1075,7 @@ def build_inspection_plan(
             "total_assembly_volume_mm3": round(total_volume_mm3, 6),
             "total_assembly_mass_g": round(total_mass_g, 4),
         },
+        "position_groups": position_groups,
         "checks": checks,
     }
 
@@ -1048,7 +1110,9 @@ def write_cmm_template_csv(plan: dict[str, Any], csv_path: Path) -> None:
             )
 
 
-def _select_cam_faces(faces: list[dict[str, Any]], body_id: str) -> tuple[int, float, float, list[int]]:
+def _select_cam_faces(
+    faces: list[dict[str, Any]], body_id: str
+) -> tuple[int, float, float, list[int], int, float]:
     top_planes = [
         f
         for f in faces
@@ -1071,7 +1135,35 @@ def _select_cam_faces(faces: list[dict[str, Any]], body_id: str) -> tuple[int, f
         raise RuntimeError(
             f"expected 4 M5 bolt-hole faces on {body_id}, found {len(bolt_holes)}: {bolt_holes}"
         )
-    return int(top_face["face_id"]), z_top, z_bot, bolt_holes
+
+    centered_cyls = [
+        f
+        for f in faces
+        if f["surface"] == "cylinder"
+        and abs(0.5 * (float(f["bbox"][0][0]) + float(f["bbox"][1][0]))) < 1e-3
+        and abs(0.5 * (float(f["bbox"][0][1]) + float(f["bbox"][1][1]))) < 1e-3
+    ]
+    if not centered_cyls:
+        raise RuntimeError(f"no coaxial central bore face found on {body_id}")
+    central_bore = min(
+        centered_cyls,
+        key=lambda f: float(f["bbox"][1][0]) - float(f["bbox"][0][0]),
+    )
+    central_bore_d = round(
+        float(central_bore["bbox"][1][0]) - float(central_bore["bbox"][0][0]), 4
+    )
+    if central_bore_d < 8.0 or central_bore_d > 30.0:
+        raise RuntimeError(
+            f"unexpected central bore diameter {central_bore_d} mm on {body_id}"
+        )
+    return (
+        int(top_face["face_id"]),
+        z_top,
+        z_bot,
+        bolt_holes,
+        int(central_bore["face_id"]),
+        central_bore_d,
+    )
 
 
 def _generate_cnc_gcode_for_part(
@@ -1086,8 +1178,16 @@ def _generate_cnc_gcode_for_part(
 ) -> dict[str, Any]:
     if part.program_number is None:
         raise ValueError(f"{part.part_id} missing CAM program_number")
-    top_face_id, z_top, z_bot, bolt_holes = _select_cam_faces(faces, part.part_id)
+    (
+        top_face_id,
+        z_top,
+        z_bot,
+        bolt_holes,
+        central_bore_face_id,
+        central_bore_d,
+    ) = _select_cam_faces(faces, part.part_id)
     depth = round(z_top - z_bot, 6)
+    is_h7_bore = part.part_id == "f37"
 
     flat_tool = {
         "tool_number": 1,
@@ -1099,7 +1199,7 @@ def _generate_cnc_gcode_for_part(
         "feed_mm_min": 800.0,
         "plunge_mm_min": 250.0,
     }
-    drill_tool = {
+    bolt_drill_tool = {
         "tool_number": 2,
         "kind": "drill",
         "diameter_mm": 5.2,
@@ -1109,8 +1209,25 @@ def _generate_cnc_gcode_for_part(
         "feed_mm_min": 220.0,
         "plunge_mm_min": 220.0,
     }
+    pilot_dia = round(central_bore_d * 0.5, 2)
+    pilot_drill_tool = {
+        "tool_number": 3,
+        "kind": "drill",
+        "diameter_mm": pilot_dia,
+        "flute_length_mm": 40.0,
+        "corner_radius_mm": 0.0,
+        "spindle_rpm": 3200.0,
+        "feed_mm_min": 200.0,
+        "plunge_mm_min": 200.0,
+    }
 
-    steps = [
+    tool_table: list[dict[str, Any]] = [
+        {"tool_number": 1, "diameter_mm": 6.0, "kind": "flat_end_mill", "role": "Top facing & outer 2.5D contour"},
+        {"tool_number": 2, "diameter_mm": 5.2, "kind": "drill", "role": "4x M5 clearance bolt holes (G83)"},
+        {"tool_number": 3, "diameter_mm": pilot_dia, "kind": "drill", "role": f"Central bore pilot peck drill (G83, Ø{pilot_dia:.2f} mm)"},
+    ]
+
+    steps: list[dict[str, Any]] = [
         {"id": "doc.open", "params": {"path": str(source_path.resolve())}},
         {"id": "doc.activate_configuration", "params": {"name": configuration}},
         {
@@ -1150,7 +1267,7 @@ def _generate_cnc_gcode_for_part(
             "params": {
                 "body_id": part.part_id,
                 "name": f"{part.part_id} 4x M5 Bolt Holes",
-                "tool": drill_tool,
+                "tool": bolt_drill_tool,
                 "safe_z_mm": 10.0,
                 "operation": {
                     "kind": "drill_cycle",
@@ -1160,7 +1277,137 @@ def _generate_cnc_gcode_for_part(
                 },
             },
         },
-        {"id": "observe.cam_verify", "params": {}},
+        {
+            "id": "doc.generate_toolpath",
+            "params": {
+                "body_id": part.part_id,
+                "name": f"{part.part_id} Central Bore Pilot",
+                "tool": pilot_drill_tool,
+                "safe_z_mm": 10.0,
+                "operation": {
+                    "kind": "drill_cycle",
+                    "hole_face_ids": [central_bore_face_id],
+                    "peck_depth_mm": 4.0,
+                    "retract_z_mm": round(z_top + 5.0, 6),
+                },
+            },
+        },
+    ]
+
+    if is_h7_bore:
+        # Output flange central slip-fit bore (CTQ-02, ISO 286-2 H7 +0.000/+0.018 mm):
+        # pre-ream drill leaves 0.20 mm/side stock, followed by straight-feed G81 H7 chucking reamer.
+        preream_dia = round(central_bore_d - 0.4, 2)
+        preream_tool = {
+            "tool_number": 4,
+            "kind": "drill",
+            "diameter_mm": preream_dia,
+            "flute_length_mm": 40.0,
+            "corner_radius_mm": 0.0,
+            "spindle_rpm": 2200.0,
+            "feed_mm_min": 160.0,
+            "plunge_mm_min": 160.0,
+        }
+        reamer_tool = {
+            "tool_number": 5,
+            "kind": "drill",
+            "diameter_mm": central_bore_d,
+            "flute_length_mm": 40.0,
+            "corner_radius_mm": 0.0,
+            "spindle_rpm": 1200.0,
+            "feed_mm_min": 80.0,
+            "plunge_mm_min": 80.0,
+        }
+        tool_table.extend(
+            [
+                {
+                    "tool_number": 4,
+                    "diameter_mm": preream_dia,
+                    "kind": "drill",
+                    "role": f"Central bore pre-ream drill (G83, Ø{preream_dia:.2f} mm, 0.20 mm/side stock)",
+                },
+                {
+                    "tool_number": 5,
+                    "diameter_mm": central_bore_d,
+                    "kind": "chucking_reamer_h7",
+                    "role": f"Central bore ISO 286-2 H7 finish reamer (G81, Ø{central_bore_d:.2f} mm +0.000/+0.018)",
+                },
+            ]
+        )
+        steps.append(
+            {
+                "id": "doc.generate_toolpath",
+                "params": {
+                    "body_id": part.part_id,
+                    "name": f"{part.part_id} Central Bore Pre-Ream",
+                    "tool": preream_tool,
+                    "safe_z_mm": 10.0,
+                    "operation": {
+                        "kind": "drill_cycle",
+                        "hole_face_ids": [central_bore_face_id],
+                        "peck_depth_mm": 4.0,
+                        "retract_z_mm": round(z_top + 5.0, 6),
+                    },
+                },
+            }
+        )
+        steps.append(
+            {
+                "id": "doc.generate_toolpath",
+                "params": {
+                    "body_id": part.part_id,
+                    "name": f"{part.part_id} Central Bore H7 Finish Ream",
+                    "tool": reamer_tool,
+                    "safe_z_mm": 10.0,
+                    "operation": {
+                        "kind": "drill_cycle",
+                        "hole_face_ids": [central_bore_face_id],
+                        "retract_z_mm": round(z_top + 5.0, 6),
+                    },
+                },
+            }
+        )
+    else:
+        bore_drill_tool = {
+            "tool_number": 4,
+            "kind": "drill",
+            "diameter_mm": central_bore_d,
+            "flute_length_mm": 40.0,
+            "corner_radius_mm": 0.0,
+            "spindle_rpm": 1800.0,
+            "feed_mm_min": 140.0,
+            "plunge_mm_min": 140.0,
+        }
+        tool_table.append(
+            {
+                "tool_number": 4,
+                "diameter_mm": central_bore_d,
+                "kind": "drill",
+                "role": f"Central clearance bore finish drill (G83, Ø{central_bore_d:.2f} mm ISO 2768-m)",
+            }
+        )
+        steps.append(
+            {
+                "id": "doc.generate_toolpath",
+                "params": {
+                    "body_id": part.part_id,
+                    "name": f"{part.part_id} Central Bore Finish Drill",
+                    "tool": bore_drill_tool,
+                    "safe_z_mm": 10.0,
+                    "operation": {
+                        "kind": "drill_cycle",
+                        "hole_face_ids": [central_bore_face_id],
+                        "peck_depth_mm": 4.0,
+                        "retract_z_mm": round(z_top + 5.0, 6),
+                    },
+                },
+            }
+        )
+
+    verify_idx = len(steps)
+    steps.append({"id": "observe.cam_verify", "params": {}})
+    export_idx = len(steps)
+    steps.append(
         {
             "id": "doc.export_gcode",
             "params": {
@@ -1168,8 +1415,8 @@ def _generate_cnc_gcode_for_part(
                 "unit": "mm",
                 "path": str(out_nc.resolve()),
             },
-        },
-    ]
+        }
+    )
 
     report = run_cadio_plan(
         cadio_bin=cadio_bin,
@@ -1178,8 +1425,8 @@ def _generate_cnc_gcode_for_part(
         scratch_dir=scratch_dir,
         plan_name=f"cam_{configuration}_{part.part_id}",
     )
-    verify = report["steps"][5]["result"]
-    gcode_meta = report["steps"][6]["result"]
+    verify = report["steps"][verify_idx]["result"]
+    gcode_meta = report["steps"][export_idx]["result"]
 
     if not verify.get("all_passed"):
         raise RuntimeError(f"CAM verification failed for {configuration}/{part.part_id}: {verify}")
@@ -1188,8 +1435,19 @@ def _generate_cnc_gcode_for_part(
             raise RuntimeError(f"non-zero gouge detected for {part.part_id}: {entry}")
 
     gcode_text = out_nc.read_text(encoding="ascii")
-    if f"O{part.program_number:04d}" not in gcode_text or "G21" not in gcode_text or "M30" not in gcode_text:
-        raise RuntimeError(f"exported RS-274 G-code {out_nc} missing expected program markers")
+    if (
+        f"O{part.program_number:04d}" not in gcode_text
+        or "G21" not in gcode_text
+        or "M30" not in gcode_text
+        or "G98 G83 X0.000 Y0.000" not in gcode_text
+    ):
+        raise RuntimeError(
+            f"exported RS-274 G-code {out_nc} missing expected program or central-bore markers"
+        )
+    if is_h7_bore and ("T5 M06" not in gcode_text or "G98 G81 X0.000 Y0.000" not in gcode_text):
+        raise RuntimeError(
+            f"exported RS-274 G-code {out_nc} missing H7 finish ream pass (T5 M06 / G81 at X0 Y0)"
+        )
 
     total_cycle_sec = sum(float(e["estimated_cycle_time_sec"]) for e in verify["entries"])
     total_cut_mm = sum(float(e["total_cutting_length_mm"]) for e in verify["entries"])
@@ -1202,6 +1460,10 @@ def _generate_cnc_gcode_for_part(
         "line_count": int(gcode_meta["line_count"]),
         "bytes": int(gcode_meta["bytes"]),
         "sha256": sha256_file(out_nc),
+        "central_bore_face_id": central_bore_face_id,
+        "central_bore_diameter_mm": central_bore_d,
+        "h7_finish_ream_included": is_h7_bore,
+        "tool_table": tool_table,
         "all_passed": bool(verify["all_passed"]),
         "gouge_count": sum(int(e["gouge_count"]) for e in verify["entries"]),
         "max_gouge_mm": max(float(e["max_gouge_mm"]) for e in verify["entries"]),
@@ -1720,6 +1982,7 @@ def generate_configuration_pack(
             "dimensional_check_count": sum(
                 1 for c in inspection_plan["checks"] if c["unit"] == "mm"
             ),
+            "true_position_group_count": len(inspection_plan["position_groups"]),
             "mass_check_count": sum(
                 1 for c in inspection_plan["checks"] if c["unit"] == "g"
             ),

@@ -228,7 +228,10 @@ fn robot_joint_configurations_preserve_fits_drawings_bom_undo_and_step_readback(
     }
 }
 
-fn select_cam_faces(faces: &[serde_json::Value], body_id: &str) -> (u64, f64, f64, Vec<u64>) {
+fn select_cam_faces(
+    faces: &[serde_json::Value],
+    body_id: &str,
+) -> (u64, f64, f64, Vec<u64>, u64, f64) {
     let top_face = faces
         .iter()
         .filter(|f| f["surface"] == "plane" && f["normal"][2].as_f64().unwrap() > 0.99)
@@ -263,7 +266,37 @@ fn select_cam_faces(faces: &[serde_json::Value], body_id: &str) -> (u64, f64, f6
         4,
         "{body_id}: expected 4 M5 bolt-hole faces, found {bolt_holes:?}"
     );
-    (top_face_id, z_top, z_bot, bolt_holes)
+    let central_bore = faces
+        .iter()
+        .filter(|f| {
+            if f["surface"] != "cylinder" {
+                return false;
+            }
+            let cx = 0.5 * (f["bbox"][0][0].as_f64().unwrap() + f["bbox"][1][0].as_f64().unwrap());
+            let cy = 0.5 * (f["bbox"][0][1].as_f64().unwrap() + f["bbox"][1][1].as_f64().unwrap());
+            cx.abs() < 1e-3 && cy.abs() < 1e-3
+        })
+        .min_by(|a, b| {
+            let da = a["bbox"][1][0].as_f64().unwrap() - a["bbox"][0][0].as_f64().unwrap();
+            let db = b["bbox"][1][0].as_f64().unwrap() - b["bbox"][0][0].as_f64().unwrap();
+            da.total_cmp(&db)
+        })
+        .unwrap_or_else(|| panic!("{body_id}: missing coaxial central bore face"));
+    let central_bore_face_id = central_bore["face_id"].as_u64().unwrap();
+    let central_bore_d =
+        central_bore["bbox"][1][0].as_f64().unwrap() - central_bore["bbox"][0][0].as_f64().unwrap();
+    assert!(
+        (8.0..=30.0).contains(&central_bore_d),
+        "{body_id}: unexpected central bore diameter {central_bore_d}"
+    );
+    (
+        top_face_id,
+        z_top,
+        z_bot,
+        bolt_holes,
+        central_bore_face_id,
+        central_bore_d,
+    )
 }
 
 #[test]
@@ -494,12 +527,14 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
         });
 
         // Batch all 3 machined aluminum parts (f35, f36, f37) in one session to avoid
-        // reopening the assembly per part, exporting each part's 3 toolpaths into its own .nc file.
+        // reopening the assembly per part, including central-bore pilot/finish/H7-ream machining
+        // (regression check for Codex P1 so no solid stock remains in the central shaft bore).
         let mut cam_steps = vec![
             json!({"id":"doc.open","params":{"path":source}}),
             json!({"id":"doc.activate_configuration","params":{"name":variant}}),
         ];
-        let mut expected_exports: Vec<(&str, u16, std::path::PathBuf, usize)> = Vec::new();
+        let mut expected_exports: Vec<(&str, u16, bool, f64, std::path::PathBuf, usize)> =
+            Vec::new();
         let mut next_tp_num = 64u32;
         for (topo_step_idx, part_id, prog_no) in
             [(10usize, "f35", 35u16), (11, "f36", 36), (12, "f37", 37)]
@@ -507,15 +542,26 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
             let faces = out["steps"][topo_step_idx]["result"]["faces"]
                 .as_array()
                 .unwrap();
-            let (top_face_id, z_top, z_bot, bolt_holes) = select_cam_faces(faces, part_id);
+            let (top_face_id, z_top, z_bot, bolt_holes, bore_face_id, bore_d) =
+                select_cam_faces(faces, part_id);
             let depth_mm = z_top - z_bot;
+            let is_h7 = part_id == "f37";
             let nc_path = tmp.path(&format!("{variant}_{part_id}.nc"));
-            let tp_ids = [
-                format!("f{}", next_tp_num),
-                format!("f{}", next_tp_num + 1),
-                format!("f{}", next_tp_num + 2),
-            ];
-            next_tp_num += 3;
+            let op_count = if is_h7 { 6u32 } else { 5u32 };
+            let tp_ids: Vec<String> = (0..op_count)
+                .map(|offset| format!("f{}", next_tp_num + offset))
+                .collect();
+            next_tp_num += op_count;
+            let pilot_tool = json!({
+                "tool_number": 3,
+                "kind": "drill",
+                "diameter_mm": (bore_d * 50.0).round() / 100.0,
+                "flute_length_mm": 40.0,
+                "corner_radius_mm": 0.0,
+                "spindle_rpm": 3200.0,
+                "feed_mm_min": 200.0,
+                "plunge_mm_min": 200.0
+            });
             cam_steps.extend([
                 json!({"id":"doc.generate_toolpath","params":{
                     "body_id": part_id,
@@ -555,7 +601,89 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
                         "retract_z_mm": z_top + 5.0
                     }
                 }}),
+                json!({"id":"doc.generate_toolpath","params":{
+                    "body_id": part_id,
+                    "name": format!("{part_id} Central Bore Pilot"),
+                    "tool": pilot_tool,
+                    "safe_z_mm": 10.0,
+                    "operation": {
+                        "kind": "drill_cycle",
+                        "hole_face_ids": [bore_face_id],
+                        "peck_depth_mm": 4.0,
+                        "retract_z_mm": z_top + 5.0
+                    }
+                }}),
             ]);
+            if is_h7 {
+                let preream_tool = json!({
+                    "tool_number": 4,
+                    "kind": "drill",
+                    "diameter_mm": ((bore_d - 0.4) * 100.0).round() / 100.0,
+                    "flute_length_mm": 40.0,
+                    "corner_radius_mm": 0.0,
+                    "spindle_rpm": 2200.0,
+                    "feed_mm_min": 160.0,
+                    "plunge_mm_min": 160.0
+                });
+                let reamer_tool = json!({
+                    "tool_number": 5,
+                    "kind": "drill",
+                    "diameter_mm": (bore_d * 100.0).round() / 100.0,
+                    "flute_length_mm": 40.0,
+                    "corner_radius_mm": 0.0,
+                    "spindle_rpm": 1200.0,
+                    "feed_mm_min": 80.0,
+                    "plunge_mm_min": 80.0
+                });
+                cam_steps.extend([
+                    json!({"id":"doc.generate_toolpath","params":{
+                        "body_id": part_id,
+                        "name": format!("{part_id} Central Bore Pre-Ream"),
+                        "tool": preream_tool,
+                        "safe_z_mm": 10.0,
+                        "operation": {
+                            "kind": "drill_cycle",
+                            "hole_face_ids": [bore_face_id],
+                            "peck_depth_mm": 4.0,
+                            "retract_z_mm": z_top + 5.0
+                        }
+                    }}),
+                    json!({"id":"doc.generate_toolpath","params":{
+                        "body_id": part_id,
+                        "name": format!("{part_id} Central Bore H7 Finish Ream"),
+                        "tool": reamer_tool,
+                        "safe_z_mm": 10.0,
+                        "operation": {
+                            "kind": "drill_cycle",
+                            "hole_face_ids": [bore_face_id],
+                            "retract_z_mm": z_top + 5.0
+                        }
+                    }}),
+                ]);
+            } else {
+                let bore_drill_tool = json!({
+                    "tool_number": 4,
+                    "kind": "drill",
+                    "diameter_mm": (bore_d * 100.0).round() / 100.0,
+                    "flute_length_mm": 40.0,
+                    "corner_radius_mm": 0.0,
+                    "spindle_rpm": 1800.0,
+                    "feed_mm_min": 140.0,
+                    "plunge_mm_min": 140.0
+                });
+                cam_steps.push(json!({"id":"doc.generate_toolpath","params":{
+                    "body_id": part_id,
+                    "name": format!("{part_id} Central Bore Finish Drill"),
+                    "tool": bore_drill_tool,
+                    "safe_z_mm": 10.0,
+                    "operation": {
+                        "kind": "drill_cycle",
+                        "hole_face_ids": [bore_face_id],
+                        "peck_depth_mm": 4.0,
+                        "retract_z_mm": z_top + 5.0
+                    }
+                }}));
+            }
             let export_step_idx = cam_steps.len();
             cam_steps.push(json!({"id":"doc.export_gcode","params":{
                 "toolpath_ids": tp_ids,
@@ -563,22 +691,22 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
                 "unit": "mm",
                 "path": nc_path
             }}));
-            expected_exports.push((part_id, prog_no, nc_path, export_step_idx));
+            expected_exports.push((part_id, prog_no, is_h7, z_bot, nc_path, export_step_idx));
         }
         let verify_step_idx = cam_steps.len();
         cam_steps.push(json!({"id":"observe.cam_verify","params":{}}));
 
         let cam = run_plan(&tmp.path(""), serde_json::Value::Array(cam_steps));
         let verify = &cam["steps"][verify_step_idx]["result"];
-        assert_eq!(verify["verified_count"], 9);
+        assert_eq!(verify["verified_count"], 16);
         assert_eq!(verify["all_passed"], true, "{variant}: {verify}");
         for entry in verify["entries"].as_array().unwrap() {
             assert_eq!(entry["gouge_count"], 0, "{variant}: {entry}");
         }
-        for (part_id, prog_no, nc_path, export_step_idx) in expected_exports {
+        for (part_id, prog_no, is_h7, z_bot, nc_path, export_step_idx) in expected_exports {
             let gcode_meta = &cam["steps"][export_step_idx]["result"];
             assert!(
-                gcode_meta["line_count"].as_u64().unwrap() >= 50,
+                gcode_meta["line_count"].as_u64().unwrap() >= 60,
                 "{variant}/{part_id}: expected non-empty multi-op G-code program"
             );
             let nc_text = fs::read_to_string(&nc_path).unwrap();
@@ -590,6 +718,23 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
             assert!(nc_text.contains("G21"));
             assert!(nc_text.contains("G83"));
             assert!(nc_text.contains("M30"));
+            // Verify central shaft bore machining through full part thickness at X0.000 Y0.000.
+            let expected_bore_peck = format!("G98 G83 X0.000 Y0.000 Z{z_bot:.3}");
+            assert!(
+                nc_text.contains(&expected_bore_peck),
+                "{variant}/{part_id}: G-code must machine central shaft bore ({expected_bore_peck}):\n{nc_text}"
+            );
+            assert!(
+                nc_text.contains("T3 M06") && nc_text.contains("T4 M06"),
+                "{variant}/{part_id}: expected central-bore pilot (T3) and finish/pre-ream (T4) tool changes"
+            );
+            if is_h7 {
+                let expected_h7_ream = format!("G98 G81 X0.000 Y0.000 Z{z_bot:.3}");
+                assert!(
+                    nc_text.contains("T5 M06") && nc_text.contains(&expected_h7_ream),
+                    "{variant}/{part_id}: output flange G-code must include H7 finish ream pass ({expected_h7_ream})"
+                );
+            }
         }
     }
 

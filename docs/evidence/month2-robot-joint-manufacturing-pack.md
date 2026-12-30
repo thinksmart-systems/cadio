@@ -29,15 +29,16 @@ Companion geometry, undo/redo, lint negative-control (`Misaligned`), and render 
 
 ## Physical Fabrication & CMM Status: Pending Physical Shop-Floor Run
 
-- **Current hardware status**: **`PENDING_PHYSICAL_MEASUREMENTS`** (`0/38` physical checks measured
-  for both `Standard` and `HeavyDuty`).
+- **Current hardware status**: **`PENDING_PHYSICAL_MEASUREMENTS`** (`0/59` CSV inspection checks and
+  `0/12` composite bolt-pattern true-position evaluations measured for both `Standard` and
+  `HeavyDuty`).
 - **Strict honesty statement**: No physical CNC machining, 3D printing, micrometer/CMM probing, or
   digital-scale weighing has been performed in this automated run, and **no physical shop-floor
   measurements have been fabricated or substituted**.
 - Running `scripts/correlate_cmm_mass.py` against each generated blank `cmm_template.csv` produces
-  verdict `PENDING_PHYSICAL_MEASUREMENTS` (`0` PASS, `0` FAIL, `38` PENDING). All passing/failing
-  correlation cases in `scripts/tests/test_robot_joint_mfg_pack.py` are explicitly labeled synthetic
-  test fixtures.
+  verdict `PENDING_PHYSICAL_MEASUREMENTS` (`0` PASS, `0` FAIL, `59` scalar checks PENDING, `12`
+  true-position checks PENDING). All passing/failing correlation cases in
+  `scripts/tests/test_robot_joint_mfg_pack.py` are explicitly labeled synthetic test fixtures.
 - Once physical parts are machined and inspected on a CMM and digital scale, populate the `measured`,
   `inspector`, and `timestamp_utc` columns in `cmm_template.csv` and run `scripts/correlate_cmm_mass.py`
   to produce a signed-off physical correlation report.
@@ -100,18 +101,25 @@ plate)** to eliminate the `90°` internal ceiling overhang without support mater
 ### 3. 3-Axis CNC DFM & B-Rep Gouge-Verified RS-274 G-Code
 
 Each machined 6061-T6 aluminum part (`f35`, `f36`, `f37`) receives a deterministic pure-ASCII ISO
-6983 RS-274 G-code program (`G21` mm) containing three B-Rep gouge-verified operations (`T1` Ø6.0 mm
-flat end mill facing + climb `contour_25d`; `T2` Ø5.2 mm twist drill `G83` 4.0 mm peck cycle on all
-4× M5 bolt holes):
+6983 RS-274 G-code program (`G21` mm) machining all features from solid billet stock with B-Rep
+gouge-verified operations:
+- `T1` Ø6.0 mm flat end mill: top facing + climb outer `contour_25d`,
+- `T2` Ø5.2 mm twist drill: 4× M5 clearance bolt holes (`G83` 4.0 mm peck cycle),
+- `T3` pilot twist drill (`0.5 × bore_d`): central shaft bore pilot (`G83` at `X0.000 Y0.000`),
+- `T4` bore drill: finish clearance bore (`G83` Ø16/20 mm on `f35`, Ø14/18 mm on `f36`) or pre-ream
+  drill (`G83` Ø11.8/15.8 mm on `f37`, leaving `0.20 mm`/side reaming allowance),
+- `T5` H7 chucking reamer (`f37` only): straight-feed `G81` finish ream (`1,200 RPM`, `80 mm/min`,
+  Ø12.20 mm `Standard` / Ø16.20 mm `HeavyDuty`) holding ISO 286-2 `H7` (`+0.000/+0.018 mm`) for
+  `CTQ-02`.
 
-| Config | Part | Program | File | Lines | Bytes | Cutting Length (`mm`) | Est. Cycle Time (`s`) | `observe.cam_verify` |
-| --- | --- | :---: | --- | ---: | ---: | ---: | ---: | :---: |
-| `Standard` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `84` | `2,546` | `2,760.50` | `228.72` | **PASS** (`3/3` ops, `0` gouges) |
-| `Standard` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `93` | `3,069` | `3,461.55` | `295.75` | **PASS** (`3/3` ops, `0` gouges) |
-| `Standard` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `78` | `2,464` | `2,137.72` | `180.44` | **PASS** (`3/3` ops, `0` gouges) |
-| `HeavyDuty` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `88` | `2,686` | `3,200.50` | `261.72` | **PASS** (`3/3` ops, `0` gouges) |
-| `HeavyDuty` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `97` | `3,213` | `3,964.19` | `335.25` | **PASS** (`3/3` ops, `0` gouges) |
-| `HeavyDuty` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `82` | `2,608` | `2,537.49` | `210.42` | **PASS** (`3/3` ops, `0` gouges) |
+| Config | Part | Program | File | Ops | Central Bore (`mm`) | Lines | Bytes | Cutting Length (`mm`) | Est. Cycle Time (`s`) | `observe.cam_verify` |
+| --- | --- | :---: | --- | :---: | --- | ---: | ---: | ---: | ---: | :---: |
+| `Standard` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø16.00` (pilot + finish `G83`) | `98` | `2,895` | `2,786.50` | `238.68` | **PASS** (`5/5` ops, `0` gouges) |
+| `Standard` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø14.00` (pilot + finish `G83`) | `107` | `3,418` | `3,515.55` | `316.41` | **PASS** (`5/5` ops, `0` gouges) |
+| `Standard` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø12.20 H7` (pilot + pre-ream + `T5` `G81` ream) | `99` | `2,984` | `2,182.72` | `202.61` | **PASS** (`6/6` ops, `0` gouges) |
+| `HeavyDuty` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø20.00` (pilot + finish `G83`) | `102` | `3,035` | `3,226.50` | `271.68` | **PASS** (`5/5` ops, `0` gouges) |
+| `HeavyDuty` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø18.00` (pilot + finish `G83`) | `111` | `3,562` | `4,018.19` | `356.01` | **PASS** (`5/5` ops, `0` gouges) |
+| `HeavyDuty` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø16.20 H7` (pilot + pre-ream + `T5` `G81` ream) | `103` | `3,128` | `2,582.49` | `232.59` | **PASS** (`6/6` ops, `0` gouges) |
 
 **CNC DFM (`observe.lint`: `min_wall = 1.0 mm`, `min_internal_fillet = 0.5 mm`, `max_pocket_aspect_ratio = 6.0`, `tool_axes = ["z", "-z"]`)**:
 - `0` thin-wall violations (`f35` min wall `8.00 mm`, `f36` `7.40 mm`, `f37` `2.40 mm`),
@@ -128,11 +136,14 @@ flat end mill facing + climb `contour_25d`; `T2` Ø5.2 mm twist drill `G83` 4.0 
 | `Standard` | `Joint` | `420.0 × 297.0` (A3) | `front`, `top` | `95` | `5` (`80.00`, `Ø12.00`, `Ø44.00`, `Ø64.00`, `Ø5.20`) | `8,570` | `9,461` (`%PDF-`) |
 | `HeavyDuty` | `Joint` | `420.0 × 297.0` (A3) | `front`, `top` | `95` | `5` (`88.00`, `Ø16.00`, `Ø52.00`, `Ø72.00`, `Ø5.20`) | `8,569` | `9,492` (`%PDF-`) |
 
-## Full CTQ Dimensional & Mass Inspection Plan (`38` Checks)
+## Full CTQ Dimensional, Per-Hole True-Position & Mass Inspection Plan (`59` CSV Checks + `12` True-Position Zones)
 
 Every nominal value below is derived directly from live Cadio `observe.facts`, `observe.lint`, and
 `observe.bom` outputs and serialized to `<out>/<config>/inspection/inspection_plan.json` +
-`cmm_template.csv`:
+`cmm_template.csv`. Bolt patterns are inspected per individual hole (`H1`–`H4`, `24` datum-referenced
+`(X, Y)` checks relative to central bore Datum `A`) plus `12` composite cylindrical true-position
+evaluations (`TP = 2 * sqrt(dx² + dy²) <= Ø0.1000 mm`) in `scripts/correlate_cmm_mass.py` so neither
+tangential bolt-circle displacement nor opposing radial errors can cancel in an average:
 
 | Check ID | Part | Feature | Unit | `Standard` Nom | `HeavyDuty` Nom | Tolerance Band | Instrument |
 | --- | --- | --- | :---: | ---: | ---: | --- | --- |
@@ -150,9 +161,9 @@ Every nominal value below is derived directly from live Cadio `observe.facts`, `
 | `CTQ-12` | `f37` | Output flange OD | `mm` | `54.0000` | `62.0000` | ISO 2768-m (`±0.30 mm`) | Micrometer / CMM |
 | `CTQ-13` | `f38` | Inspection cover OD | `mm` | `64.0000` | `72.0000` | ISO 2768-m (`±0.30 mm`) | Caliper / CMM |
 | `CTQ-14` | `f38` | Inspection cover internal cavity ID | `mm` | `56.0000` | `64.0000` | ISO 2768-m (`±0.30 mm`) | Bore gauge / CMM |
-| `CTQ-15` | `f35` | Mounting bracket 4× M5 bolt circle diameter | `mm` | `44.0000` | `52.0000` | CNC positional `±0.05 mm` | CMM |
-| `CTQ-16` | `f36` | Reducer housing 4× M5 bolt circle diameter | `mm` | `44.0000` | `52.0000` | CNC positional `±0.05 mm` | CMM |
-| `CTQ-17` | `f37` | Output flange 4× M5 bolt circle diameter | `mm` | `44.0000` | `52.0000` | CNC positional `±0.05 mm` | CMM |
+| `POS-F35-H1..H4-{X,Y}` *(8 checks)* | `f35` | Mounting bracket 4× M5 bolt hole `(X, Y)` rel. Datum `A` (`H1 +X`, `H2 +Y`, `H3 -X`, `H4 -Y`) | `mm` | `(±22.0, 0)` / `(0, ±22.0)` | `(±26.0, 0)` / `(0, ±26.0)` | Datum `A` `±0.050 mm` + **`⌖ Ø0.10 \| A`** (`TP-F35-H1..H4`) | CMM |
+| `POS-F36-H1..H4-{X,Y}` *(8 checks)* | `f36` | Reducer housing 4× M5 bolt hole `(X, Y)` rel. Datum `A` (`H1 +X`, `H2 +Y`, `H3 -X`, `H4 -Y`) | `mm` | `(±22.0, 0)` / `(0, ±22.0)` | `(±26.0, 0)` / `(0, ±26.0)` | Datum `A` `±0.050 mm` + **`⌖ Ø0.10 \| A`** (`TP-F36-H1..H4`) | CMM |
+| `POS-F37-H1..H4-{X,Y}` *(8 checks)* | `f37` | Output flange 4× M5 bolt hole `(X, Y)` rel. Datum `A` (`H1 +X`, `H2 +Y`, `H3 -X`, `H4 -Y`) | `mm` | `(±22.0, 0)` / `(0, ±22.0)` | `(±26.0, 0)` / `(0, ±26.0)` | Datum `A` `±0.050 mm` + **`⌖ Ø0.10 \| A`** (`TP-F37-H1..H4`) | CMM |
 | `CTQ-18` | `f34/f37` | Shaft-to-output-flange radial slip-fit clearance | `mm` | `0.1000` | `0.1000` | Derived H7/g6 (`+0.0030/+0.0175 mm`) | Feeler gauge / CMM |
 | `CTQ-19` | `f34/f36` | Shaft-to-reducer-housing radial clearance | `mm` | `1.0000` | `1.0000` | ISO 2768-m derived (`±0.15 mm`) | CMM |
 | `CTQ-20` | `f34/f35` | Shaft-to-mounting-bracket radial clearance | `mm` | `2.0000` | `2.0000` | ISO 2768-m derived (`±0.15 mm`) | CMM |

@@ -101,6 +101,57 @@ def validate_inspection_plan(plan: Any) -> dict[str, Any]:
                 f"check {cid!r} max_limit ({max_limit}) inconsistent with nominal + upper_dev ({nominal + upper_dev})"
             )
 
+    position_groups = plan.get("position_groups", [])
+    if not isinstance(position_groups, list):
+        raise CorrelationSchemaError("inspection plan `position_groups` must be a list when present")
+    checks_by_id = {c["check_id"]: c for c in checks}
+    seen_pos_ids: set[str] = set()
+    for idx, group in enumerate(position_groups):
+        if not isinstance(group, dict):
+            raise CorrelationSchemaError(f"position_groups[{idx}] must be an object")
+        pid = group.get("position_id")
+        if not isinstance(pid, str) or not pid.strip():
+            raise CorrelationSchemaError(f"position_groups[{idx}] missing non-empty `position_id`")
+        if pid in seen_pos_ids or pid in seen_ids:
+            raise CorrelationSchemaError(f"duplicate `position_id` {pid!r} in inspection plan")
+        seen_pos_ids.add(pid)
+        for field in ("part_id", "hole_label", "datum", "tolerance_spec"):
+            if not isinstance(group.get(field), str) or not group[field].strip():
+                raise CorrelationSchemaError(
+                    f"position group {pid!r} missing non-empty string `{field}`"
+                )
+        x_id = group.get("x_check_id")
+        y_id = group.get("y_check_id")
+        if x_id not in checks_by_id or y_id not in checks_by_id:
+            raise CorrelationSchemaError(
+                f"position group {pid!r} references unknown x/y check_id ({x_id!r}, {y_id!r})"
+            )
+        if x_id == y_id:
+            raise CorrelationSchemaError(
+                f"position group {pid!r} x_check_id and y_check_id must be distinct"
+            )
+        if checks_by_id[x_id]["unit"] != "mm" or checks_by_id[y_id]["unit"] != "mm":
+            raise CorrelationSchemaError(
+                f"position group {pid!r} x/y checks must both have unit 'mm'"
+            )
+        nom_x = _require_finite_float(group.get("nominal_x_mm"), f"{pid}.nominal_x_mm")
+        nom_y = _require_finite_float(group.get("nominal_y_mm"), f"{pid}.nominal_y_mm")
+        if abs(nom_x - float(checks_by_id[x_id]["nominal"])) > 1e-6:
+            raise CorrelationSchemaError(
+                f"position group {pid!r} nominal_x_mm ({nom_x}) mismatches {x_id}.nominal"
+            )
+        if abs(nom_y - float(checks_by_id[y_id]["nominal"])) > 1e-6:
+            raise CorrelationSchemaError(
+                f"position group {pid!r} nominal_y_mm ({nom_y}) mismatches {y_id}.nominal"
+            )
+        tol_dia = _require_finite_float(
+            group.get("pos_tolerance_dia_mm"), f"{pid}.pos_tolerance_dia_mm"
+        )
+        if tol_dia <= 0.0:
+            raise CorrelationSchemaError(
+                f"position group {pid!r} pos_tolerance_dia_mm must be > 0, got {tol_dia}"
+            )
+
     return plan
 
 
@@ -360,11 +411,120 @@ def correlate(
             entry["mass_error_pct"] = None if error_pct is None else round(error_pct, 4)
         results.append(entry)
 
+    # Evaluate ASME Y14.5 / ISO 1101 cylindrical true-position zones (2 * hypot(dx, dy) <= tol_dia)
+    # from each bolt hole's datum-referenced X and Y measurements so tangential displacement or
+    # diagonal (dx, dy) corner excursions fail even when individual axes pass.
+    results_by_id = {r["check_id"]: r for r in results}
+    position_results: list[dict[str, Any]] = []
+    pos_total = pos_measured = pos_passed = pos_failed = pos_pending = 0
+    max_true_pos_mm: float | None = None
+    worst_true_pos_margin_mm: float | None = None
+
+    for group in plan.get("position_groups", []):
+        pos_total += 1
+        pid = group["position_id"]
+        x_res = results_by_id[group["x_check_id"]]
+        y_res = results_by_id[group["y_check_id"]]
+        nom_x = float(group["nominal_x_mm"])
+        nom_y = float(group["nominal_y_mm"])
+        tol_dia = float(group["pos_tolerance_dia_mm"])
+
+        meas_x = x_res["measured"]
+        meas_y = y_res["measured"]
+        if meas_x is None or meas_y is None:
+            pos_pending += 1
+            position_results.append(
+                {
+                    "position_id": pid,
+                    "part_id": group["part_id"],
+                    "hole_label": group["hole_label"],
+                    "datum": group["datum"],
+                    "x_check_id": group["x_check_id"],
+                    "y_check_id": group["y_check_id"],
+                    "nominal_x_mm": round(nom_x, 6),
+                    "nominal_y_mm": round(nom_y, 6),
+                    "measured_x_mm": meas_x,
+                    "measured_y_mm": meas_y,
+                    "dx_mm": None if meas_x is None else round(meas_x - nom_x, 6),
+                    "dy_mm": None if meas_y is None else round(meas_y - nom_y, 6),
+                    "radial_error_mm": None,
+                    "true_position_mm": None,
+                    "pos_tolerance_dia_mm": round(tol_dia, 6),
+                    "margin_mm": None,
+                    "tolerance_spec": group["tolerance_spec"],
+                    "status": "PENDING",
+                }
+            )
+        else:
+            pos_measured += 1
+            dx = meas_x - nom_x
+            dy = meas_y - nom_y
+            radial_err = math.hypot(dx, dy)
+            true_pos = 2.0 * radial_err
+            tp_margin = tol_dia - true_pos
+            tp_ok = true_pos <= tol_dia + BOUNDARY_EPS
+            if tp_ok:
+                pos_passed += 1
+                tp_status = "PASS"
+            else:
+                pos_failed += 1
+                tp_status = "FAIL"
+                failures.append(
+                    {
+                        "check_id": pid,
+                        "part_id": group["part_id"],
+                        "feature": f"{group['hole_label']} true position relative to {group['datum']}",
+                        "unit": "mm",
+                        "nominal": 0.0,
+                        "measured": round(true_pos, 6),
+                        "min_limit": 0.0,
+                        "max_limit": round(tol_dia, 6),
+                        "signed_deviation": round(true_pos, 6),
+                        "error_pct": None,
+                        "out_of_tolerance_by": round(abs(tp_margin), 6),
+                        "message": (
+                            f"{pid} ({group['part_id']} {group['hole_label']}): true position "
+                            f"Ø{true_pos:.4f} mm (dx={dx:+.4f}, dy={dy:+.4f} mm) exceeds "
+                            f"Ø{tol_dia:.4f} mm | {group['datum']}"
+                        ),
+                    }
+                )
+            max_true_pos_mm = (
+                true_pos if max_true_pos_mm is None else max(max_true_pos_mm, true_pos)
+            )
+            worst_true_pos_margin_mm = (
+                tp_margin
+                if worst_true_pos_margin_mm is None
+                else min(worst_true_pos_margin_mm, tp_margin)
+            )
+            position_results.append(
+                {
+                    "position_id": pid,
+                    "part_id": group["part_id"],
+                    "hole_label": group["hole_label"],
+                    "datum": group["datum"],
+                    "x_check_id": group["x_check_id"],
+                    "y_check_id": group["y_check_id"],
+                    "nominal_x_mm": round(nom_x, 6),
+                    "nominal_y_mm": round(nom_y, 6),
+                    "measured_x_mm": round(meas_x, 6),
+                    "measured_y_mm": round(meas_y, 6),
+                    "dx_mm": round(dx, 6),
+                    "dy_mm": round(dy, 6),
+                    "radial_error_mm": round(radial_err, 6),
+                    "true_position_mm": round(true_pos, 6),
+                    "pos_tolerance_dia_mm": round(tol_dia, 6),
+                    "margin_mm": round(tp_margin, 6),
+                    "tolerance_spec": group["tolerance_spec"],
+                    "status": tp_status,
+                }
+            )
+
     total_checks = len(checks)
     measured_count = passed_count + failed_count
-    if failed_count > 0:
+    if failed_count > 0 or pos_failed > 0:
         verdict = "FAIL"
-    elif pending_count > 0:
+    elif pending_count > 0 or pos_pending > 0:
         verdict = "PENDING_PHYSICAL_MEASUREMENTS"
     else:
         verdict = "PASS"
@@ -393,6 +553,17 @@ def correlate(
             "max_abs_deviation_mm": None if max_abs_dev_mm is None else round(max_abs_dev_mm, 6),
             "worst_margin_mm": None if worst_margin_mm is None else round(worst_margin_mm, 6),
         },
+        "position_summary": {
+            "total": pos_total,
+            "measured": pos_measured,
+            "passed": pos_passed,
+            "failed": pos_failed,
+            "pending": pos_pending,
+            "max_true_position_mm": None if max_true_pos_mm is None else round(max_true_pos_mm, 6),
+            "worst_margin_mm": (
+                None if worst_true_pos_margin_mm is None else round(worst_true_pos_margin_mm, 6)
+            ),
+        },
         "mass_summary": {
             "total": mass_total,
             "measured": mass_measured,
@@ -409,6 +580,7 @@ def correlate(
             ),
         },
         "failures": failures,
+        "position_results": position_results,
         "results": results,
     }
 
@@ -421,10 +593,15 @@ def _fmt_opt(value: float | None, precision: int = 4, signed: bool = False) -> s
     return f"{value:.{precision}f}"
 
 
+def _md_cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """Render a deterministic Markdown physical correlation report."""
     counts = report["counts"]
     dim = report["dimensional_summary"]
+    pos = report.get("position_summary", {"total": 0, "measured": 0, "passed": 0, "failed": 0, "pending": 0, "max_true_position_mm": None, "worst_margin_mm": None})
     mass = report["mass_summary"]
     verdict = report["verdict"]
 
@@ -449,6 +626,11 @@ def render_markdown(report: dict[str, Any]) -> str:
             ]
         )
 
+    mass_max_pct_display = (
+        f"{mass['max_abs_mass_error_pct']:.2f}%"
+        if mass["max_abs_mass_error_pct"] is not None
+        else "—"
+    )
     lines.extend(
         [
             "## Summary Metrics",
@@ -459,10 +641,14 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{dim['failed']} | {dim['pending']} | "
             f"max `|dev|` = {_fmt_opt(dim['max_abs_deviation_mm'], 4)} mm, "
             f"min margin = {_fmt_opt(dim['worst_margin_mm'], 4)} mm |",
+            f"| True Position (⌖ Ø mm) | {pos['total']} | {pos['measured']} | {pos['passed']} | "
+            f"{pos['failed']} | {pos['pending']} | "
+            f"max `TP` = {_fmt_opt(pos['max_true_position_mm'], 4)} mm, "
+            f"min margin = {_fmt_opt(pos['worst_margin_mm'], 4)} mm |",
             f"| Mass (g) | {mass['total']} | {mass['measured']} | {mass['passed']} | "
             f"{mass['failed']} | {mass['pending']} | "
             f"max `|err|` = {_fmt_opt(mass['max_abs_mass_error_g'], 3)} g "
-            f"({_fmt_opt(mass['max_abs_mass_error_pct'], 2)}%) |",
+            f"({mass_max_pct_display}) |",
             "",
         ]
     )
@@ -503,11 +689,40 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
         for r in dim_rows:
             lines.append(
-                f"| `{r['check_id']}` | `{r['part_id']}` | {r['feature']} | "
+                f"| `{r['check_id']}` | `{r['part_id']}` | {_md_cell(r['feature'])} | "
                 f"{r['nominal']:.4f} | {r['min_limit']:.4f} | {r['max_limit']:.4f} | "
-                f"{r['tolerance_spec']} | {_fmt_opt(r['measured'], 4)} | "
+                f"{_md_cell(r['tolerance_spec'])} | {_fmt_opt(r['measured'], 4)} | "
                 f"{_fmt_opt(r['signed_deviation'], 4, signed=True)} | "
                 f"{_fmt_opt(r['margin'], 4, signed=True)} | **{r['status']}** |"
+            )
+        lines.append("")
+
+    pos_rows = report.get("position_results", [])
+    if pos_rows:
+        lines.extend(
+            [
+                "## Bolt-Pattern True-Position Correlation (mm)",
+                "",
+                "| Position ID | Part | Hole | Datum | Nom (X, Y) | Meas (X, Y) | (dX, dY) | True Pos Ø | Limit Ø | Margin | Status |",
+                "| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | :---: |",
+            ]
+        )
+        for p in pos_rows:
+            meas_xy = (
+                f"({p['measured_x_mm']:.4f}, {p['measured_y_mm']:.4f})"
+                if p["measured_x_mm"] is not None and p["measured_y_mm"] is not None
+                else "—"
+            )
+            d_xy = (
+                f"({p['dx_mm']:+.4f}, {p['dy_mm']:+.4f})"
+                if p["dx_mm"] is not None and p["dy_mm"] is not None
+                else "—"
+            )
+            lines.append(
+                f"| `{p['position_id']}` | `{p['part_id']}` | {p['hole_label']} | {p['datum']} | "
+                f"({p['nominal_x_mm']:.4f}, {p['nominal_y_mm']:.4f}) | {meas_xy} | {d_xy} | "
+                f"{_fmt_opt(p['true_position_mm'], 4)} | {p['pos_tolerance_dia_mm']:.4f} | "
+                f"{_fmt_opt(p['margin_mm'], 4, signed=True)} | **{p['status']}** |"
             )
         lines.append("")
 

@@ -226,8 +226,10 @@ class RobotJointMfgPackTests(unittest.TestCase):
         cmm.validate_inspection_plan(std)
         cmm.validate_inspection_plan(hd)
 
-        self.assertEqual(len(std["checks"]), 38)
-        self.assertEqual(len(hd["checks"]), 38)
+        self.assertEqual(len(std["checks"]), 59)
+        self.assertEqual(len(hd["checks"]), 59)
+        self.assertEqual(len(std["position_groups"]), 12)
+        self.assertEqual(len(hd["position_groups"]), 12)
         self.assertGreater(
             hd["mass_budget"]["total_assembly_mass_g"],
             std["mass_budget"]["total_assembly_mass_g"],
@@ -265,10 +267,17 @@ class RobotJointMfgPackTests(unittest.TestCase):
         self.assertAlmostEqual(std_checks["CTQ-02"]["max_limit"], 12.218, places=6)
         self.assertAlmostEqual(std_checks["CTQ-18"]["min_limit"], 0.1030, places=6)
         self.assertAlmostEqual(std_checks["CTQ-18"]["max_limit"], 0.1175, places=6)
+        # Per-hole datum-referenced coordinates replace averaged BCD checks.
+        self.assertEqual(std_checks["POS-F35-H1-X"]["nominal"], 22.0)
+        self.assertEqual(std_checks["POS-F35-H1-Y"]["nominal"], 0.0)
+        self.assertEqual(std_checks["POS-F35-H2-X"]["nominal"], 0.0)
+        self.assertEqual(std_checks["POS-F35-H2-Y"]["nominal"], 22.0)
 
         hd_checks = {c["check_id"]: c for c in hd["checks"]}
         self.assertEqual(hd_checks["CTQ-01"]["nominal"], 16.0)
-        self.assertEqual(hd_checks["CTQ-15"]["nominal"], 52.0)
+        self.assertEqual(hd_checks["POS-F35-H1-X"]["nominal"], 26.0)
+        self.assertEqual(hd_checks["POS-F36-H3-X"]["nominal"], -26.0)
+        self.assertEqual(hd_checks["POS-F37-H4-Y"]["nominal"], -26.0)
         self.assertEqual(hd_checks["CTQ-09"]["nominal"], 88.0)
 
     def test_synthetic_nominal_midpoint_pass_and_markdown_output(self) -> None:
@@ -297,9 +306,11 @@ class RobotJointMfgPackTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             report = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertEqual(report["verdict"], "PASS")
-            self.assertEqual(report["counts"]["passed"], 38)
+            self.assertEqual(report["counts"]["passed"], 59)
             self.assertEqual(report["counts"]["failed"], 0)
             self.assertEqual(report["counts"]["pending"], 0)
+            self.assertEqual(report["position_summary"]["passed"], 12)
+            self.assertEqual(report["position_summary"]["failed"], 0)
             self.assertEqual(report["failures"], [])
             self.assertAlmostEqual(report["mass_summary"]["assembly_error_g"], 0.0, places=4)
             self.assertAlmostEqual(report["mass_summary"]["assembly_error_pct"], 0.0, places=4)
@@ -307,21 +318,119 @@ class RobotJointMfgPackTests(unittest.TestCase):
             md = out_md.read_text(encoding="utf-8")
             self.assertIn("**`PASS`**", md)
             self.assertIn("Dimensional CTQ Correlation (mm)", md)
+            self.assertIn("Bolt-Pattern True-Position Correlation (mm)", md)
             self.assertIn("Mass Correlation (g)", md)
 
     def test_synthetic_exact_tolerance_boundaries_pass(self) -> None:
         plan = mfg.build_inspection_plan(**_synthetic_cadio_inputs())
+        # For circular true-position zones (⌖ Ø0.10 | A), placing X at ±0.05 with Y at nominal
+        # sits exactly on the Ø0.10 mm boundary circle (whereas ±0.05 on BOTH X and Y is Ø0.1414).
+        y_nom_overrides = {
+            g["y_check_id"]: f"{g['nominal_y_mm']:.6f}" for g in plan["position_groups"]
+        }
         with tempfile.TemporaryDirectory(prefix="cadio-cmm-bound-") as td:
             tdp = Path(td)
             plan_path = tdp / "inspection_plan.json"
             plan_path.write_text(json.dumps(plan), encoding="utf-8")
             for mode in ("lower_boundary", "upper_boundary"):
                 csv_path = tdp / f"{mode}.csv"
-                _write_synthetic_csv(plan, csv_path, mode=mode)
+                _write_synthetic_csv(plan, csv_path, mode=mode, overrides=y_nom_overrides)
                 report = cmm.correlate_files(plan_path, csv_path)
                 self.assertEqual(report["verdict"], "PASS", f"{mode} must pass")
                 self.assertEqual(report["counts"]["failed"], 0)
+                self.assertEqual(report["position_summary"]["failed"], 0)
                 self.assertAlmostEqual(report["dimensional_summary"]["worst_margin_mm"], 0.0, places=6)
+                self.assertAlmostEqual(report["position_summary"]["max_true_position_mm"], 0.1, places=6)
+                self.assertAlmostEqual(report["position_summary"]["worst_margin_mm"], 0.0, places=6)
+
+    def test_tangential_bolt_hole_displacement_and_opposing_radial_errors_fail(self) -> None:
+        """Regression test (Codex P2): moving 1 hole tangentially along the bolt circle by ~2.20 mm
+        while preserving its radius R=22.00 mm (or introducing opposing radial errors that cancel
+        in an average) must change the plan and fail correlation."""
+        # 1. Verify build_inspection_plan reflects a tangential displacement directly in nominals.
+        theta = 0.10  # arc length ~2.20 mm on R=22.0 mm bolt circle
+        displaced_x = 22.0 * math.cos(theta)
+        displaced_y = 22.0 * math.sin(theta)
+        self.assertAlmostEqual(math.hypot(displaced_x, displaced_y), 22.0, places=9)
+
+        nominal_inputs = _synthetic_cadio_inputs()
+        displaced_inputs = _synthetic_cadio_inputs()
+        for body in displaced_inputs["facts_bodies"]:
+            if body["id"] == "f35":
+                for cyl in body["cylinders"]:
+                    if cyl["kind"] == "bore" and abs(cyl["center"][0] - 22.0) < 1e-6:
+                        cyl["center"][0] = displaced_x
+                        cyl["center"][1] = displaced_y
+        std_plan = mfg.build_inspection_plan(**nominal_inputs)
+        shifted_plan = mfg.build_inspection_plan(**displaced_inputs)
+        std_by_id = {c["check_id"]: c for c in std_plan["checks"]}
+        shifted_by_id = {c["check_id"]: c for c in shifted_plan["checks"]}
+        self.assertAlmostEqual(shifted_by_id["POS-F35-H1-X"]["nominal"], displaced_x, places=5)
+        self.assertAlmostEqual(shifted_by_id["POS-F35-H1-Y"]["nominal"], displaced_y, places=5)
+        self.assertNotAlmostEqual(
+            shifted_by_id["POS-F35-H1-Y"]["nominal"],
+            std_by_id["POS-F35-H1-Y"]["nominal"],
+            places=2,
+        )
+
+        # 2. Verify physical correlation fails on tangential displacement preserving R=22.00 mm.
+        with tempfile.TemporaryDirectory(prefix="cadio-cmm-pos-") as td:
+            tdp = Path(td)
+            plan_path = tdp / "inspection_plan.json"
+            plan_path.write_text(json.dumps(std_plan), encoding="utf-8")
+
+            tangential_csv = tdp / "tangential_fail.csv"
+            _write_synthetic_csv(
+                std_plan,
+                tangential_csv,
+                mode="midpoint_pass",
+                overrides={
+                    "POS-F35-H1-X": f"{displaced_x:.6f}",
+                    "POS-F35-H1-Y": f"{displaced_y:.6f}",
+                },
+            )
+            rep_tan = cmm.correlate_files(plan_path, tangential_csv)
+            self.assertEqual(rep_tan["verdict"], "FAIL")
+            failed_ids = {f["check_id"] for f in rep_tan["failures"]}
+            self.assertIn("POS-F35-H1-X", failed_ids)
+            self.assertIn("POS-F35-H1-Y", failed_ids)
+            self.assertIn("TP-F35-H1", failed_ids)
+            tp_h1 = next(p for p in rep_tan["position_results"] if p["position_id"] == "TP-F35-H1")
+            self.assertGreater(tp_h1["true_position_mm"], 4.0)
+
+            # 3. Opposing radial errors (+0.08 on H1, -0.08 on H3) cancel in average radius -> MUST FAIL.
+            opposing_csv = tdp / "opposing_radial_fail.csv"
+            _write_synthetic_csv(
+                std_plan,
+                opposing_csv,
+                mode="midpoint_pass",
+                overrides={
+                    "POS-F35-H1-X": "22.080000",
+                    "POS-F35-H3-X": "-21.920000",
+                },
+            )
+            rep_opp = cmm.correlate_files(plan_path, opposing_csv)
+            self.assertEqual(rep_opp["verdict"], "FAIL")
+            opp_failed = {f["check_id"] for f in rep_opp["failures"]}
+            self.assertTrue({"POS-F35-H1-X", "POS-F35-H3-X", "TP-F35-H1", "TP-F35-H3"} <= opp_failed)
+
+            # 4. Diagonal corner excursion (dx=+0.04, dy=+0.04): both axes pass +/-0.05 box,
+            #    yet cylindrical true position 2*hypot(0.04, 0.04) = 0.1131 > 0.1000 mm -> MUST FAIL.
+            corner_csv = tdp / "corner_tp_fail.csv"
+            _write_synthetic_csv(
+                std_plan,
+                corner_csv,
+                mode="midpoint_pass",
+                overrides={
+                    "POS-F37-H1-X": "22.040000",
+                    "POS-F37-H1-Y": "0.040000",
+                },
+            )
+            rep_corner = cmm.correlate_files(plan_path, corner_csv)
+            self.assertEqual(rep_corner["verdict"], "FAIL")
+            self.assertEqual(rep_corner["counts"]["failed"], 0)
+            self.assertEqual(rep_corner["position_summary"]["failed"], 1)
+            self.assertEqual([f["check_id"] for f in rep_corner["failures"]], ["TP-F37-H1"])
 
     def test_synthetic_out_of_tolerance_dimensional_and_mass_fail(self) -> None:
         plan = mfg.build_inspection_plan(**_synthetic_cadio_inputs())
@@ -393,7 +502,8 @@ class RobotJointMfgPackTests(unittest.TestCase):
             report = cmm.correlate_files(plan_path, csv_path)
             self.assertEqual(report["verdict"], "PENDING_PHYSICAL_MEASUREMENTS")
             self.assertEqual(report["counts"]["measured"], 0)
-            self.assertEqual(report["counts"]["pending"], 38)
+            self.assertEqual(report["counts"]["pending"], 59)
+            self.assertEqual(report["position_summary"]["pending"], 12)
             self.assertIn("Pending Physical Shop-Floor Measurements", out_md.read_text(encoding="utf-8"))
 
     def test_fail_takes_precedence_over_pending_on_partial_sheet(self) -> None:
@@ -403,12 +513,12 @@ class RobotJointMfgPackTests(unittest.TestCase):
             plan_path = tdp / "inspection_plan.json"
             csv_path = tdp / "partial_fail.csv"
             plan_path.write_text(json.dumps(plan), encoding="utf-8")
-            # Only CTQ-02 measured (out of tolerance); all other 37 rows blank.
+            # Only CTQ-02 measured (out of tolerance); all other 58 rows blank.
             _write_synthetic_csv(plan, csv_path, mode="blank", overrides={"CTQ-02": "12.5000"})
             report = cmm.correlate_files(plan_path, csv_path)
             self.assertEqual(report["verdict"], "FAIL")
             self.assertEqual(report["counts"]["failed"], 1)
-            self.assertEqual(report["counts"]["pending"], 37)
+            self.assertEqual(report["counts"]["pending"], 58)
 
     def test_malformed_csv_inputs_are_rejected_with_exit_2(self) -> None:
         plan = mfg.build_inspection_plan(**_synthetic_cadio_inputs())
@@ -449,21 +559,126 @@ class RobotJointMfgPackTests(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 2, f"case {name} stderr={proc.stderr}")
 
-    def test_select_cam_faces_finds_top_plane_and_four_m5_bolt_holes(self) -> None:
+    def test_select_cam_faces_finds_top_plane_bolt_holes_and_central_bore(self) -> None:
+        """Regression test (Codex P1): CAM face discovery must extract the coaxial central bore
+        face and diameter (distinct from the outer boss cylinder) in addition to top plane and
+        the 4 M5 bolt holes."""
         faces = [
-            {"face_id": 10, "surface": "plane", "normal": [0.0, 0.0, -1.0], "bbox": [[-40, -34, -8], [40, 34, -8]]},
-            {"face_id": 11, "surface": "plane", "normal": [0.0, 0.0, 1.0], "bbox": [[-40, -34, 0], [40, 34, 0]]},
-            {"face_id": 12, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-8, -8, -8], [8, 8, 0]]},
-            {"face_id": 13, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[19.4, -2.6, -8], [24.6, 2.6, 0]]},
-            {"face_id": 14, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-24.6, -2.6, -8], [-19.4, 2.6, 0]]},
-            {"face_id": 15, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, 19.4, -8], [2.6, 24.6, 0]]},
-            {"face_id": 16, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, -24.6, -8], [2.6, -19.4, 0]]},
+            {"face_id": 10, "surface": "plane", "normal": [0.0, 0.0, -1.0], "bbox": [[-32, -32, 0], [32, 32, 0]]},
+            {"face_id": 11, "surface": "plane", "normal": [0.0, 0.0, 1.0], "bbox": [[-32, -32, 22], [32, 32, 22]]},
+            {"face_id": 19, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-32, -32, 0], [32, 32, 22]]},
+            {"face_id": 12, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-7, -7, 0], [7, 7, 22]]},
+            {"face_id": 13, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[19.4, -2.6, 0], [24.6, 2.6, 22]]},
+            {"face_id": 14, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-24.6, -2.6, 0], [-19.4, 2.6, 22]]},
+            {"face_id": 15, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, 19.4, 0], [2.6, 24.6, 22]]},
+            {"face_id": 16, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, -24.6, 0], [2.6, -19.4, 22]]},
         ]
-        top_id, z_top, z_bot, bolt_holes = mfg._select_cam_faces(faces, "f35")
+        top_id, z_top, z_bot, bolt_holes, bore_id, bore_d = mfg._select_cam_faces(faces, "f36")
         self.assertEqual(top_id, 11)
-        self.assertEqual(z_top, 0.0)
-        self.assertEqual(z_bot, -8.0)
+        self.assertEqual(z_top, 22.0)
+        self.assertEqual(z_bot, 0.0)
         self.assertEqual(bolt_holes, [13, 14, 15, 16])
+        self.assertEqual(bore_id, 12)
+        self.assertAlmostEqual(bore_d, 14.0, places=4)
+
+        # Missing central bore face must fail closed instead of silently skipping bore machining.
+        without_bore = [f for f in faces if f["face_id"] not in (12, 19)]
+        with self.assertRaises(RuntimeError):
+            mfg._select_cam_faces(without_bore, "f36")
+
+    def test_cnc_gcode_generator_schedules_central_bore_and_h7_ream_and_fails_if_missing(self) -> None:
+        """Regression test (Codex P1): _generate_cnc_gcode_for_part must schedule central-bore
+        drilling on f35/f36 and pilot + pre-ream + H7 G81 finish ream on f37, refusing any
+        G-code file that omits central-bore cycles."""
+        faces_f37 = [
+            {"face_id": 224, "surface": "plane", "normal": [0.0, 0.0, -1.0], "bbox": [[-27, -27, 22], [27, 27, 22]]},
+            {"face_id": 226, "surface": "plane", "normal": [0.0, 0.0, 1.0], "bbox": [[-27, -27, 32], [27, 27, 32]]},
+            {"face_id": 225, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-27, -27, 22], [27, 27, 32]]},
+            {"face_id": 227, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-6.1, -6.1, 22], [6.1, 6.1, 32]]},
+            {"face_id": 228, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[19.4, -2.6, 22], [24.6, 2.6, 32]]},
+            {"face_id": 229, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-24.6, -2.6, 22], [-19.4, 2.6, 32]]},
+            {"face_id": 230, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, 19.4, 22], [2.6, 24.6, 32]]},
+            {"face_id": 231, "surface": "cylinder", "normal": [0.0, 0.0, 1.0], "bbox": [[-2.6, -24.6, 22], [2.6, -19.4, 32]]},
+        ]
+        f37_part = next(p for p in mfg.PARTS if p.part_id == "f37")
+        captured_steps: list[dict] = []
+
+        def _fake_run(cadio_bin, allow_paths, steps, scratch_dir, plan_name, *, emit_bore: bool):
+            captured_steps.clear()
+            captured_steps.extend(steps)
+            out_nc = Path(steps[-1]["params"]["path"])
+            nc_lines = ["%", "O0037", "G21", "T1 M06", "T2 M06", "G98 G83 X22.000 Y0.000 Z22.000 R37.000 Q4.000 F220.0"]
+            if emit_bore:
+                nc_lines.extend([
+                    "T3 M06",
+                    "G98 G83 X0.000 Y0.000 Z22.000 R37.000 Q4.000 F200.0",
+                    "T4 M06",
+                    "G98 G83 X0.000 Y0.000 Z22.000 R37.000 Q4.000 F160.0",
+                    "T5 M06",
+                    "G98 G81 X0.000 Y0.000 Z22.000 R37.000 F80.0",
+                ])
+            nc_lines.extend(["M05", "M30", "%"])
+            text = "\n".join(nc_lines) + "\n"
+            out_nc.write_text(text, encoding="ascii")
+            op_entries = [
+                {
+                    "id": f"f{64 + i}",
+                    "name": s["params"]["name"],
+                    "body_id": "f37",
+                    "operation": s["params"]["operation"]["kind"],
+                    "passed": True,
+                    "gouge_count": 0,
+                    "max_gouge_mm": 0.0,
+                    "total_cutting_length_mm": 100.0,
+                    "estimated_cycle_time_sec": 10.0,
+                }
+                for i, s in enumerate(s for s in steps if s["id"] == "doc.generate_toolpath")
+            ]
+            step_results = [{"ok": True, "result": {}} for _ in steps]
+            step_results[-2] = {"ok": True, "result": {"verified_count": len(op_entries), "all_passed": True, "entries": op_entries}}
+            step_results[-1] = {"ok": True, "result": {"program_number": 37, "unit": "mm", "line_count": len(nc_lines), "bytes": len(text)}}
+            return {"ok": True, "steps": step_results}
+
+        orig_run = mfg.run_cadio_plan
+        try:
+            with tempfile.TemporaryDirectory(prefix="cadio-cam-unit-") as td:
+                tdp = Path(td)
+                mfg.run_cadio_plan = lambda **kw: _fake_run(**kw, emit_bore=True)
+                summary = mfg._generate_cnc_gcode_for_part(
+                    cadio_bin=Path("/bin/true"),
+                    source_path=mfg.DEFAULT_SOURCE,
+                    configuration="Standard",
+                    part=f37_part,
+                    faces=faces_f37,
+                    out_nc=tdp / "f37.nc",
+                    scratch_dir=tdp,
+                )
+                self.assertEqual(summary["central_bore_face_id"], 227)
+                self.assertAlmostEqual(summary["central_bore_diameter_mm"], 12.2, places=4)
+                self.assertTrue(summary["h7_finish_ream_included"])
+                toolpath_steps = [s for s in captured_steps if s["id"] == "doc.generate_toolpath"]
+                self.assertEqual(len(toolpath_steps), 6)
+                bore_ops = [
+                    s for s in toolpath_steps
+                    if s["params"]["operation"].get("hole_face_ids") == [227]
+                ]
+                self.assertEqual(len(bore_ops), 3)
+                self.assertNotIn("peck_depth_mm", bore_ops[-1]["params"]["operation"])
+
+                # Omitting central bore cycles from G-code must fail closed.
+                mfg.run_cadio_plan = lambda **kw: _fake_run(**kw, emit_bore=False)
+                with self.assertRaises(RuntimeError):
+                    mfg._generate_cnc_gcode_for_part(
+                        cadio_bin=Path("/bin/true"),
+                        source_path=mfg.DEFAULT_SOURCE,
+                        configuration="Standard",
+                        part=f37_part,
+                        faces=faces_f37,
+                        out_nc=tdp / "f37_missing_bore.nc",
+                        scratch_dir=tdp,
+                    )
+        finally:
+            mfg.run_cadio_plan = orig_run
 
 
 if __name__ == "__main__":
