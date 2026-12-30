@@ -1008,6 +1008,12 @@ fn patch_samples(
     } else {
         (&surface.knots_v, surface.degree_v, surface.weights.len())
     };
+    // A degree-p patch has polynomial flux degree at most 3p - 1.
+    // Each extra coordinate in a moment adds up to p in this parameter.
+    // Above the largest rule, use composite quadrature with the same
+    // node budget per degree. Subdivision is numerical, not exact.
+    let terms = (3 + order) * degree;
+    let pieces = terms.div_ceil(2 * GAUSS16.len());
     let mut samples = Vec::new();
     for span in degree..knots.len() - degree - 1 {
         let (start, end) = (knots[span], knots[span + 1]);
@@ -1025,19 +1031,20 @@ fn patch_samples(
                 }))
             })
             .fold(1., f64::max);
-        // A degree-p patch has flux degree at most 3p - 1 per parameter.
-        // Each extra coordinate in a moment adds up to p. Rational weights
-        // also invalidate the polynomial rule, even for a quadratic arc.
-        let rule: &[_] = if ratio > 1. || (3 + order) * degree > 2 * GAUSS.len() {
+        let rule: &[_] = if ratio > 1. || terms > 2 * GAUSS.len() {
             &GAUSS16
         } else {
             &GAUSS
         };
         for (a, half) in crate::nurbs::integration_panels(start, end, ratio) {
-            samples.extend(
-                rule.iter()
-                    .map(|&(node, w)| (a + half * (1. + node), half * w)),
-            );
+            let step = half / pieces as f64;
+            for i in 0..pieces {
+                let left = a + 2. * i as f64 * step;
+                samples.extend(
+                    rule.iter()
+                        .map(|&(node, w)| (left + step * (1. + node), step * w)),
+                );
+            }
         }
     }
     samples
@@ -1219,24 +1226,30 @@ mod tests {
 
     #[test]
     fn second_moment_of_a_trapezoid_is_independent_of_parameter_speed() {
-        // x = 0.01u + 0.99u^5. The plane at z = 1 spans 0 <= y <= 1 + x.
-        let patch = cadio_model::NurbsSurface {
-            degree_u: 5,
-            degree_v: 1,
-            control: (0..=5)
-                .map(|i| {
-                    let x = if i == 5 { 1. } else { 0.002 * f64::from(i) };
-                    vec![Point3::new(x, 0., 1.), Point3::new(x, 1. + x, 1.)]
-                })
-                .collect(),
-            weights: vec![vec![1.; 2]; 6],
-            knots_u: [vec![0.; 6], vec![1.; 6]].concat(),
-            knots_v: vec![0., 0., 1., 1.],
-        };
-        let mut xx = 0.;
-        super::per_span(&patch, 2, |p, n, w| xx += w * n.z * p.x * p.x);
-        // Integral from 0 to 1 of x^2 (1+x) dx.
-        assert!((xx - 7. / 12.).abs() < 1e-13, "{xx}");
+        for degree in [5, 16, 32] {
+            // x = 0.01u + 0.99u^p. The plane at z = 1 spans 0 <= y <= 1 + x.
+            let patch = cadio_model::NurbsSurface {
+                degree_u: degree,
+                degree_v: 1,
+                control: (0..=degree)
+                    .map(|i| {
+                        let x = if i == degree {
+                            1.
+                        } else {
+                            0.01 * i as f64 / degree as f64
+                        };
+                        vec![Point3::new(x, 0., 1.), Point3::new(x, 1. + x, 1.)]
+                    })
+                    .collect(),
+                weights: vec![vec![1.; 2]; degree + 1],
+                knots_u: [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
+                knots_v: vec![0., 0., 1., 1.],
+            };
+            let mut xx = 0.;
+            super::per_span(&patch, 2, |p, n, w| xx += w * n.z * p.x * p.x);
+            // Integral from 0 to 1 of x^2 (1+x) dx.
+            assert!((xx - 7. / 12.).abs() < 1e-13, "degree {degree}: {xx}");
+        }
     }
 
     #[test]
