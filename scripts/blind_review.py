@@ -413,10 +413,19 @@ def is_blocking_finding(finding: Any) -> bool:
     return True
 
 
+def is_resolved_finding(finding: Any) -> bool:
+    if not isinstance(finding, dict):
+        return False
+    if finding.get("resolved") is True:
+        return True
+    status = str(finding.get("status", "")).strip().lower()
+    return status in ("resolved", "fixed")
+
+
 def find_unresolved_blockers(findings: Any) -> list[dict[str, Any]]:
     if not isinstance(findings, list):
         return [{"severity": "blocker", "description": "invalid findings payload"}]
-    return [f for f in findings if is_blocking_finding(f)]
+    return [f for f in findings if is_blocking_finding(f) and not is_resolved_finding(f)]
 
 
 def normalize_journeys(journeys: str | list[str] | tuple[str, ...] | None) -> list[str]:
@@ -988,7 +997,9 @@ def build_isolated_runner_plan(
     real_exe = _resolve_executable_path(tokens[0], effective_cwd, real_python)
     _assert_not_exposing_forbidden_roots(real_exe, "runner executable", roots)
 
-    is_python_runner = real_exe == real_python
+    is_python_runner = real_exe == real_python or bool(
+        re.match(r"^python(?:\d+(?:\.\d+)*)?$", os.path.basename(real_exe), re.IGNORECASE)
+    )
     script_path: str | None = None
     inner_command = real_exe
     inner_args = tokens[1:]

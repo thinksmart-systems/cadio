@@ -138,9 +138,12 @@ class BlindReviewPolicyTests(unittest.TestCase):
             "python3 foo.py; rm -rf /",
             "python3 $(echo foo.py)",
             "python3 -c 'print(1)'",
+            "/usr/bin/python3 -c 'print(1)'",
         ):
             with self.assertRaises(ValueError, msg=bad_cmd):
-                if bad_cmd.startswith("python3 -c"):
+                if bad_cmd.endswith("'print(1)'"):
+                    if bad_cmd.startswith("/") and not os.access(bad_cmd.split()[0], os.X_OK):
+                        raise ValueError("skip unavailable system python")
                     br.build_isolated_runner_plan(runner=bad_cmd, repo=str(SCRIPTS_DIR.parent), workdir="/tmp")
                 else:
                     br.parse_runner_command(bad_cmd)
@@ -245,6 +248,36 @@ class BlindReviewPolicyTests(unittest.TestCase):
             self.assertFalse(rejected["ok"])
             self.assertEqual(rejected["receipt"]["decision"], "reject")
             self.assertEqual(rejected["receipt"]["rounds"], 2)
+
+            # 4. Round 1 blocker -> Round 2 resolved blocker + approve passes run_blind_review & verify_blind_review_receipt.
+            self.assertEqual(
+                br.find_unresolved_blockers([{"id": "F1", "severity": "blocker", "blocking": True, "resolved": True}]),
+                [],
+            )
+            resolve_runner = tmp_path / "resolve_runner.py"
+            resolve_runner.write_text(
+                "import json, os, sys\n"
+                "sys.stdin.read()\n"
+                "rnd = int(os.environ.get('CADIO_REVIEW_ROUND', '1'))\n"
+                "if rnd == 1:\n"
+                "    print(json.dumps({'decision': 'reject', 'findings': [{'id': 'F1', 'severity': 'blocker', 'blocking': True, 'description': 'fix me'}]}))\n"
+                "else:\n"
+                "    print(json.dumps({'decision': 'approve', 'findings': [{'id': 'F1', 'severity': 'blocker', 'blocking': True, 'resolved': True, 'description': 'fixed'}]}))\n",
+                encoding="utf-8",
+            )
+            r2_ok = br.run_blind_review(
+                repo=str(repo),
+                base=base_sha,
+                head=head_sha,
+                builder_model="deepseek/deepseek-v4.1-flash",
+                reviewer_model="gpt-6.3-astra",
+                runner=f"{sys.executable} {resolve_runner}",
+                max_rounds=2,
+            )
+            self.assertTrue(r2_ok["ok"], r2_ok)
+            self.assertEqual(r2_ok["receipt"]["rounds"], 2)
+            self.assertEqual(r2_ok["receipt"]["decision"], "approve")
+            self.assertTrue(br.verify_blind_review_receipt(r2_ok["receipt"], head_sha)["ok"])
 
 
 if __name__ == "__main__":

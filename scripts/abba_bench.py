@@ -239,8 +239,10 @@ def _invoke_sample(
         except Exception as exc:
             return {"arm": arm, "pair": pair, "slot": slot, "exit_code": res["returncode"], "wall_ms": None, "peak_rss_bytes": None, "error": f"invalid JSON from runner: {exc}"}
         exit_code = payload.get("exit_code", 0)
-        wall_ms = payload.get("wall_ms") if isinstance(payload.get("wall_ms"), (int, float)) else None
-        rss_bytes = payload.get("peak_rss_bytes") if isinstance(payload.get("peak_rss_bytes"), (int, float)) else None
+        raw_wall = payload.get("wall_ms")
+        raw_rss = payload.get("peak_rss_bytes")
+        wall_ms = raw_wall if isinstance(raw_wall, (int, float)) and not isinstance(raw_wall, bool) else None
+        rss_bytes = raw_rss if isinstance(raw_rss, (int, float)) and not isinstance(raw_rss, bool) else None
         err = payload.get("error") or f"command exited with code {exit_code}" if exit_code != 0 else None
         return {"arm": arm, "pair": pair, "slot": slot, "exit_code": exit_code, "wall_ms": wall_ms, "peak_rss_bytes": rss_bytes, "error": err}
 
@@ -308,10 +310,10 @@ def evaluate_abba_samples(
             if sample.get("exit_code") != 0 or sample.get("error"):
                 return {"ok": False, "valid": False, "reasons": [f"sample failed at pair {p} slot {s_idx} ({sample.get('arm')}): {sample.get('error') or sample.get('exit_code')}"], "pair_stats": []}
             wall_ms = sample.get("wall_ms")
-            if not isinstance(wall_ms, (int, float)) or not math.isfinite(wall_ms) or wall_ms <= 0:
+            if isinstance(wall_ms, bool) or not isinstance(wall_ms, (int, float)) or not math.isfinite(wall_ms) or wall_ms <= 0:
                 return {"ok": False, "valid": False, "reasons": [f"invalid wall_ms at pair {p} slot {s_idx}: {wall_ms}"], "pair_stats": []}
             rss = sample.get("peak_rss_bytes")
-            if not isinstance(rss, (int, float)) or not math.isfinite(rss) or rss <= 0:
+            if isinstance(rss, bool) or not isinstance(rss, (int, float)) or not math.isfinite(rss) or rss <= 0:
                 return {"ok": False, "valid": False, "reasons": [f"invalid peak_rss_bytes at pair {p} slot {s_idx}: {rss}"], "pair_stats": []}
 
         base_ms = (sl[0]["wall_ms"] + sl[3]["wall_ms"]) / 2.0

@@ -102,6 +102,80 @@ class DiffMutantsTests(unittest.TestCase):
             self.assertFalse(miss_res["ok"])
             self.assertEqual(miss_res["runs"][0]["status"], "missed_mutants")
 
+            # Missing outcomes.json (noop exit 0) MUST fail closed!
+            mock_noop = tmp_path / "mock-mutants-noop"
+            mock_noop.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            mock_noop.chmod(0o755)
+            noop_res = dm.run_diff_mutants(repo=str(repo), base=base, head="HEAD", mutants_bin=str(mock_noop))
+            self.assertFalse(noop_res["ok"])
+            self.assertEqual(noop_res["runs"][0]["status"], "missing_or_invalid_outcomes")
+
+            # 100% unviable mutants MUST fail closed even with high allow_unviable_ratio!
+            mock_unviable = tmp_path / "mock-mutants-unviable"
+            mock_unviable.write_text(
+                f"#!{sys.executable}\n"
+                "import json, pathlib, sys\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1]) / 'mutants.out'\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'outcomes.json').write_text(json.dumps({'outcomes': [{'summary': 'Unviable'}]}))\n",
+                encoding="utf-8",
+            )
+            mock_unviable.chmod(0o755)
+            unv_res = dm.run_diff_mutants(
+                repo=str(repo), base=base, head="HEAD", mutants_bin=str(mock_unviable), allow_unviable_ratio=1.0
+            )
+            self.assertFalse(unv_res["ok"])
+            self.assertEqual(unv_res["runs"][0]["status"], "all_unviable")
+
+    def test_noprefix_config_standalone_relative_diff_cargo_args_and_clean_tree_guard(self):
+        with tempfile.TemporaryDirectory(prefix="cadio-dm-hard-") as tmp:
+            tmp_path = Path(tmp)
+            repo, base = _make_rust_repo(tmp_path)
+            _git(repo, "config", "diff.noprefix", "true")
+            (repo / "tools" / "cadio-installer" / "src").mkdir(parents=True)
+            (repo / "tools" / "cadio-installer" / "Cargo.toml").write_text(
+                '[package]\nname = "cadio-installer"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "cadio-installer" / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "add standalone installer")
+
+            captured_file = tmp_path / "captured.json"
+            mock_inspect = tmp_path / "mock-mutants-inspect"
+            mock_inspect.write_text(
+                f"#!{sys.executable}\n"
+                "import json, pathlib, sys\n"
+                "diff_path = pathlib.Path(sys.argv[sys.argv.index('--in-diff') + 1])\n"
+                "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1]) / 'mutants.out'\n"
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'outcomes.json').write_text(json.dumps({'outcomes': [{'summary': 'CaughtMutant'}]}))\n"
+                f"pathlib.Path({str(captured_file)!r}).write_text(json.dumps({{'argv': sys.argv[1:], 'diff': diff_path.read_text(encoding='utf-8')}}))\n",
+                encoding="utf-8",
+            )
+            mock_inspect.chmod(0o755)
+
+            res = dm.run_diff_mutants(repo=str(repo), base=base, head="HEAD", mutants_bin=str(mock_inspect))
+            self.assertTrue(res["ok"], res)
+            captured = json.loads(captured_file.read_text(encoding="utf-8"))
+            self.assertIn("--cargo-arg=--offline", captured["argv"])
+            self.assertIn("--cargo-arg=--locked", captured["argv"])
+            self.assertNotIn("--", captured["argv"])
+            # Relative standalone diff starts with a/src/main.rs b/src/main.rs despite diff.noprefix=true!
+            self.assertIn("diff --git a/src/main.rs b/src/main.rs", captured["diff"])
+
+            # Dirty tree fails closed.
+            (repo / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+            dirty_res = dm.run_diff_mutants(repo=str(repo), base=base, head="HEAD", mutants_bin=str(mock_inspect))
+            self.assertFalse(dirty_res["ok"])
+            self.assertEqual(dirty_res["status"], "dirty_worktree")
+            (repo / "dirty.txt").unlink()
+
+            # Checked-out HEAD != --head fails closed.
+            _git(repo, "checkout", base)
+            head_mismatch = dm.run_diff_mutants(repo=str(repo), base=base, head="main", mutants_bin=str(mock_inspect))
+            self.assertFalse(head_mismatch["ok"])
+            self.assertEqual(head_mismatch["status"], "head_mismatch")
+
 
 class AbbaBenchTests(unittest.TestCase):
     def test_parse_peak_rss_macos_and_linux(self):
@@ -144,6 +218,13 @@ class AbbaBenchTests(unittest.TestCase):
         ev = ab.evaluate_abba_samples(samples, pairs=2, max_latency_regression_pct=10.0, max_rss_regression_pct=15.0)
         self.assertFalse(ev["ok"])
         self.assertEqual(len(ev["reasons"]), 2)
+
+        # Boolean wall_ms / peak_rss_bytes MUST NOT be accepted as 1ms / 1 byte.
+        bool_samples = [dict(s) for s in samples[:4]]
+        bool_samples[0]["wall_ms"] = True
+        bool_ev = ab.evaluate_abba_samples(bool_samples, pairs=1)
+        self.assertFalse(bool_ev["ok"])
+        self.assertIn("invalid wall_ms", bool_ev["reasons"][0])
 
     def test_real_usr_bin_time_and_timeout_reaping(self):
         if not os.access("/usr/bin/time", os.X_OK):

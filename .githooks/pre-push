@@ -312,21 +312,19 @@ if [[ "$force_full" == 0 && "$changed_count" -gt 0 ]]; then
     if [[ -n "${CADIO_PRE_PUSH_LANE2_CMD:-}" ]]; then
         sh -c "$CADIO_PRE_PUSH_LANE2_CMD"
     else
-        just static-checks
-        just spec-check
+        # `just fast-check` runs static-checks + governance-test + spec-check + ast-check with zero Cargo.
+        just fast-check
         lane2_tests=()
-        for candidate in \
-            scripts/tests/test_blind_review.py \
-            scripts/tests/test_merge_queue.py \
-            scripts/tests/test_shift_left_gates.py \
-            scripts/tests/test_dev_gates.py \
-            scripts/tests/test_verify_changed.py \
-            scripts/tests/test_release_publish.py \
-            scripts/tests/test_promote_release.py \
-            scripts/tests/test_golden_e2e.py \
-            scripts/tests/test_eval_scorecard.py \
-            scripts/tests/test_release_promotion_workflows.py; do
-            [[ -f "$ROOT/$candidate" ]] && lane2_tests+=("$candidate")
+        for candidate in "$ROOT"/scripts/tests/test_*.py; do
+            [[ -f "$candidate" ]] || continue
+            base="$(basename "$candidate")"
+            case "$base" in
+                # Installer suites compile tools/cadio-installer and route to Lane 3.
+                test_installer.py | test_linux_installer.py | test_windows_installer.py)
+                    continue
+                    ;;
+            esac
+            lane2_tests+=("scripts/tests/$base")
         done
         if ((${#lane2_tests[@]} > 0)); then
             python3 -B -m unittest "${lane2_tests[@]}"

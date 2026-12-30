@@ -160,6 +160,29 @@ class MergeQueueIntegrationTests(unittest.TestCase):
 
             # Valid full-range receipt succeeds and deduplicates on repeat enqueue.
             good = _write_receipt(fx["receipts"], "good", head_sha=c2, base_sha=base)
+            # Nonexistent branch with valid --sha fails closed.
+            with self.assertRaises(mq.AdmissionError):
+                mq.enqueue_item(
+                    repo=str(fx["work"]), branch="feat/does-not-exist", sha=c2, receipt_path=str(good), state_dir=str(fx["state_dir"])
+                )
+            # Unrelated --sha not an ancestor of --branch fails closed.
+            other_sha = _commit_branch(fx["work"], "feat/other", {"docs/other.md": "other\n"})
+            with self.assertRaises(mq.AdmissionError):
+                mq.enqueue_item(
+                    repo=str(fx["work"]), branch="feat/other", sha=c2, receipt_path=str(good), state_dir=str(fx["state_dir"])
+                )
+            # Merge commit in branch range fails closed at admission time.
+            _git(fx["work"], "checkout", "-B", "feat/merge-branch", c2)
+            _git(fx["work"], "merge", "--no-ff", other_sha, "-m", "merge commit")
+            merge_sha = _git(fx["work"], "rev-parse", "HEAD")
+            _git(fx["work"], "checkout", "main")
+            merge_rec = _write_receipt(fx["receipts"], "merge", head_sha=merge_sha, base_sha=base)
+            with self.assertRaises(mq.AdmissionError) as merge_err:
+                mq.enqueue_item(
+                    repo=str(fx["work"]), branch="feat/merge-branch", receipt_path=str(merge_rec), state_dir=str(fx["state_dir"])
+                )
+            self.assertIn("merge commit", str(merge_err.exception).lower())
+
             first = mq.enqueue_item(repo=str(fx["work"]), branch="feat/a", receipt_path=str(good), state_dir=str(fx["state_dir"]))
             self.assertEqual(first["action"], "enqueued")
             second = mq.enqueue_item(repo=str(fx["work"]), branch="feat/a", receipt_path=str(good), state_dir=str(fx["state_dir"]))

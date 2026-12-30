@@ -172,21 +172,22 @@ def filter_diff_for_paths(full_diff: str, allowed_paths: set[str]) -> str:
     return "".join(kept)
 
 
-def parse_mutants_outcomes(out_dir: str | Path) -> dict[str, int]:
+def parse_mutants_outcomes(out_dir: str | Path) -> tuple[bool, dict[str, int]]:
     counts = {"caught": 0, "missed": 0, "timeout": 0, "unviable": 0, "total": 0}
     outcomes_path = Path(out_dir) / "mutants.out" / "outcomes.json"
     if not outcomes_path.exists():
         outcomes_path = Path(out_dir) / "outcomes.json"
     if not outcomes_path.exists():
-        return counts
+        return False, counts
     try:
         data = json.loads(outcomes_path.read_text(encoding="utf-8"))
     except Exception:
-        return counts
-    outcomes = data.get("outcomes", []) if isinstance(data, dict) else []
-    for entry in outcomes:
+        return False, counts
+    if not isinstance(data, dict) or not isinstance(data.get("outcomes"), list):
+        return False, counts
+    for entry in data["outcomes"]:
         if not isinstance(entry, dict):
-            continue
+            return False, counts
         summary = entry.get("summary")
         if summary == "CaughtMutant":
             counts["caught"] += 1
@@ -199,7 +200,7 @@ def parse_mutants_outcomes(out_dir: str | Path) -> dict[str, int]:
         else:
             continue
         counts["total"] += 1
-    return counts
+    return True, counts
 
 
 def _write_json_atomic(path_out: str | Path, payload: Any) -> None:
@@ -239,6 +240,25 @@ def run_diff_mutants(
     base_sha = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"]).strip()  # type: ignore[union-attr]
     head_sha = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"]).strip()  # type: ignore[union-attr]
     merge_base = run_git(repo_root, ["merge-base", base_sha, head_sha]).strip()  # type: ignore[union-attr]
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not dry_run:
+        checked_out_head = (run_git(repo_root, ["rev-parse", "--verify", "HEAD^{commit}"]) or "").strip()
+        if checked_out_head != head_sha:
+            receipt = {
+                "schema_version": 1,
+                "ok": False,
+                "status": "head_mismatch",
+                "reason": f"checked-out HEAD ({checked_out_head}) does not match --head ({head_sha})",
+                "base_sha": merge_base,
+                "head_sha": head_sha,
+                "changed_production_rust": [],
+                "runs": [],
+                "created_at": now_iso,
+            }
+            if receipt_out:
+                _write_json_atomic(receipt_out, receipt)
+            return receipt
 
     name_status_raw = run_git(
         repo_root, ["diff", "--name-status", "--no-renames", "-z", f"{merge_base}..{head_sha}"]
@@ -251,7 +271,7 @@ def run_diff_mutants(
         idx += 2
         if status_code.startswith("D"):
             continue
-        if is_production_rust_source(rel_path) and (Path(repo_root) / rel_path).exists():
+        if is_production_rust_source(rel_path):
             changed_prod_rust.append(rel_path)
 
     crate_roots = discover_crate_roots(repo_root)
@@ -263,8 +283,6 @@ def run_diff_mutants(
             unmapped.append(rel)
             continue
         scoped_groups.setdefault(mapped["manifest_dir"], []).append(rel)
-
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if unmapped:
         receipt = {
             "schema_version": 1,
@@ -314,7 +332,24 @@ def run_diff_mutants(
             _write_json_atomic(receipt_out, receipt)
         return receipt
 
-    full_diff = run_git(repo_root, ["diff", "--no-color", "--no-ext-diff", f"{merge_base}..{head_sha}"]) or ""
+    if not dry_run:
+        dirty = (run_git(repo_root, ["status", "--porcelain=v1", "--untracked-files=normal"]) or "").strip()
+        if dirty:
+            receipt = {
+                "schema_version": 1,
+                "ok": False,
+                "status": "dirty_worktree",
+                "reason": "working tree must be clean before running cargo-mutants",
+                "base_sha": merge_base,
+                "head_sha": head_sha,
+                "changed_production_rust": sorted(set(changed_prod_rust)),
+                "runs": [],
+                "created_at": now_iso,
+            }
+            if receipt_out:
+                _write_json_atomic(receipt_out, receipt)
+            return receipt
+
     target_dir = _resolve_cargo_target_dir(repo_root)
     env = clean_git_env()
     env["CARGO_TARGET_DIR"] = target_dir
@@ -322,8 +357,33 @@ def run_diff_mutants(
     runs: list[dict[str, Any]] = []
     overall_ok = True
     for manifest_dir, files in sorted(scoped_groups.items()):
-        scoped_diff = filter_diff_for_paths(full_diff, set(files))
+        diff_args = [
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--unified=3",
+        ]
+        if manifest_dir != ".":
+            diff_args.append(f"--relative={manifest_dir}")
+        diff_args.extend([merge_base, head_sha, "--", *files])
+        scoped_diff = run_git(repo_root, diff_args) or ""
         if not scoped_diff.strip():
+            overall_ok = False
+            runs.append({
+                "manifest_dir": manifest_dir,
+                "files": files,
+                "exit_code": 6,
+                "status": "empty_scoped_diff",
+                "ok": False,
+                "stderr_tail": f"generated empty diff for changed production Rust file(s): {', '.join(files)}",
+            })
             continue
         if dry_run:
             runs.append({
@@ -349,9 +409,8 @@ def run_diff_mutants(
                 str(out_dir),
                 "--timeout",
                 str(timeout_secs),
-                "--",
-                "--offline",
-                "--locked",
+                "--cargo-arg=--offline",
+                "--cargo-arg=--locked",
             ]
             # Support custom mock executables that don't take the `mutants` cargo subcommand prefix.
             if os.path.basename(resolved_bin) != "cargo-mutants":
@@ -363,22 +422,34 @@ def run_diff_mutants(
                     str(out_dir),
                     "--timeout",
                     str(timeout_secs),
+                    "--cargo-arg=--offline",
+                    "--cargo-arg=--locked",
                 ]
             cwd = os.path.join(repo_root, manifest_dir) if manifest_dir != "." else repo_root
             res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
-            counts = parse_mutants_outcomes(out_dir)
+            outcomes_valid, counts = parse_mutants_outcomes(out_dir)
             meaning = EXIT_CODE_MEANINGS.get(res.returncode, f"exit_{res.returncode}")
             unviable_ratio = (counts["unviable"] / counts["total"]) if counts["total"] > 0 else 0.0
-            ratio_exceeded = counts["total"] > 0 and unviable_ratio > allow_unviable_ratio
-            run_ok = res.returncode == 0 and counts["missed"] == 0 and counts["timeout"] == 0 and not ratio_exceeded
+            all_unviable = counts["total"] > 0 and counts["unviable"] == counts["total"]
+            ratio_exceeded = counts["total"] > 0 and (unviable_ratio > allow_unviable_ratio or all_unviable)
+            if not outcomes_valid:
+                run_status = "missing_or_invalid_outcomes" if res.returncode == 0 else meaning
+                run_ok = False
+            elif res.returncode == 0 and ratio_exceeded:
+                run_status = "all_unviable" if all_unviable else "unviable_ratio_exceeded"
+                run_ok = False
+            else:
+                run_status = meaning
+                run_ok = res.returncode == 0 and counts["missed"] == 0 and counts["timeout"] == 0
             if not run_ok:
                 overall_ok = False
             runs.append({
                 "manifest_dir": manifest_dir,
                 "files": files,
                 "exit_code": res.returncode,
-                "status": "unviable_ratio_exceeded" if (res.returncode == 0 and ratio_exceeded) else meaning,
+                "status": run_status,
                 "ok": run_ok,
+                "outcomes_valid": outcomes_valid,
                 "counts": counts,
                 "unviable_ratio": round(unviable_ratio, 4),
                 "stderr_tail": (res.stderr or "")[-2000:].strip(),

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -416,11 +417,14 @@ def enqueue_item(
     except Exception as exc:
         raise AdmissionError(f"failed to parse blind-review receipt {receipt_path}: {exc}") from exc
 
-    candidate_sha = resolve_commit(repo_root, sha if sha else branch)
     branch_res = run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{branch}^{{commit}}"], allow_fail=True)
-    if sha and branch_res["ok"] and branch_res["stdout"].strip() != candidate_sha:
+    if not branch_res["ok"] or not branch_res["stdout"].strip():
+        raise AdmissionError(f"branch {branch!r} does not exist or is not a commit")
+    branch_sha = branch_res["stdout"].strip()
+    candidate_sha = resolve_commit(repo_root, sha) if sha else branch_sha
+    if sha and not is_ancestor(repo_root, candidate_sha, branch_sha):
         raise AdmissionError(
-            f"--sha {candidate_sha} does not match branch {branch} ({branch_res['stdout'].strip()})"
+            f"--sha {candidate_sha} is not an ancestor of branch {branch} ({branch_sha})"
         )
 
     allowlist = load_flagship_allowlist(config_path=allowlist_path)
@@ -441,6 +445,12 @@ def enqueue_item(
         commit_shas = _resolve_non_ancestor_commits(repo_root, base_sha, candidate_sha)
         if not commit_shas:
             raise AdmissionError(f"candidate {candidate_sha[:12]} ({branch}) has no commits ahead of base {base_sha[:12]}")
+        merges = run_git(repo_root, ["rev-list", "--merges", f"{base_sha}..{candidate_sha}"])["stdout"].strip()
+        if merges:
+            raise AdmissionError(
+                f"merge commit(s) are forbidden in linear merge queue ({base_sha[:12]}..{candidate_sha[:12]}): "
+                + ", ".join(line[:12] for line in merges.splitlines() if line.strip())
+            )
 
         reviewed_mb = _verify_reviewed_range_coverage(repo_root, receipt_data, candidate_sha, commit_shas)
         classification = classify_range(repo_root, base_sha, candidate_sha)
@@ -750,9 +760,9 @@ def _run_default_core_abba(worktree_dir: str, env: dict[str, str]) -> dict[str, 
                 sys.executable,
                 "scripts/abba_bench.py",
                 "--base-cmd",
-                f"{base_bin} --test-threads=1 --quiet",
+                f"{shlex.quote(base_bin)} --test-threads=1 --quiet",
                 "--head-cmd",
-                f"{head_bin} --test-threads=1 --quiet",
+                f"{shlex.quote(head_bin)} --test-threads=1 --quiet",
                 "--pairs",
                 env.get("CADIO_MQ_ABBA_PAIRS", "2"),
                 "--warmup",
