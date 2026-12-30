@@ -117,11 +117,40 @@ pub(super) fn split_coedge(
     out
 }
 
+/// Fast convex-hull AABB reject for a NURBS curve before expensive 512-step chord sampling.
+fn point_outside_nurbs_aabb(curve: &CurveDef, point: Point3, admitted: f64) -> bool {
+    let CurveDef::Nurbs(nc) = curve else {
+        return false;
+    };
+    let Some((first, rest)) = nc.control.split_first() else {
+        return false;
+    };
+    let (mut min_x, mut max_x) = (first.x, first.x);
+    let (mut min_y, mut max_y) = (first.y, first.y);
+    let (mut min_z, mut max_z) = (first.z, first.z);
+    for p in rest {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+        min_z = min_z.min(p.z);
+        max_z = max_z.max(p.z);
+    }
+    point.x < min_x - admitted
+        || point.x > max_x + admitted
+        || point.y < min_y - admitted
+        || point.y > max_y + admitted
+        || point.z < min_z - admitted
+        || point.z > max_z + admitted
+}
+
 /// Whether one stated run lies along another: its ends and middle are on the other curve.
 pub(super) fn curve_along(inner: &CurveDef, outer: &CurveDef, admitted: f64) -> bool {
-    [0.0, 0.5, 1.0]
-        .iter()
-        .all(|t| crate::validate::distance_to_curve(outer, inner.point_at(*t)) <= admitted)
+    [0.0, 0.5, 1.0].iter().all(|t| {
+        let p = inner.point_at(*t);
+        !point_outside_nurbs_aabb(outer, p, admitted)
+            && crate::validate::distance_to_curve(outer, p) <= admitted
+    })
 }
 
 /// Whether `ending` (which terminates at `node`) shares a non-empty overlap with `target`

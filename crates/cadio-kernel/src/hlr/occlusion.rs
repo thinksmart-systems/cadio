@@ -15,7 +15,8 @@ pub(super) struct OccludingFace<'a> {
     pub(super) min_2d: [f64; 2],
     pub(super) max_2d: [f64; 2],
     pub(super) min_depth: f64,
-    pub(super) ray_face: Option<PreparedRayFace<'a>>,
+    tol: Tolerance,
+    ray_face: OnceCell<Option<PreparedRayFace<'a>>>,
     analytic_trim: OnceCell<Option<PreparedFaceTrim<'a>>>,
 }
 
@@ -28,16 +29,6 @@ impl<'a> OccludingFace<'a> {
         (min_2d, max_2d, min_depth): ([f64; 2], [f64; 2], f64),
         tol: Tolerance,
     ) -> Self {
-        let ray_face = matches!(
-            surface,
-            SurfaceDef::Torus { .. }
-                | SurfaceDef::Revolution { .. }
-                | SurfaceDef::Extrusion { .. }
-                | SurfaceDef::Offset { .. }
-                | SurfaceDef::Nurbs(_)
-        )
-        .then(|| PreparedRayFace::new(body, face, tol))
-        .flatten();
         Self {
             body_index,
             body,
@@ -47,9 +38,16 @@ impl<'a> OccludingFace<'a> {
             min_2d,
             max_2d,
             min_depth,
-            ray_face,
+            tol,
+            ray_face: OnceCell::new(),
             analytic_trim: OnceCell::new(),
         }
+    }
+
+    pub(super) fn ray_face(&self) -> Option<&PreparedRayFace<'a>> {
+        self.ray_face
+            .get_or_init(|| PreparedRayFace::new(self.body, self.face, self.tol))
+            .as_ref()
     }
 
     pub(super) fn contains_uv(&self, uv: (f64, f64), tol: Tolerance) -> bool {

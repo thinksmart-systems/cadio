@@ -448,13 +448,13 @@ pub(super) fn conforming_faces(
     let mut conforming = BTreeSet::new();
     let mut perimeter = BTreeSet::new();
     for &(face, patch) in &grids {
-        if has_pole(patch) {
-            continue;
-        }
         // Wrapped walls share rows with grid caps. Only a single-period
         // wall next to a cached boundary needs to follow its rim samples.
         let wrapped = wraps(patch);
         if wrapped {
+            if crate::nurbs::collapsed_side(patch).is_some() {
+                continue;
+            }
             let (u, v) = crate::surface_eval::spline_periods(patch);
             if u.is_some() == v.is_some() {
                 continue;
@@ -487,6 +487,28 @@ pub(super) fn conforming_faces(
         {
             conforming.insert(face.id);
             perimeter.extend(edges.iter().map(|c| c.edge));
+        }
+    }
+    // Propagate conforming status across adjacent unstated-pcurve (e.g. STEP-imported) full NURBS
+    // patches so their shared edges all conform to the same `edge_cache` vertices.
+    loop {
+        let mut added = false;
+        for &(face, patch) in &grids {
+            if conforming.contains(&face.id) || wraps(patch) {
+                continue;
+            }
+            let edges = &face.loops[0].coedges;
+            if edges
+                .iter()
+                .any(|c| c.pcurve.is_none() && perimeter.contains(&c.edge))
+            {
+                conforming.insert(face.id);
+                perimeter.extend(edges.iter().map(|c| c.edge));
+                added = true;
+            }
+        }
+        if !added {
+            break;
         }
     }
     for (face, patch) in grids {
@@ -545,15 +567,6 @@ pub(super) fn wraps(patch: &cadio_model::NurbsSurface) -> bool {
         || crate::nurbs_intersect::closes_along(patch, false)
 }
 
-fn has_pole(surface: &cadio_model::NurbsSurface) -> bool {
-    let last = surface.control[0].len() - 1;
-    let apex = surface.control[0][last];
-    surface
-        .control
-        .iter()
-        .all(|row| row[last].distance(apex) <= 1e-9)
-}
-
 fn grid_positions(
     surface: &cadio_model::NurbsSurface,
     tolerance: Tolerance,
@@ -606,48 +619,74 @@ pub(super) fn patch_grid_with_ring(
     }
     let at = |i: usize, j: usize| grid[(i % columns) * rows + (j % rows)];
 
-    let (last_i, last_j) = if closed_u {
-        (columns, rows.saturating_sub(1))
+    let (mut first_i, mut last_i) = if closed_u {
+        (0, columns)
     } else {
-        (columns - 1, rows - 1)
+        (0, columns - 1)
     };
-    let mut last_j = if closed_v { rows } else { last_j };
-    // A pole is one point: the last row of the grid collapses onto it. Meshing that degenerate ring
-    // as cells gives the fan's own edges to two cells at once — 18 edges the closure check counted
-    // four and eight times — so the band next to a pole is a fan from the row before it.
-    let pole = (!closed_v && rows >= 2)
-        .then(|| at(0, rows - 1))
-        .filter(|pole| (1..columns).all(|i| at(i, rows - 1).distance(*pole) <= 1e-9));
-    if pole.is_some() {
-        last_j = rows - 2;
-    }
+    let (mut first_j, mut last_j) = if closed_v { (0, rows) } else { (0, rows - 1) };
+    // A pole is one point: one boundary row or column collapses onto it. Meshing that degenerate
+    // band as quads gives the fan's own edges to two cells at once, so the band next to a pole is
+    // meshed as a single fan from the adjacent interior row or column.
+    let collapsed = crate::nurbs::collapsed_side(surface).filter(|&(along_u, _)| {
+        if along_u {
+            !closed_v && rows >= 2
+        } else {
+            !closed_u && columns >= 2
+        }
+    });
 
     if let Some(outer) = outer_ring
         && !closed_u
         && !closed_v
-        && pole.is_none()
         && columns >= 3
         && rows >= 3
-        && let Some(conformed) =
-            conformed_patch_grid(surface, sense, corner_tolerance, &us, &vs, &grid, outer)
     {
-        return conformed;
+        if let Some((along_u, side)) = collapsed {
+            if let Some(conformed) = conformed_collapsed_patch_grid(
+                surface,
+                sense,
+                corner_tolerance,
+                &us,
+                &vs,
+                &grid,
+                outer,
+                along_u,
+                side,
+            ) {
+                return conformed;
+            }
+        } else if let Some(conformed) =
+            conformed_patch_grid(surface, sense, corner_tolerance, &us, &vs, &grid, outer)
+        {
+            return conformed;
+        }
     }
 
-    let mut triangles = Vec::with_capacity(last_i * last_j * 2);
-    for i in 0..last_i {
+    match collapsed {
+        Some((true, 0)) => first_j = 1,
+        Some((true, 1)) => last_j = rows - 2,
+        Some((false, 0)) => first_i = 1,
+        Some((false, 1)) => last_i = columns - 2,
+        _ => {}
+    }
+
+    let mut triangles = Vec::with_capacity(
+        last_i.saturating_sub(first_i) * last_j.saturating_sub(first_j) * 2 + columns + rows,
+    );
+    for i in first_i..last_i {
         let u0 = us[i];
         let u1 = if i + 1 < columns {
             us[i + 1]
         } else {
             domain_u[1]
         };
-        for j in 0..last_j {
+        for j in first_j..last_j {
             let v0 = vs[j];
             let v1 = if j + 1 < rows { vs[j + 1] } else { domain_v[1] };
-            let low_u = !closed_u && i == 0;
+            let low_u = !closed_u && i == first_i;
             let high_u = !closed_u && i + 1 == last_i;
-            let low_v = !closed_v && j == 0;
+            let low_v = !closed_v && j == first_j;
             let high_v = !closed_v && j + 1 == last_j;
             let shared = if (low_u && low_v) || (high_u && high_v) {
                 0
@@ -669,33 +708,67 @@ pub(super) fn patch_grid_with_ring(
             );
         }
     }
-    if let Some(pole) = pole {
+    if let Some((along_u, side)) = collapsed {
+        let raw_pole = if along_u {
+            at(0, side * (rows - 1))
+        } else {
+            at(side * (columns - 1), 0)
+        };
         // Adjacent fans share a topological apex. The two collapsed
         // control rows can approach that point from different directions.
         let pole = boundary
-            .and_then(|ring| ring.iter().find(|p| p.distance(pole) <= 1e-9))
+            .and_then(|ring| ring.iter().find(|p| p.distance(raw_pole) <= 1e-9))
             .copied()
-            .unwrap_or(pole);
-        let v0 = vs[rows - 2];
-        let v1 = domain_v[1];
-        for i in 0..last_i {
-            let u0 = us[i];
-            let u1 = if i + 1 < columns {
-                us[i + 1]
+            .unwrap_or(raw_pole);
+        if along_u {
+            let adj_j = if side == 0 { 1 } else { rows - 2 };
+            let (v0, v1) = if side == 0 {
+                (domain_v[0], vs[1])
             } else {
-                domain_u[1]
+                (vs[rows - 2], domain_v[1])
             };
-            let (one, two) = (at(i, rows - 2), at(i + 1, rows - 2));
-            if (two - one).cross(pole - one).length() > 1e-18 {
-                let facing = cell_facing(surface, u0, u1, v0, v1, sense).unwrap_or_else(|| {
-                    let fallback = (two - one).cross(pole - one);
-                    if sense == Sense::Reversed {
-                        fallback * -1.0
-                    } else {
-                        fallback
-                    }
-                });
-                triangles.push(oriented(pole, two, one, facing));
+            for i in first_i..last_i {
+                let u0 = us[i];
+                let u1 = if i + 1 < columns {
+                    us[i + 1]
+                } else {
+                    domain_u[1]
+                };
+                let (one, two) = (at(i, adj_j), at(i + 1, adj_j));
+                if (two - one).cross(pole - one).length() > 1e-18 {
+                    let facing = cell_facing(surface, u0, u1, v0, v1, sense).unwrap_or_else(|| {
+                        let fallback = (two - one).cross(pole - one);
+                        if sense == Sense::Reversed {
+                            fallback * -1.0
+                        } else {
+                            fallback
+                        }
+                    });
+                    triangles.push(oriented(pole, two, one, facing));
+                }
+            }
+        } else {
+            let adj_i = if side == 0 { 1 } else { columns - 2 };
+            let (u0, u1) = if side == 0 {
+                (domain_u[0], us[1])
+            } else {
+                (us[columns - 2], domain_u[1])
+            };
+            for j in first_j..last_j {
+                let v0 = vs[j];
+                let v1 = if j + 1 < rows { vs[j + 1] } else { domain_v[1] };
+                let (one, two) = (at(adj_i, j), at(adj_i, j + 1));
+                if (two - one).cross(pole - one).length() > 1e-18 {
+                    let facing = cell_facing(surface, u0, u1, v0, v1, sense).unwrap_or_else(|| {
+                        let fallback = (two - one).cross(pole - one);
+                        if sense == Sense::Reversed {
+                            fallback * -1.0
+                        } else {
+                            fallback
+                        }
+                    });
+                    triangles.push(oriented(pole, two, one, facing));
+                }
             }
         }
     }
@@ -854,6 +927,330 @@ fn conformed_patch_grid(
             triangles.push(oriented(a, b, c, facing));
         }
     }
+    Some(triangles)
+}
+
+/// Mesh an untrimmed 3-sided collapsed-pole NURBS patch with an interior grid, a pole fan from
+/// the last interior row to the exact `edge_cache` pole vertex, and 3 watertight zipper strips
+/// conforming bit-for-bit to `outer`.
+#[allow(clippy::too_many_arguments)]
+fn conformed_collapsed_patch_grid(
+    surface: &cadio_model::NurbsSurface,
+    sense: Sense,
+    corner_tolerance: f64,
+    us: &[f64],
+    vs: &[f64],
+    grid: &[Point3],
+    outer: &[Point3],
+    along_u: bool,
+    side: usize,
+) -> Option<Vec<Triangle>> {
+    if outer.len() < 3 {
+        return None;
+    }
+    let (columns, rows) = (us.len(), vs.len());
+    let (w, h) = if along_u {
+        (columns, rows)
+    } else {
+        (rows, columns)
+    };
+    if w < 4 || h < 4 {
+        return None;
+    }
+
+    // Virtual `(c, r)` grid with `r = 0` at the non-collapsed base and `r = h - 1` at the pole.
+    let to_uv_idx = |c: usize, r: usize| -> (usize, usize) {
+        let trans = if side == 1 { r } else { h - 1 - r };
+        if along_u { (c, trans) } else { (trans, c) }
+    };
+    let vgrid = |c: usize, r: usize| -> Point3 {
+        let (iu, iv) = to_uv_idx(c, r);
+        grid[iu * rows + iv]
+    };
+    let col_pos: Vec<f64> = if along_u { us.to_vec() } else { vs.to_vec() };
+    let row_pos: Vec<f64> = {
+        let raw = if along_u { vs } else { us };
+        if side == 1 {
+            raw.to_vec()
+        } else {
+            raw.iter().copied().rev().collect()
+        }
+    };
+    let cr_facing = |c0: f64, c1: f64, r0: f64, r1: f64| -> Option<Vector3> {
+        let (ca, cb) = (c0.min(c1), c0.max(c1));
+        let (ra, rb) = (r0.min(r1), r0.max(r1));
+        if along_u {
+            cell_facing(surface, ca, cb, ra, rb, sense)
+        } else {
+            cell_facing(surface, ra, rb, ca, cb, sense)
+        }
+    };
+    let fallback_facing = {
+        let ([u0, u1], [v0, v1]) = surface.domain();
+        cell_facing(surface, u0, u1, v0, v1, sense)?
+    };
+
+    let c0_pt = vgrid(0, 0);
+    let c1_pt = vgrid(w - 1, 0);
+    let pole_raw = vgrid(0, h - 1);
+    let match_tol = corner_tolerance.max(1e-6);
+    let mut assigned = [usize::MAX; 3];
+    for (slot, target) in [c0_pt, c1_pt, pole_raw].into_iter().enumerate() {
+        let (idx, gap) = outer
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !assigned[..slot].contains(i))
+            .map(|(i, p)| (i, p.distance(target)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if gap > match_tol {
+            return None;
+        }
+        assigned[slot] = idx;
+    }
+    let [idx_c0, idx_c1, idx_pole] = assigned;
+    let pole_pt = outer[idx_pole];
+
+    let extract_arc = |from: usize, to: usize, avoid: usize| -> Vec<Point3> {
+        let n = outer.len();
+        let step_fwd = (to + n - from) % n;
+        let avoid_fwd = (avoid + n - from) % n;
+        let mut pts = Vec::new();
+        if avoid_fwd > step_fwd {
+            for k in 0..=step_fwd {
+                pts.push(outer[(from + k) % n]);
+            }
+        } else {
+            let step_bwd = (from + n - to) % n;
+            for k in 0..=step_bwd {
+                pts.push(outer[(from + n - k) % n]);
+            }
+        }
+        pts
+    };
+
+    let arc_base = extract_arc(idx_c0, idx_c1, idx_pole);
+    let arc_0 = extract_arc(idx_c0, idx_pole, idx_c1);
+    let arc_1 = extract_arc(idx_c1, idx_pole, idx_c0);
+    if arc_base.len() < 2 || arc_0.len() < 2 || arc_1.len() < 2 {
+        return None;
+    }
+
+    // Parameterize each boundary arc onto its grid polyline (normalized to [0, 1]) so the zipper
+    // follows exact `edge_cache` vertex order while picking the shortest diagonals in UV space.
+    let max_gap = corner_tolerance.max(0.05 * patch_extent(surface)).max(1e-2);
+    let param_on_polyline =
+        |arc: &[Point3], poly: &[(f64, Point3)]| -> Option<Vec<(f64, Point3)>> {
+            let t_first = poly.first()?.0;
+            let t_last = poly.last()?.0;
+            let span = (t_last - t_first).abs().max(1e-12);
+            let dir = (t_last - t_first).signum();
+            let mut out = Vec::with_capacity(arc.len());
+            let mut prev_norm = 0.0_f64;
+            for (idx, &p) in arc.iter().enumerate() {
+                let norm = if idx == 0 {
+                    0.0
+                } else if idx + 1 == arc.len() {
+                    1.0
+                } else {
+                    let mut best_t = t_first;
+                    let mut best_d2 = f64::INFINITY;
+                    for win in poly.windows(2) {
+                        let (ta, pa) = win[0];
+                        let (tb, pb) = win[1];
+                        let ab = pb - pa;
+                        let len_sq = ab.dot(ab);
+                        let f = if len_sq <= 1e-24 {
+                            0.0
+                        } else {
+                            ((p - pa).dot(ab) / len_sq).clamp(0.0, 1.0)
+                        };
+                        let proj = pa + ab * f;
+                        let d2 = (p - proj).dot(p - proj);
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_t = ta + f * (tb - ta);
+                        }
+                    }
+                    if best_d2.sqrt() > max_gap {
+                        return None;
+                    }
+                    let raw_norm = ((best_t - t_first) * dir / span).clamp(0.0, 1.0);
+                    raw_norm.max(prev_norm)
+                };
+                prev_norm = norm;
+                out.push((norm, p));
+            }
+            Some(out)
+        };
+
+    let base_poly: Vec<(f64, Point3)> = (0..w).map(|c| (col_pos[c], vgrid(c, 0))).collect();
+    let side0_poly: Vec<(f64, Point3)> = (0..h).map(|r| (row_pos[r], vgrid(0, r))).collect();
+    let side1_poly: Vec<(f64, Point3)> = (0..h).map(|r| (row_pos[r], vgrid(w - 1, r))).collect();
+
+    let side_base = param_on_polyline(&arc_base, &base_poly)?;
+    let side_0 = param_on_polyline(&arc_0, &side0_poly)?;
+    let side_1 = param_on_polyline(&arc_1, &side1_poly)?;
+
+    let col_span = (col_pos[w - 1] - col_pos[0]).abs().max(1e-12);
+    let col_dir = (col_pos[w - 1] - col_pos[0]).signum();
+    let row_span = (row_pos[h - 1] - row_pos[0]).abs().max(1e-12);
+    let row_dir = (row_pos[h - 1] - row_pos[0]).signum();
+    let col_norm = |c: usize| ((col_pos[c] - col_pos[0]) * col_dir / col_span).clamp(0.0, 1.0);
+    let row_norm = |r: usize| ((row_pos[r] - row_pos[0]) * row_dir / row_span).clamp(0.0, 1.0);
+    let col_from_norm = |n: f64| col_pos[0] + col_dir * n * col_span;
+    let row_from_norm = |n: f64| row_pos[0] + row_dir * n * row_span;
+
+    let mut triangles = Vec::with_capacity(w * h * 2 + outer.len() * 2);
+
+    // 1. Interior quads `[1..w-2] x [1..h-2]`.
+    for c in 1..w - 2 {
+        for r in 1..h - 2 {
+            let (u0, v0) = if along_u {
+                (
+                    col_pos[c].min(col_pos[c + 1]),
+                    row_pos[r].min(row_pos[r + 1]),
+                )
+            } else {
+                (
+                    row_pos[r].min(row_pos[r + 1]),
+                    col_pos[c].min(col_pos[c + 1]),
+                )
+            };
+            let (u1, v1) = if along_u {
+                (
+                    col_pos[c].max(col_pos[c + 1]),
+                    row_pos[r].max(row_pos[r + 1]),
+                )
+            } else {
+                (
+                    row_pos[r].max(row_pos[r + 1]),
+                    col_pos[c].max(col_pos[c + 1]),
+                )
+            };
+            emit_patch_quad(
+                surface,
+                sense,
+                u0,
+                u1,
+                v0,
+                v1,
+                [
+                    vgrid(c, r),
+                    vgrid(c + 1, r),
+                    vgrid(c + 1, r + 1),
+                    vgrid(c, r + 1),
+                ],
+                0,
+                &mut triangles,
+            );
+        }
+    }
+
+    // 2. Pole fan from top interior row `r = h - 2`, `c = 1..w-2` to `pole_pt`.
+    for c in 1..w - 2 {
+        let a = vgrid(c, h - 2);
+        let b = vgrid(c + 1, h - 2);
+        let facing = cr_facing(col_pos[c], col_pos[c + 1], row_pos[h - 2], row_pos[h - 1])
+            .unwrap_or(fallback_facing);
+        triangles.push(oriented(a, b, pole_pt, facing));
+    }
+
+    // Helper: monotone zipper between an outer chain and an interior grid chain.
+    let zipper = |out: &mut Vec<Triangle>,
+                  outer_chain: &[(f64, Point3)],
+                  inner_chain: &[(f64, Point3)],
+                  is_base: bool,
+                  fixed_col_lo: f64,
+                  fixed_col_hi: f64| {
+        let (mut i, mut j) = (0usize, 0usize);
+        while i + 1 < outer_chain.len() || j + 1 < inner_chain.len() {
+            let (t0, a) = outer_chain[i];
+            let (t1, b) = inner_chain[j];
+            let (t2, c) = if j + 1 == inner_chain.len()
+                || (i + 1 < outer_chain.len()
+                    && (outer_chain[i + 1].0 - t1).abs() <= (inner_chain[j + 1].0 - t0).abs())
+            {
+                i += 1;
+                outer_chain[i]
+            } else {
+                j += 1;
+                inner_chain[j]
+            };
+            let lo = t0.min(t1).min(t2);
+            let hi = t0.max(t1).max(t2);
+            let facing = if is_base {
+                cr_facing(col_from_norm(lo), col_from_norm(hi), row_pos[0], row_pos[1])
+            } else {
+                cr_facing(
+                    fixed_col_lo,
+                    fixed_col_hi,
+                    row_from_norm(lo),
+                    row_from_norm(hi),
+                )
+            }
+            .unwrap_or(fallback_facing);
+            out.push(oriented(a, b, c, facing));
+        }
+    };
+
+    // 3. Base zipper strip (`r = 0` outer chain vs `r = 1`, `c = 1..=w-2` interior chain).
+    let inner_base: Vec<(f64, Point3)> = (1..=w - 2).map(|c| (col_norm(c), vgrid(c, 1))).collect();
+    zipper(&mut triangles, &side_base, &inner_base, true, 0.0, 0.0);
+
+    // 4. Side 0 zipper strip (`side_0[..len-1]` vs `c = 1`, `r = 1..=h-2`) + final pole triangle.
+    let inner_0: Vec<(f64, Point3)> = (1..=h - 2).map(|r| (row_norm(r), vgrid(1, r))).collect();
+    let s0_body = &side_0[..side_0.len() - 1];
+    zipper(
+        &mut triangles,
+        s0_body,
+        &inner_0,
+        false,
+        col_pos[0],
+        col_pos[1],
+    );
+    let s0_last = s0_body[s0_body.len() - 1];
+    let s0_pole_facing = cr_facing(
+        col_pos[0],
+        col_pos[1],
+        row_from_norm(s0_last.0.min(row_norm(h - 2))),
+        row_pos[h - 1],
+    )
+    .unwrap_or(fallback_facing);
+    triangles.push(oriented(
+        s0_last.1,
+        vgrid(1, h - 2),
+        pole_pt,
+        s0_pole_facing,
+    ));
+
+    // 5. Side 1 zipper strip (`side_1[..len-1]` vs `c = w - 2`, `r = 1..=h-2`) + final pole triangle.
+    let inner_1: Vec<(f64, Point3)> = (1..=h - 2)
+        .map(|r| (row_norm(r), vgrid(w - 2, r)))
+        .collect();
+    let s1_body = &side_1[..side_1.len() - 1];
+    zipper(
+        &mut triangles,
+        s1_body,
+        &inner_1,
+        false,
+        col_pos[w - 2],
+        col_pos[w - 1],
+    );
+    let s1_last = s1_body[s1_body.len() - 1];
+    let s1_pole_facing = cr_facing(
+        col_pos[w - 2],
+        col_pos[w - 1],
+        row_from_norm(s1_last.0.min(row_norm(h - 2))),
+        row_pos[h - 1],
+    )
+    .unwrap_or(fallback_facing);
+    triangles.push(oriented(
+        s1_last.1,
+        vgrid(w - 2, h - 2),
+        pole_pt,
+        s1_pole_facing,
+    ));
+
     Some(triangles)
 }
 

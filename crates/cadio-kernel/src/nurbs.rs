@@ -11,7 +11,9 @@ mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
 pub use projection::TrimProjection;
-pub(crate) use region::{PolarRim, Region, polar_axis, region};
+pub(crate) use region::{
+    PolarRim, Region, collapsed_side, is_full_collapsed_patch, polar_axis, region,
+};
 
 /// The knot spans a patch is smooth over.
 ///
@@ -148,78 +150,95 @@ pub fn invert(surface: &NurbsSurface, point: Point3, tolerance: f64) -> Option<(
         return None;
     }
     let target = Vector3::from(point);
-    // The coarse scan seeds Newton; a surface with a fold or a nearly parallel Jacobian can walk
-    // away from the right patch, so the best few seeds are tried in order.
-    const STEPS: usize = 8;
-    let mut seeds: Vec<(f64, f64, f64)> = Vec::new();
-    for i in 0..=STEPS {
-        for j in 0..=STEPS {
-            let u = u_low + (u_high - u_low) * i as f64 / STEPS as f64;
-            let v = v_low + (v_high - v_low) * j as f64 / STEPS as f64;
-            let (at, _, _) = evaluate(surface, u, v);
-            seeds.push(((Vector3::from(at) - target).length(), u, v));
-        }
-    }
-    seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut best: Option<(f64, f64, f64)> = None;
-    for (distance, u, v) in seeds.into_iter().take(4) {
-        if distance <= tolerance {
-            return Some((u, v));
-        }
-        if let Some((distance, u, v)) = refine(surface, target, (u, v), tolerance)
-            && best.is_none_or(|(closest, _, _)| distance < closest)
-        {
-            best = Some((distance, u, v));
-        }
-    }
-    best.filter(|(distance, _, _)| *distance <= tolerance)
-        .map(|(_, u, v)| (u, v))
-}
+    let tol_sq = tolerance * tolerance;
+    let exact_tol = (1e-12 * (1.0 + target.length())).min(tolerance);
 
-/// Newton on the two partials, from one seed, bounded by the surface's own limits.
-fn refine(
-    surface: &NurbsSurface,
-    target: Vector3,
-    seed: (f64, f64),
-    tolerance: f64,
-) -> Option<(f64, f64, f64)> {
-    let ([u_low, u_high], [v_low, v_high]) = surface.domain();
-    let (mut u, mut v) = seed;
-    for _ in 0..32 {
-        let (at, along_u, along_v) = evaluate(surface, u, v);
-        let residual = Vector3::from(at) - target;
-        let distance = residual.length();
-        if distance <= tolerance {
-            return Some((distance, u, v));
+    // Tier 1: fast 9x9 uniform grid (`81` position evaluations) resolves almost all ordinary
+    // NURBS queries in microseconds; Tier 2 adds knot-span stations only when Tier 1 misses
+    // (e.g. multi-turn helices or high-span sharp leading edges).
+    let mut best: Option<(f64, f64, f64)> = None;
+    let try_grid = |us: &[f64],
+                    vs: &[f64],
+                    max_seeds: usize,
+                    best: &mut Option<(f64, f64, f64)>|
+     -> Option<(f64, f64)> {
+        let mut seeds: Vec<(f64, f64, f64)> = Vec::with_capacity(us.len() * vs.len());
+        for &u in us {
+            for &v in vs {
+                let at = evaluate_point(surface, u, v);
+                let d = Vector3::from(at) - target;
+                seeds.push((d.dot(d), u, v));
+            }
         }
-        let (a, b, c) = (
-            along_u.dot(along_u),
-            along_u.dot(along_v),
-            along_v.dot(along_v),
-        );
-        let (p, q) = (-along_u.dot(residual), -along_v.dot(residual));
-        let determinant = a * c - b * b;
-        // A degenerate Jacobian is a point where the surface's parameterisation collapses; Newton
-        // has nothing to solve there, so the seed is abandoned rather than nudged.
-        if determinant.abs() <= 1e-18 {
-            return None;
+        seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (dist_sq, u, v) in seeds.into_iter().take(max_seeds) {
+            if dist_sq <= tol_sq {
+                let distance = dist_sq.sqrt();
+                if best.is_none_or(|(closest, _, _)| distance < closest) {
+                    *best = Some((distance, u, v));
+                }
+                if distance <= exact_tol {
+                    return Some((u, v));
+                }
+            }
+            if let Some((distance, ru, rv)) = crate::surface_eval::refine_spline(
+                surface,
+                target,
+                (u, v),
+                (u_low, u_high),
+                (v_low, v_high),
+            ) && best.is_none_or(|(closest, _, _)| distance < closest)
+            {
+                *best = Some((distance, ru, rv));
+                if distance <= exact_tol {
+                    return Some((ru, rv));
+                }
+            }
         }
-        let step_u = (p * c - q * b) / determinant;
-        let step_v = (a * q - b * p) / determinant;
-        if !step_u.is_finite() || !step_v.is_finite() {
-            return None;
-        }
-        // Clamp the Newton iterate to the surface's parameter domain.
-        let next_u = (u + step_u).clamp(u_low, u_high);
-        let next_v = (v + step_v).clamp(v_low, v_high);
-        let moved = (next_u - u).abs().max((next_v - v).abs());
-        (u, v) = (next_u, next_v);
-        if moved <= 1e-15 {
-            // Converged to a parameter whose point is still too far: not an inversion.
-            return None;
-        }
+        best.filter(|(distance, _, _)| *distance <= tolerance)
+            .map(|(_, u, v)| (u, v))
+    };
+
+    let mut fast_u = [0.0; 9];
+    let mut fast_v = [0.0; 9];
+    for i in 0..=8 {
+        let f = i as f64 / 8.0;
+        fast_u[i] = u_low + (u_high - u_low) * f;
+        fast_v[i] = v_low + (v_high - v_low) * f;
     }
-    None
+    if let Some(found) = try_grid(&fast_u, &fast_v, 4, &mut best) {
+        return Some(found);
+    }
+
+    let spans_u = spans(&surface.knots_u, u_low, u_high);
+    let spans_v = spans(&surface.knots_v, v_low, v_high);
+    if spans_u.len() <= 8 && spans_v.len() <= 8 {
+        return None;
+    }
+    let stations = |[lo, hi]: [f64; 2], span_list: Vec<(f64, f64)>| -> Vec<f64> {
+        let mut pts = Vec::with_capacity(span_list.len().min(64) + 10);
+        for i in 0..=8 {
+            pts.push(lo + (hi - lo) * (i as f64 / 8.0));
+        }
+        if span_list.len() <= 32 {
+            for (a, b) in span_list {
+                pts.push(a);
+                pts.push(0.5 * (a + b));
+            }
+        } else {
+            let stride = (span_list.len() / 48).max(1);
+            for (a, b) in span_list.into_iter().step_by(stride) {
+                pts.push(0.5 * (a + b));
+            }
+        }
+        pts.sort_by(f64::total_cmp);
+        let eps = 1e-12 * (hi - lo).abs().max(1.0);
+        pts.dedup_by(|a, b| (*a - *b).abs() <= eps);
+        pts
+    };
+    let us = stations([u_low, u_high], spans_u);
+    let vs = stations([v_low, v_high], spans_v);
+    try_grid(&us, &vs, 6, &mut best)
 }
 
 /// The unit normal, when the partials are not parallel.
@@ -290,6 +309,312 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
         u.clamp(domain_u[0], domain_u[1]),
         v.clamp(domain_v[0], domain_v[1]),
     )
+}
+
+/// Conservative oriented bounding box aligned with an orthonormal frame `(axes[0], axes[1], axes[2])`.
+#[derive(Clone, Copy)]
+pub(crate) struct ControlObb {
+    pub(crate) origin: Point3,
+    pub(crate) axes: [Vector3; 3],
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
+}
+
+/// Insert knot `t` into a 1D homogeneous B-spline curve until its multiplicity reaches `degree`
+/// (Piegl & Tiller A5.1). Preserves the rational curve identically while splitting its control
+/// polygon at `t` so sub-intervals have exact, non-overlapping convex hulls.
+fn insert_knot_to_degree(
+    knots: &mut Vec<f64>,
+    rows: &mut Vec<Vec<[f64; 4]>>,
+    degree: usize,
+    t: f64,
+) {
+    let n = rows.len();
+    if n <= degree || knots.len() != n + degree + 1 {
+        return;
+    }
+    let lo = knots[degree];
+    let hi = knots[n];
+    let span = (hi - lo).abs();
+    if span <= 0.0 || t <= lo + 1e-12 * span || t >= hi - 1e-12 * span {
+        return;
+    }
+    // Snap to an existing knot within 1e-12 * span so we never create a degenerate zero-width span.
+    let snap = 1e-12 * span;
+    let t = knots
+        .iter()
+        .copied()
+        .find(|&k| (k - t).abs() <= snap)
+        .unwrap_or(t);
+    let existing = knots.iter().filter(|&&k| k == t).count();
+    let needed = degree.saturating_sub(existing);
+    if needed == 0 {
+        return;
+    }
+    let cols = rows[0].len();
+    for _ in 0..needed {
+        let cur_n = rows.len();
+        let k = find_span(knots, degree, cur_n, t);
+        let mut next_rows = Vec::with_capacity(cur_n + 1);
+        for row in &rows[..=k - degree] {
+            next_rows.push(row.clone());
+        }
+        for i in (k - degree + 1)..=k {
+            let denom = knots[i + degree] - knots[i];
+            let alpha = if denom > 0.0 {
+                ((t - knots[i]) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let one_minus = 1.0 - alpha;
+            let mut blended = Vec::with_capacity(cols);
+            for j in 0..cols {
+                let a = rows[i - 1][j];
+                let b = rows[i][j];
+                blended.push([
+                    one_minus * a[0] + alpha * b[0],
+                    one_minus * a[1] + alpha * b[1],
+                    one_minus * a[2] + alpha * b[2],
+                    one_minus * a[3] + alpha * b[3],
+                ]);
+            }
+            next_rows.push(blended);
+        }
+        for row in &rows[k..] {
+            next_rows.push(row.clone());
+        }
+        *rows = next_rows;
+        knots.insert(k + 1, t);
+    }
+}
+
+/// Produce an equivalent `NurbsSurface` with `u_splits` and `v_splits` inserted up to `C^0`
+/// multiplicity (`degree_u` / `degree_v`) via exact homogeneous Boehm knot insertion.
+///
+/// Subpatch bounding volumes (`active_control_bounds` / `active_control_obb`) evaluated on the
+/// refined surface remain 100% mathematically conservative while eliminating span leakage across
+/// grid boundaries (e.g. single-span degree-1 ruled wings).
+pub(crate) fn refine_for_grid(
+    surface: &NurbsSurface,
+    u_splits: &[f64],
+    v_splits: &[f64],
+) -> Option<NurbsSurface> {
+    let n_u = surface.control.len();
+    let n_v = surface.control.first().map_or(0, Vec::len);
+    if n_u == 0
+        || n_v == 0
+        || surface.degree_u >= n_u
+        || surface.degree_v >= n_v
+        || surface.knots_u.len() != n_u + surface.degree_u + 1
+        || surface.knots_v.len() != n_v + surface.degree_v + 1
+        || surface.weights.len() != n_u
+        || !surface
+            .knots_u
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+        || !surface
+            .knots_v
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+    {
+        return None;
+    }
+    let mut hom: Vec<Vec<[f64; 4]>> = Vec::with_capacity(n_u);
+    for i in 0..n_u {
+        if surface.control[i].len() != n_v || surface.weights[i].len() != n_v {
+            return None;
+        }
+        let mut row = Vec::with_capacity(n_v);
+        for j in 0..n_v {
+            let w = surface.weights[i][j];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+            let p = surface.control[i][j];
+            row.push([p.x * w, p.y * w, p.z * w, w]);
+        }
+        hom.push(row);
+    }
+
+    let mut knots_u = surface.knots_u.clone();
+    for &u in u_splits {
+        insert_knot_to_degree(&mut knots_u, &mut hom, surface.degree_u, u);
+    }
+
+    // Transpose to refine along v with the same 1D routine, then transpose back.
+    let cur_u = hom.len();
+    let mut hom_t: Vec<Vec<[f64; 4]>> = (0..n_v)
+        .map(|j| (0..cur_u).map(|i| hom[i][j]).collect())
+        .collect();
+    let mut knots_v = surface.knots_v.clone();
+    for &v in v_splits {
+        insert_knot_to_degree(&mut knots_v, &mut hom_t, surface.degree_v, v);
+    }
+
+    let final_v = hom_t.len();
+    let mut control = Vec::with_capacity(cur_u);
+    let mut weights = Vec::with_capacity(cur_u);
+    for i in 0..cur_u {
+        let mut c_row = Vec::with_capacity(final_v);
+        let mut w_row = Vec::with_capacity(final_v);
+        for row_v in &hom_t {
+            let h = row_v[i];
+            let w = h[3];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+            c_row.push(Point3::new(h[0] / w, h[1] / w, h[2] / w));
+            w_row.push(w);
+        }
+        control.push(c_row);
+        weights.push(w_row);
+    }
+    Some(NurbsSurface {
+        degree_u: surface.degree_u,
+        degree_v: surface.degree_v,
+        control,
+        weights,
+        knots_u,
+        knots_v,
+    })
+}
+
+/// Active control-point index ranges `((i_lo, i_hi), (j_lo, j_hi))` whose basis support overlaps
+/// the clamped `u_range × v_range`, verified to have valid knot vectors and strictly positive
+/// finite weights so the NURBS convex-hull property holds unconditionally.
+fn active_control_range(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+) -> Option<((usize, usize), (usize, usize))> {
+    let n_u = surface.control.len();
+    let n_v = surface.control.first().map_or(0, Vec::len);
+    if n_u == 0
+        || n_v == 0
+        || surface.degree_u >= n_u
+        || surface.degree_v >= n_v
+        || surface.knots_u.len() != n_u + surface.degree_u + 1
+        || surface.knots_v.len() != n_v + surface.degree_v + 1
+        || surface.weights.len() != n_u
+        || !surface
+            .knots_u
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+        || !surface
+            .knots_v
+            .windows(2)
+            .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] <= w[1])
+    {
+        return None;
+    }
+    let (dom_u, dom_v) = surface.domain();
+    let (u_lo, u_hi) = (
+        u_range.0.min(u_range.1).clamp(dom_u[0], dom_u[1]),
+        u_range.0.max(u_range.1).clamp(dom_u[0], dom_u[1]),
+    );
+    let (v_lo, v_hi) = (
+        v_range.0.min(v_range.1).clamp(dom_v[0], dom_v[1]),
+        v_range.0.max(v_range.1).clamp(dom_v[0], dom_v[1]),
+    );
+    // When `t_hi > t_lo` lands on a knot of multiplicity <= degree, the last span strictly inside
+    // `[t_lo, t_hi]` already bounds the continuous limit at `t_hi` without leaking into the next
+    // subpatch. Only if a knot has discontinuous multiplicity > degree do we fall back to `find_span`.
+    let span_hi_for = |knots: &[f64], degree: usize, count: usize, lo: f64, hi: f64| -> usize {
+        if hi > lo
+            && let Some(idx) = knots[degree..count].iter().rposition(|&k| k < hi)
+        {
+            let span = degree + idx;
+            if knots.get(span + 1 + degree).copied() != Some(hi) {
+                return span;
+            }
+        }
+        find_span(knots, degree, count, hi)
+    };
+    let span_u_lo = find_span(&surface.knots_u, surface.degree_u, n_u, u_lo);
+    let span_u_hi = span_hi_for(&surface.knots_u, surface.degree_u, n_u, u_lo, u_hi);
+    let span_v_lo = find_span(&surface.knots_v, surface.degree_v, n_v, v_lo);
+    let span_v_hi = span_hi_for(&surface.knots_v, surface.degree_v, n_v, v_lo, v_hi);
+    let i_lo = span_u_lo.saturating_sub(surface.degree_u);
+    let i_hi = span_u_hi.min(n_u - 1);
+    let j_lo = span_v_lo.saturating_sub(surface.degree_v);
+    let j_hi = span_v_hi.min(n_v - 1);
+    for i in i_lo..=i_hi {
+        if surface.control[i].len() != n_v || surface.weights[i].len() != n_v {
+            return None;
+        }
+        for j in j_lo..=j_hi {
+            let w = surface.weights[i][j];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+        }
+    }
+    Some(((i_lo, i_hi), (j_lo, j_hi)))
+}
+
+/// Conservative axis-aligned bounding box of `surface` over `u_range × v_range`.
+///
+/// Because `evaluate` clamps parameters into `surface.domain()` and rational B-splines with
+/// positive weights satisfy the convex-hull property on every knot span, the box of all control
+/// points whose basis support overlaps the clamped parameter rectangle strictly encloses every
+/// surface point in that rectangle, including interior bulges between sampling stations.
+pub(crate) fn active_control_bounds(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+) -> Option<crate::spatial::Aabb3> {
+    let ((i_lo, i_hi), (j_lo, j_hi)) = active_control_range(surface, u_range, v_range)?;
+    let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for row in &surface.control[i_lo..=i_hi] {
+        for pt in &row[j_lo..=j_hi] {
+            min = Point3::new(min.x.min(pt.x), min.y.min(pt.y), min.z.min(pt.z));
+            max = Point3::new(max.x.max(pt.x), max.y.max(pt.y), max.z.max(pt.z));
+        }
+    }
+    min.x
+        .is_finite()
+        .then(|| crate::spatial::Aabb3::new(min, max))
+}
+
+/// Conservative oriented bounding box of `surface` over `u_range × v_range` in `axes`.
+///
+/// Every surface point is a convex combination of active control points, so projecting the active
+/// control points onto any orthonormal frame yields a mathematically conservative tight slab.
+pub(crate) fn active_control_obb(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+    origin: Point3,
+    axes: [Vector3; 3],
+    pad: f64,
+) -> Option<ControlObb> {
+    let ((i_lo, i_hi), (j_lo, j_hi)) = active_control_range(surface, u_range, v_range)?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for row in &surface.control[i_lo..=i_hi] {
+        for &pt in &row[j_lo..=j_hi] {
+            let d = pt - origin;
+            for k in 0..3 {
+                let proj = d.dot(axes[k]);
+                min[k] = min[k].min(proj);
+                max[k] = max[k].max(proj);
+            }
+        }
+    }
+    if !min[0].is_finite() {
+        return None;
+    }
+    for k in 0..3 {
+        min[k] -= pad;
+        max[k] += pad;
+    }
+    Some(ControlObb {
+        origin,
+        axes,
+        min,
+        max,
+    })
 }
 
 /// (Span, start, half-width) for Gauss integration in native knot space.
@@ -410,36 +735,66 @@ impl BasisBuf {
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry
 /// per non-zero basis function on the span.
 ///
-/// This is the standard triangular recurrence for the derivatives of a B-spline basis: the
-/// derivative of degree `p` is a difference of two degree `p−1` functions over knot spans.
+/// Computes both the degree-`p` basis and the degree-`(p - 1)` basis in a single triangular
+/// recurrence pass (Piegl & Tiller Algorithm A2.3), avoiding a second basis evaluation.
 fn basis_with_derivatives(
     knots: &[f64],
     degree: usize,
     span: usize,
     t: f64,
 ) -> (BasisBuf, BasisBuf) {
-    let values = degree_basis(knots, degree, span, t);
+    let mut values = BasisBuf::zeros(degree + 1);
     let mut derivatives = BasisBuf::zeros(degree + 1);
-    if degree > 0 {
-        let lower = degree_basis(knots, degree - 1, span, t);
-        let lower = lower.as_slice();
-        let deriv = derivatives.as_mut_slice();
-        for index in 0..=degree {
-            let i = span - degree + index;
-            // dN_{i,p} = p/(u_{i+p} - u_i) N_{i,p-1} - p/(u_{i+p+1} - u_{i+1}) N_{i+1,p-1},
-            // and the lower-basis entry for N_{i,p-1} is `index - 1`, for N_{i+1,p-1} it is
-            // `index` — the two indices are easy to swap, so they are named here.
-            if index >= 1 {
-                let denominator = knots[i + degree] - knots[i];
-                if denominator > 0.0 {
-                    deriv[index] += degree as f64 / denominator * lower[index - 1];
-                }
+    if degree == 0 {
+        values.as_mut_slice()[0] = 1.0;
+        return (values, derivatives);
+    }
+    let mut left = BasisBuf::zeros(degree + 1);
+    let mut right = BasisBuf::zeros(degree + 1);
+    let mut lower = BasisBuf::zeros(degree);
+    {
+        let vals = values.as_mut_slice();
+        let left = left.as_mut_slice();
+        let right = right.as_mut_slice();
+        let lower_slice = lower.as_mut_slice();
+        vals[0] = 1.0;
+        for j in 1..=degree {
+            if j == degree {
+                lower_slice[..degree].copy_from_slice(&vals[..degree]);
             }
-            if index < degree {
-                let denominator = knots[i + degree + 1] - knots[i + 1];
-                if denominator > 0.0 {
-                    deriv[index] -= degree as f64 / denominator * lower[index];
-                }
+            left[j] = t - knots[span + 1 - j];
+            right[j] = knots[span + j] - t;
+            let mut saved = 0.0;
+            for r in 0..j {
+                let denominator = right[r + 1] + left[j - r];
+                let temp = if denominator == 0.0 {
+                    0.0
+                } else {
+                    vals[r] / denominator
+                };
+                vals[r] = saved + right[r + 1] * temp;
+                saved = left[j - r] * temp;
+            }
+            vals[j] = saved;
+        }
+    }
+    let lower = lower.as_slice();
+    let deriv = derivatives.as_mut_slice();
+    for index in 0..=degree {
+        let i = span - degree + index;
+        // dN_{i,p} = p/(u_{i+p} - u_i) N_{i,p-1} - p/(u_{i+p+1} - u_{i+1}) N_{i+1,p-1},
+        // and the lower-basis entry for N_{i,p-1} is `index - 1`, for N_{i+1,p-1} it is
+        // `index` — the two indices are easy to swap, so they are named here.
+        if index >= 1 {
+            let denominator = knots[i + degree] - knots[i];
+            if denominator > 0.0 {
+                deriv[index] += degree as f64 / denominator * lower[index - 1];
+            }
+        }
+        if index < degree {
+            let denominator = knots[i + degree + 1] - knots[i + 1];
+            if denominator > 0.0 {
+                deriv[index] -= degree as f64 / denominator * lower[index];
             }
         }
     }
@@ -701,6 +1056,170 @@ mod tests {
                     full_pt
                 );
             }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn single_pass_basis_with_derivatives_matches_finite_differences() {
+        for degree in 1..=5 {
+            let n = degree + 3;
+            let mut knots = vec![0.0; degree + 1];
+            for k in 1..(n - degree) {
+                knots.push(k as f64 / (n - degree) as f64);
+            }
+            knots.extend(std::iter::repeat_n(1.0, degree + 1));
+            let mut control = Vec::with_capacity(n);
+            let mut weights = Vec::with_capacity(n);
+            for i in 0..n {
+                let mut row = Vec::with_capacity(3);
+                let mut wrow = Vec::with_capacity(3);
+                for j in 0..3 {
+                    let u = i as f64 / (n - 1) as f64;
+                    let v = j as f64 / 2.0;
+                    row.push(Point3::new(
+                        10.0 * u,
+                        6.0 * v + (u * 2.5).sin(),
+                        2.0 * u * v + (u * 3.0).cos(),
+                    ));
+                    wrow.push(1.0 + 0.3 * ((i + j) % 3) as f64);
+                }
+                control.push(row);
+                weights.push(wrow);
+            }
+            let knots_v = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let surf = NurbsSurface::new(degree, 2, control, weights, knots, knots_v)
+                .expect("valid rational surface");
+            let h = 1e-6;
+            for &u in &[0.13, 0.41, 0.77] {
+                for &v in &[0.25, 0.65] {
+                    let (_, du, dv) = evaluate(&surf, u, v);
+                    let du_fd = (evaluate_point(&surf, u + h, v) - evaluate_point(&surf, u - h, v))
+                        * (0.5 / h);
+                    let dv_fd = (evaluate_point(&surf, u, v + h) - evaluate_point(&surf, u, v - h))
+                        * (0.5 / h);
+                    assert!(
+                        (du - du_fd).length() < 1e-5,
+                        "deg={degree} du mismatch at ({u},{v}): {du:?} vs {du_fd:?}"
+                    );
+                    assert!(
+                        (dv - dv_fd).length() < 1e-5,
+                        "deg={degree} dv mismatch at ({u},{v}): {dv:?} vs {dv_fd:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn collapsed_side_and_full_collapsed_patch_cover_all_four_sides() {
+        // Build a smooth non-periodic 3-sided bicubic patch collapsed along `(along_u, side)`.
+        let make_patch = |along_u: bool, side: usize| -> NurbsSurface {
+            let p0 = Point3::new(0.0, 0.0, 0.0);
+            let p1 = Point3::new(10.0, 0.0, 0.0);
+            let pole = Point3::new(5.0, 10.0, 2.0);
+            let mut net = vec![vec![Point3::new(0.0, 0.0, 0.0); 4]; 4];
+            for r in 0..4 {
+                let fr = r as f64 / 3.0; // 0 = base, 1 = pole
+                for c in 0..4 {
+                    let fc = c as f64 / 3.0;
+                    let base_x = p0.x + (p1.x - p0.x) * fc;
+                    let base_y = p0.y + (p1.y - p0.y) * fc;
+                    let base_z = 1.5 * (fc * std::f64::consts::PI).sin();
+                    let pt = Point3::new(
+                        base_x + (pole.x - base_x) * fr,
+                        base_y + (pole.y - base_y) * fr,
+                        base_z + (pole.z - base_z) * fr + 1.0 * fr * (1.0 - fr),
+                    );
+                    let trans = if side == 1 { r } else { 3 - r };
+                    let (iu, iv) = if along_u { (c, trans) } else { (trans, c) };
+                    net[iu][iv] = pt;
+                }
+            }
+            let weights = vec![vec![1.0; 4]; 4];
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            NurbsSurface::new(3, 3, net, weights, knots.clone(), knots).expect("valid patch")
+        };
+
+        for (along_u, side) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+            let surf = make_patch(along_u, side);
+            assert_eq!(collapsed_side(&surf), Some((along_u, side)));
+
+            // Sample full 3-sided boundary ring along base -> side1 -> pole -> side0.
+            let r_base = if side == 0 { 1.0 } else { 0.0 };
+            let r_pole = if side == 0 { 0.0 } else { 1.0 };
+            let eval_cr = |col: f64, row: f64| {
+                if along_u {
+                    evaluate_point(&surf, col, row)
+                } else {
+                    evaluate_point(&surf, row, col)
+                }
+            };
+            let mut ring = Vec::new();
+            for k in 0..8 {
+                ring.push(eval_cr(k as f64 / 8.0, r_base));
+            }
+            for k in 0..8 {
+                let row = r_base + (r_pole - r_base) * (k as f64 / 8.0);
+                ring.push(eval_cr(1.0, row));
+            }
+            ring.push(eval_cr(0.0, r_pole));
+            for k in 1..8 {
+                let row = r_pole + (r_base - r_pole) * (k as f64 / 8.0);
+                ring.push(eval_cr(0.0, row));
+            }
+            assert_eq!(
+                is_full_collapsed_patch(&surf, &ring, 1e-6),
+                Some((along_u, side)),
+                "full collapsed patch must be recognized for ({along_u}, {side})"
+            );
+
+            // A trimmed boundary cutting through the patch interior must be rejected.
+            let mut trimmed = ring.clone();
+            trimmed[4] = eval_cr(0.5, 0.5);
+            assert_eq!(
+                is_full_collapsed_patch(&surf, &trimmed, 1e-6),
+                None,
+                "interior trim cut must not classify as full collapsed patch"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn invert_tier2_recovers_high_span_helical_surface() {
+        // Multi-turn helical ribbon (degree 1 in u, degree 2 in v, 60 control rows along v):
+        // a 9x9 coarse grid jumps across turns, so Tier-2 knot-span stations must converge.
+        let nv = 60usize;
+        let deg_v = 2usize;
+        let mut control = vec![Vec::with_capacity(nv), Vec::with_capacity(nv)];
+        let weights = vec![vec![1.0; nv], vec![1.0; nv]];
+        for j in 0..nv {
+            let t = j as f64 / (nv - 1) as f64;
+            let theta = 5.0 * std::f64::consts::TAU * t;
+            let z = 10.0 * t;
+            control[0].push(Point3::new(4.0 * theta.cos(), 4.0 * theta.sin(), z));
+            control[1].push(Point3::new(6.0 * theta.cos(), 6.0 * theta.sin(), z + 0.2));
+        }
+        let knots_u = vec![0.0, 0.0, 1.0, 1.0];
+        let mut knots_v = vec![0.0; deg_v + 1];
+        let interior = nv - deg_v - 1;
+        for k in 1..=interior {
+            knots_v.push(k as f64 / (interior + 1) as f64);
+        }
+        knots_v.extend(std::iter::repeat_n(1.0, deg_v + 1));
+        let helix =
+            NurbsSurface::new(1, deg_v, control, weights, knots_u, knots_v).expect("valid helix");
+        for &(u, v) in &[(0.35, 0.17), (0.72, 0.53), (0.15, 0.89)] {
+            let pt = evaluate_point(&helix, u, v);
+            let (iu, iv) = invert(&helix, pt, 1e-6).expect("helix point must invert");
+            let back = evaluate_point(&helix, iu, iv);
+            assert!(
+                back.distance(pt) <= 1e-6,
+                "inverted ({iu}, {iv}) missed target by {}",
+                back.distance(pt)
+            );
         }
     }
 }

@@ -187,6 +187,23 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
     } else {
         return None;
     };
+    // Star-shaped concentric rings are valid only when `centre` lies strictly inside the
+    // polygon's kernel: every CCW boundary edge must subtend a strictly positive area from
+    // `centre`, otherwise a concave notch or collinear edge produces folded or zero-area
+    // triangles that get dropped and crack the mesh.
+    let reach = (max_u - min_u).hypot(max_v - min_v).max(1.0);
+    for index in 0..outer_len {
+        let a = outer[index];
+        let b = outer[(index + 1) % outer_len];
+        let edge_len = (b.x - a.x).hypot(b.y - a.y);
+        if edge_len <= 1e-15 {
+            continue;
+        }
+        let cross = (a.x - centre.x) * (b.y - centre.y) - (a.y - centre.y) * (b.x - centre.x);
+        if cross <= 1e-10 * edge_len * reach {
+            return None;
+        }
+    }
     let area = signed.abs();
     let (inner_len, max_rows_cap, budget) = if outer_len > DENSE_RIM_THRESHOLD {
         (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
@@ -397,6 +414,35 @@ pub(super) fn refine_nurbs_parameter_mesh(
     }
 
     let mut mesh = triangles;
+    // Measure the locked boundary rim's own chordal sag on angularly-converged rim edges (for
+    // example circular arcs capped at 512 steps under tight 1e-6 tolerance). Refining interior
+    // chords finer than the locked boundary they stitch to cannot reduce geometric error and
+    // otherwise blows up narrow curved slivers.
+    let mut rim_sag = 0.0_f64;
+    let mut seen_rim: BTreeSet<RimEdge> = BTreeSet::new();
+    for corners in &mesh {
+        for index in 0..3 {
+            let (one, two) = (corners[index], corners[(index + 1) % 3]);
+            let key = edge_key(one, two);
+            if !rim.contains(&key) || !seen_rim.insert(key) {
+                continue;
+            }
+            let (p1, du1, dv1) =
+                eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
+            let (p2, du2, dv2) =
+                eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+            let mid_u = 0.5 * (one.x + two.x);
+            let mid_v = 0.5 * (one.y + two.y);
+            let (pm, dum, dvm) =
+                eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
+            let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
+            if angle <= angular_tol {
+                rim_sag = rim_sag.max(point_to_segment_distance(pm, p1, p2));
+            }
+        }
+    }
+    let effective_linear_tol = linear_tol.max(rim_sag * 1.05);
+
     const MAX_PASSES: usize = 10;
     for pass in 0..MAX_PASSES {
         if mesh.is_empty() || mesh.len() >= max_total {
@@ -423,14 +469,14 @@ pub(super) fn refine_nurbs_parameter_mesh(
                 let (p2, du2, dv2) =
                     eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
                 let edge_len = p1.distance(p2);
-                if edge_len <= linear_tol * 2.0 {
+                if edge_len <= effective_linear_tol * 2.0 {
                     continue;
                 }
                 let (pm, dum, dvm) =
                     eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
                 let sag = point_to_segment_distance(pm, p1, p2);
                 let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
-                if sag > linear_tol || angle > angular_tol {
+                if sag > effective_linear_tol || angle > angular_tol {
                     // Prioritize physical 3D sag * edge_length (proportional to triangle volume
                     // error) so coarse outer dome spans converge across all passes before tiny
                     // dense-rim slivers consume the budget.
@@ -722,4 +768,38 @@ pub(super) fn patch_band(
 /// A parameter, quantised so a loop's sample can be recognised again after triangulation.
 pub(super) fn parameter_key(u: f64, v: f64) -> (i64, i64) {
     ((u * 1e9).round() as i64, (v * 1e9).round() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_fill_rejects_concave_and_collinear_kernel_polygons() {
+        // C-shaped concave polygon whose bounding-box center `(1.5, 0.0)` sits collinear with both
+        // vertical notch walls at `u = 1.5` (regression for H02 concave cylindrical faces).
+        let c_shape = vec![
+            Point3::new(0.0, -20.0, 0.0),
+            Point3::new(1.5, -20.0, 0.0),
+            Point3::new(1.5, -18.0, 0.0),
+            Point3::new(3.0, -18.0, 0.0),
+            Point3::new(3.0, 18.0, 0.0),
+            Point3::new(1.5, 18.0, 0.0),
+            Point3::new(1.5, 20.0, 0.0),
+            Point3::new(0.0, 20.0, 0.0),
+        ];
+        assert!(
+            ring_fill(&c_shape, RingRows::Chordal(8)).is_none(),
+            "concave polygon with collinear bbox center must defer to ear-clipping"
+        );
+
+        // Convex rectangle still succeeds cleanly.
+        let rect = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        assert!(ring_fill(&rect, RingRows::Chordal(4)).is_some());
+    }
 }
