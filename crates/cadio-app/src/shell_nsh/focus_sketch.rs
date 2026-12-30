@@ -1056,19 +1056,25 @@ pub(in crate::shell_nsh) fn sketch_toolbar(w: Window) -> View {
                     }
                     bar = bar
                         .child(v_divider())
-                        // Auto-constrain always accessible inline
-                        .child(reactive_bar_btn(
-                            w,
-                            "focus:sketch:constraint",
-                            "Auto",
-                            false,
-                            "system.press",
-                            Workbench::auto_constraints_enabled,
-                            |wb| {
-                                wb.sketch_open()
-                                    .then(|| json!({"name": "focus:sketch:constraint"}))
-                            },
-                        ));
+                        // Auto-constrain always accessible inline (hold Alt while sketching to suppress)
+                        .child(
+                            reactive_bar_btn(
+                                w,
+                                "focus:sketch:constraint",
+                                "Auto",
+                                false,
+                                "system.press",
+                                Workbench::auto_constraints_enabled,
+                                |wb| {
+                                    wb.sketch_open()
+                                        .then(|| json!({"name": "focus:sketch:constraint"}))
+                                },
+                            )
+                            .tooltip(super::controls::tooltip_text(
+                                w.colors(),
+                                "Auto-constrain · hold Alt to suppress".to_owned(),
+                            )),
+                        );
 
                     if s.narrow {
                         bar = bar.child(overflow_trigger_btn(

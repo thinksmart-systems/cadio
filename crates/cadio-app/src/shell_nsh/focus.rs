@@ -325,7 +325,13 @@ pub(super) fn parameters_drawer(w: Window) -> View {
         w.changed.get();
         w.read(|s| {
             let session = s.session();
-            let max_h = (session.view().viewport().height * 0.65).clamp(240.0, 560.0);
+            let vp_h = session.view().viewport().height;
+            let safe_h = if vp_h > 0.0 {
+                (vp_h - 84.0).max(160.0)
+            } else {
+                560.0
+            };
+            let max_h = (vp_h * 0.65).clamp(240.0, 560.0).min(safe_h);
             let (has_mates, has_configs) = params_tab_visibility(s);
             let active_tab = resolve_params_tab(s.focus_params_tab(), has_mates, has_configs);
             (
@@ -601,7 +607,15 @@ pub(super) fn task_card(w: Window) -> View {
     let t = w.colors();
     let card_h = computed(move || {
         w.changed.get();
-        w.read(|s| (s.session().view().viewport().height * 0.45).clamp(250.0, 400.0))
+        w.read(|s| {
+            let vp_h = s.session().view().viewport().height;
+            let safe_h = if vp_h > 0.0 {
+                (vp_h - 84.0).max(160.0)
+            } else {
+                400.0
+            };
+            (vp_h * 0.45).clamp(250.0, 400.0).min(safe_h)
+        })
     });
     let close_parts = use_button_parts(ButtonPartsConfig::new(
         "cadio.focus:task_card:close",

@@ -294,34 +294,21 @@ pub(in crate::shell_nsh) fn applied_constraints(w: Window) -> View {
             if ctx.applied.is_empty() {
                 return None;
             }
-            Some((ctx.phase == SketchPhase::Conflict, ctx.applied))
+            let vp_h = s.session().view().viewport().height;
+            let list_max_h = if vp_h > 0.0 {
+                (vp_h - 320.0).clamp(88.0, 220.0)
+            } else {
+                200.0
+            };
+            Some((ctx.phase == SketchPhase::Conflict, ctx.applied, list_max_h))
         })
     });
 
     view().child(dynamic(move || {
-        let Some((is_conflict, applied)) = applied_state.get() else {
+        let Some((is_conflict, applied, list_max_h)) = applied_state.get() else {
             return view();
         };
-        let mut section = view()
-            .flex()
-            .flex_col()
-            .w_full()
-            .border_t(px(1.))
-            .border_color(crate::theme::nsh::border)
-            .child(
-                view().px(px(8.)).pt(px(5.)).pb(px(3.)).child(
-                    text(if is_conflict { "Conflicts" } else { "Applied" })
-                        .text_size(px(t.text_micro))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if is_conflict {
-                                crate::theme::nsh::warning()
-                            } else {
-                                crate::theme::nsh::muted_foreground()
-                            }
-                        }),
-                ),
-            );
+        let mut rows = view().flex().flex_col().w_full();
         for (index, label, implicated) in applied {
             let mut row = view()
                 .flex()
@@ -354,8 +341,29 @@ pub(in crate::shell_nsh) fn applied_constraints(w: Window) -> View {
                     label,
                     true,
                 ));
-            section = section.child(row);
+            rows = rows.child(row);
         }
+        let section = view()
+            .flex()
+            .flex_col()
+            .w_full()
+            .border_t(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(
+                view().px(px(8.)).pt(px(5.)).pb(px(3.)).child(
+                    text(if is_conflict { "Conflicts" } else { "Applied" })
+                        .text_size(px(t.text_micro))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if is_conflict {
+                                crate::theme::nsh::warning()
+                            } else {
+                                crate::theme::nsh::muted_foreground()
+                            }
+                        }),
+                ),
+            )
+            .child(scroll().max_h(px(list_max_h)).min_h(px(0.)).child(rows));
         pane(w, "focus:sketch:applied_constraints", section)
     }))
 }

@@ -10,6 +10,9 @@ pub(crate) struct SketchAddParams {
     /// Lock the next segment to the dominant sketch axis.
     #[serde(default)]
     pub shift: bool,
+    /// Suppress implicit geometric snapping and auto-constraint inference for this gesture.
+    #[serde(default)]
+    pub alt: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

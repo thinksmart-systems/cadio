@@ -1476,7 +1476,10 @@ impl Workbench {
 }
 
 mod sketch;
-pub(super) use sketch::adaptive::{SketchContext, SketchPhase};
+pub(super) use sketch::{
+    adaptive::{SketchContext, SketchPhase},
+    live_inference::HudGuide,
+};
 
 #[path = "review_state.rs"]
 mod review_state;

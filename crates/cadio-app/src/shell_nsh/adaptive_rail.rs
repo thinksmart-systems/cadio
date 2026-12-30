@@ -1153,10 +1153,17 @@ pub(super) fn measurement_strip(w: Window) -> View {
     let summary = computed(move || {
         w.changed.get();
         w.read(|s| {
+            let vp_w = s.session().view().viewport().width;
+            let strip_w = if vp_w > 0.0 {
+                (vp_w - 24.0).clamp(220.0, 420.0)
+            } else {
+                420.0
+            };
             (
                 live_measurement_summary(s),
                 super::focus_measure_detail::detail_available(s),
                 s.dark,
+                strip_w.round(),
             )
         })
     });
@@ -1192,7 +1199,7 @@ pub(super) fn measurement_strip(w: Window) -> View {
                     card_popover,
                 ))
                 .child(dynamic(move || {
-                    let (maybe_m, can_detail, _dark) = summary.get();
+                    let (maybe_m, can_detail, _dark, strip_w) = summary.get();
                     let Some(m) = maybe_m else {
                         return view().pointer_events(PointerEvents::None);
                     };
@@ -1203,8 +1210,8 @@ pub(super) fn measurement_strip(w: Window) -> View {
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .w(px(420.))
-                        .max_w(px(460.))
+                        .w(px(strip_w))
+                        .max_w(px(strip_w))
                         .h(px(26.))
                         .px(px(10.))
                         .overflow_hidden()
