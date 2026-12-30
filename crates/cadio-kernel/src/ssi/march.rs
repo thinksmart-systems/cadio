@@ -93,6 +93,62 @@ pub(super) fn trace_branch(
     })
 }
 
+/// Refine at a fixed station along the section. Holding the dominant
+/// physical direction keeps Newton from sliding to a different endpoint.
+fn refine_station(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    p: Params,
+    tolerance: Tolerance,
+) -> Option<Params> {
+    let (_, columns, sa, sb) = agreement(a, b, p);
+    let rates = parameter_rates(&sa, &sb, sa.normal.cross(sb.normal));
+    let held = fastest(&rates, columns.map(|v| v.length()));
+    correct_holding_to_boundary(a, b, p, held, tolerance)
+}
+
+/// Clamping can leave a tiny residual at a corner well outside the actual
+/// section, or stall just beyond a shallow crossing. Recover a seed one
+/// linear tolerance inside the active trim. The walk finds the exact ends.
+pub(super) fn trim_seed(
+    a: &SurfaceDef,
+    domain_a: Domain,
+    b: &SurfaceDef,
+    domain_b: Domain,
+    p: Params,
+    tolerance: Tolerance,
+    close: bool,
+) -> Option<Params> {
+    let in_bounds = |q| outside_indices(q, a, domain_a, b, domain_b).is_empty();
+    if close && let Some(q) = refine_station(a, b, p, tolerance).filter(|q| in_bounds(*q)) {
+        return Some(q);
+    }
+    let (_, columns, _, _) = agreement(a, b, p);
+    for (i, axis) in columns.iter().enumerate() {
+        let bound = limits(i, a, domain_a, b, domain_b);
+        if wraps(bound) {
+            continue;
+        }
+        let step = tolerance.linear() / axis.length();
+        if step >= bound.high - bound.low {
+            continue;
+        }
+        let value = if p.get(i) == bound.low {
+            bound.low + step
+        } else if p.get(i) == bound.high {
+            bound.high - step
+        } else {
+            continue;
+        };
+        let mut guess = p;
+        guess.set(i, value);
+        if let Some(seed) = correct_holding(a, b, guess, i, tolerance).filter(|q| in_bounds(*q)) {
+            return Some(seed);
+        }
+    }
+    None
+}
+
 /// Near a grazing trim, agreement within the distance tolerance cannot
 /// distinguish a real arc from isolated hits joined outside the patch.
 /// Discard a trail only if every interior station, refined to parameter
@@ -126,10 +182,7 @@ fn outside_shared_trim(
             return false;
         }
         let outside = |p| {
-            let (_, columns, sa, sb) = agreement(a, b, p);
-            let rates = parameter_rates(&sa, &sb, sa.normal.cross(sb.normal));
-            let held = fastest(&rates, columns.map(|v| v.length()));
-            correct_holding_to_boundary(a, b, p, held, tolerance).is_some_and(|q| {
+            refine_station(a, b, p, tolerance).is_some_and(|q| {
                 if low {
                     at(q) < bound.low - slack(bound)
                 } else {

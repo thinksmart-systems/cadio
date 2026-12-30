@@ -712,13 +712,15 @@ fn find_seeds(
     // At a tangent trim a tiny surface residual can still mean a large
     // displacement along the boundary. Trace from interior seeds first,
     // retaining boundary seeds for sections with no interior start.
-    seeds.sort_by_key(|seed| {
-        (0..4).any(|i| {
-            let bound = limits(i, a, domain_a, b, domain_b);
-            !wraps(bound) && (seed.get(i) == bound.low || seed.get(i) == bound.high)
-        })
-    });
+    seeds.sort_by_key(|seed| on_trim(*seed, a, domain_a, b, domain_b));
     seeds
+}
+
+fn on_trim(p: Params, a: &SurfaceDef, da: Domain, b: &SurfaceDef, db: Domain) -> bool {
+    (0..4).any(|i| {
+        let bound = limits(i, a, da, b, db);
+        !wraps(bound) && (p.get(i) == bound.low || p.get(i) == bound.high)
+    })
 }
 
 fn compare_params(left: Params, right: Params) -> std::cmp::Ordering {
@@ -1009,7 +1011,7 @@ fn refine_seed(
             best = params;
         }
         if length <= target {
-            return Some(params);
+            break;
         }
         // When a coupled step tried to leave a trim, let the free
         // parameters take its remaining correction on the next solve.
@@ -1058,7 +1060,12 @@ fn refine_seed(
             damping = (damping * 10.0).min(1e12);
         }
     }
-    // A seed that is only within a few tolerances is still a seed: the march's own corrector lands
-    // it exactly, and dropping it would lose a branch the broad phase already found.
-    (best_residual <= target * 4.0).then_some(best)
+    // A nearby point is enough for the march to correct an interior seed.
+    // At a trim, first check which side of the rim the section lies on.
+    let close = best_residual <= target * 4.;
+    if on_trim(best, a, domain_a, b, domain_b) {
+        march::trim_seed(a, domain_a, b, domain_b, best, tolerance, close)
+    } else {
+        close.then_some(best)
+    }
 }
