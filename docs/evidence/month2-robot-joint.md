@@ -20,8 +20,10 @@ against `examples/verified-edits/robot_joint.cadio`.
   1. Headless `cadio run` end-to-end acceptance suite (`crates/cadio-app/tests/modeling/step_transfer/robot_joint.rs`) verifying configuration switching (`Standard` / `HeavyDuty` / `Misaligned`), direct `doc.set_parameter` edits, single-step `doc.undo`/`doc.redo`, save/reopen byte-identical STEP, computed BOM, associative A3 SVG drawings, and `observe.lint`.
   2. Independent Open CASCADE STEP AP214/AP242 geometry, face-count, volume, and 10-body centroid readback (`scripts/check-step-transfer.sh robot_joint`).
   3. Headless `cadio eval` visual verification: Studio RT (`--render-mode rt --spp 16`, built-in `oidn_gpu`), interactive 120fps 2-pass screen-space transmission (`--render-mode interactive`), and `X=0` cross-section cutaway (`--section x=0:...`).
+- **Manufacturing release pack & CMM correlation harness**:
+  - Turnkey shop-floor release pack (`scripts/robot_joint_mfg_pack.py` for `Standard` & `HeavyDuty`: assembly + per-part STEP with OCCT readback, watertight 3MF/STL meshes + printability DFM, CNC DFM + gouge-verified 3-axis RS-274 G-code for `f35`/`f36`/`f37`, A3 SVG + PDF sheets, typed `inspection_plan.json`, and blank `cmm_template.csv`) and physical metrology verifier (`scripts/correlate_cmm_mass.py`) are documented in [month2-robot-joint-manufacturing-pack.md](month2-robot-joint-manufacturing-pack.md).
 - **Not exercised in this automated run**:
-  - Physical machining/assembly of a hardware prototype and live CMM weight/clearance correlation.
+  - Physical machining/assembly of a hardware prototype and live CMM weight/clearance correlation (status: `PENDING_PHYSICAL_MEASUREMENTS`; see [month2-robot-joint-manufacturing-pack.md](month2-robot-joint-manufacturing-pack.md#physical-fabrication--cmm-status-pending-physical-shop-floor-run)).
 
 ## Verified Configurations & Measured Outcomes
 
