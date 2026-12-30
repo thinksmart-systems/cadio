@@ -65,20 +65,66 @@ fn an_intersection_at_a_patch_seam_has_no_gap() {
     let patch = SurfaceDef::Nurbs(Box::new(hemisphere_at(1., false, Point3::new(0., 0., 1.))));
     let sphere = SurfaceDef::sphere(Point3::new(0., 0., 0.), 1.);
     let tol = Tolerance::default();
-    let SsiOutcome::Transverse { branches } = intersect_surfaces(
-        &sphere,
-        Domain::new(0., TAU, 0., FRAC_PI_2),
-        &patch,
-        Domain::new(0., 1., 0., 1.),
-        tol,
-    )
-    .expect("the intersection circle") else {
-        panic!("missing transverse cut")
-    };
-    assert_eq!(branches.len(), 1);
-    let rim = &branches[0].curve_3d;
-    let gap = rim.point_at(0.).distance(rim.point_at(1.));
-    assert!(gap <= tol.linear(), "seam gap {gap}");
+    let sd = Domain::new(0., TAU, 0., FRAC_PI_2);
+    let cd = Domain::new(0., 1., 0., 1.);
+    for (a, da, b, db) in [(&sphere, sd, &patch, cd), (&patch, cd, &sphere, sd)] {
+        let SsiOutcome::Transverse { branches } =
+            intersect_surfaces(a, da, b, db, tol).expect("the intersection circle")
+        else {
+            panic!("missing transverse cut")
+        };
+        assert_eq!(branches.len(), 1);
+        let branch = &branches[0];
+        assert!(branch.closed);
+        let rim = &branch.curve_3d;
+        let gap = rim.point_at(0.).distance(rim.point_at(1.));
+        assert!(gap <= tol.linear(), "seam gap {gap}");
+        check_section(branch, a, b, tol, |p| {
+            (p.z - 0.5).hypot(p.x.hypot(p.y) - 0.75_f64.sqrt()) <= tol.linear()
+        });
+    }
+}
+
+fn check_section(
+    branch: &cadio_kernel::ssi::SsiBranch,
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    tol: Tolerance,
+    mut on_section: impl FnMut(Point3) -> bool,
+) {
+    let mut worst = 0_f64;
+    for span in branch.curve_3d.knots.windows(2).filter(|k| k[0] < k[1]) {
+        for i in 0..=19 {
+            let t = span[0] + (span[1] - span[0]) * f64::from(i) / 19.;
+            let p = branch.curve_3d.point_at(t);
+            assert!(on_section(p), "off the analytic section at {p:?}");
+            let uv = branch.pcurve_a.point_at(t);
+            let st = branch.pcurve_b.point_at(t);
+            for (surface, param) in [(a, uv), (b, st)] {
+                if let SurfaceDef::Nurbs(net) = surface {
+                    let ([u0, u1], [v0, v1]) = net.domain();
+                    // Use the same relative interval slack as the march.
+                    let inside = |t: f64, lo, hi| (t - t.clamp(lo, hi)).abs() <= (hi - lo) * 1e-12;
+                    assert!(
+                        inside(param.x, u0, u1) && inside(param.y, v0, v1),
+                        "outside knot interval at {param:?}"
+                    );
+                }
+            }
+            let q = a.eval(uv.x, uv.y).point;
+            let r = b.eval(st.x, st.y).point;
+            worst = worst
+                .max(p.distance(q))
+                .max(p.distance(r))
+                .max(q.distance(r));
+        }
+    }
+    assert!(
+        worst <= tol.linear(),
+        "gap {worst}, reported {}",
+        branch.max_error
+    );
+    assert!(branch.max_error <= tol.linear());
 }
 
 #[test]
@@ -452,4 +498,108 @@ fn tilting_a_cap_plane_reorients_its_circle_and_seam() {
         cadio_kernel::direct::replace_face(&cap, flat.id, plane, flat.sense).expect("tilted cut");
     assert_solid(&tilted, "tilted cap");
     assert!((weigh(&tilted) - PI * 0.75 * 0.75 * 0.75).abs() < 1e-7);
+}
+
+#[test]
+fn a_plane_through_the_poles_keeps_its_cut_in_either_order() {
+    let cube = boxed(Point3::default(), vector(6., 6., 6.));
+    let ball = shared_rim_ball(Point3::new(3., 0., 0.), 1.5);
+    for (a, b) in [(&cube, &ball), (&ball, &cube)] {
+        let cut = general_fuse(
+            a,
+            b,
+            BooleanOperation::Intersection,
+            Tolerance::for_scale(20.),
+        )
+        .expect("cut along a meridian");
+        validate(&cut.body).expect("valid half-ball");
+        assert_eq!(cut.body.shells.len(), 1);
+    }
+}
+
+// Subtract the two sphere equations to obtain the section plane, then
+// measure position and coverage on the resulting semicircle in both orders.
+fn check_semicircle(centre: Point3, scale: f64, d: f64, degrees: f64) {
+    use cadio_kernel::ssi::{SsiOutcome, intersect_surfaces};
+    let (s, c) = degrees.to_radians().sin_cos();
+    let sphere = SurfaceDef::sphere(centre, 3. * scale);
+    let cap = SurfaceDef::Nurbs(Box::new(hemisphere_at(
+        1.5 * scale,
+        true,
+        centre + vector(scale * d * c, scale * d * s, 0.),
+    )));
+    let tol = Tolerance::for_scale(20. * scale);
+    let sd = Domain::new(0., TAU, 0., FRAC_PI_2);
+    let cd = Domain::new(0., 1., 0., 1.);
+    let x = (9. + d * d - 2.25) / (2. * d);
+    let radius = scale * (9. - x * x).sqrt();
+    for (a, da, b, db) in [(&sphere, sd, &cap, cd), (&cap, cd, &sphere, sd)] {
+        let SsiOutcome::Transverse { branches } =
+            intersect_surfaces(a, da, b, db, tol).expect("transverse cut")
+        else {
+            panic!("missing semicircle")
+        };
+        let mut arcs = Vec::new();
+        for branch in branches {
+            assert!(!branch.closed);
+            let (mut low, mut high) = (PI, 0_f64);
+            let mut last = None;
+            let mut sweep = 0.;
+            check_section(&branch, a, b, tol, |p| {
+                let q = p - centre;
+                let y = q.y * c - q.x * s;
+                let angle = q.z.abs().atan2(y);
+                low = low.min(angle);
+                high = high.max(angle);
+                if let Some(prev) = last.replace(angle) {
+                    sweep += (angle - prev).abs();
+                }
+                q.z >= -tol.linear()
+                    && (q.x * c + q.y * s - scale * x).hypot(y.hypot(q.z) - radius) <= tol.linear()
+            });
+            assert!(
+                (sweep - (high - low)).abs() * radius <= tol.linear(),
+                "backtracking"
+            );
+            arcs.push((low, high));
+        }
+        arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut end = 0.;
+        for (low, high) in arcs {
+            assert!(
+                (low - end).abs() * radius <= tol.linear(),
+                "gap or overlap between {end} and {low}"
+            );
+            end = high;
+        }
+        assert!((PI - end).abs() * radius <= tol.linear(), "incomplete arc");
+    }
+}
+
+#[test]
+fn a_section_near_a_pole_follows_both_charts_between_march_samples() {
+    check_semicircle(Point3::default(), 1., 2.7, 0.);
+    check_semicircle(
+        Point3::new(-42., 17., 103.),
+        0.46,
+        6.75_f64.sqrt() - 0.002,
+        65.,
+    );
+}
+
+#[test]
+fn a_section_through_a_collapsed_row_traces_each_quadrant_once() {
+    check_semicircle(Point3::default(), 1., 6.75_f64.sqrt(), 0.);
+}
+
+#[test]
+fn a_shallow_crossing_stays_on_the_section_circle_in_both_orders() {
+    check_semicircle(Point3::default(), 1., 4.39, 117.);
+}
+
+#[test]
+fn a_closed_knot_interval_still_stops_at_each_seam_image() {
+    let centre = Point3::new(-42., 17., 103.);
+    check_semicircle(centre, 0.2, 1.93, 23.);
+    check_semicircle(centre, 8., 6.75_f64.sqrt(), 76.);
 }

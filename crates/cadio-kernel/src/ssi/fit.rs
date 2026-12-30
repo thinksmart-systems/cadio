@@ -412,10 +412,43 @@ pub(super) fn branch_error(
     }
 }
 
+/// A pole fixes a position but leaves one chart coordinate free. Approach
+/// it on the same meridian as the last regular station. Only move along a
+/// collapsed direction and check both surfaces against the original endpoint.
+fn continue_endpoint(
+    a: &SurfaceDef,
+    b: &SurfaceDef,
+    end: Sample,
+    adjacent: Sample,
+    spans: [f64; 4],
+    tolerance: Tolerance,
+) -> Sample {
+    let mut params = end.params();
+    let (_, axes, _, _) = agreement(a, b, params);
+    let near = adjacent.params();
+    let limit = precision(tolerance);
+    for (i, axis) in axes.iter().enumerate() {
+        if axis.length() * spans[i] <= limit {
+            params.set(i, near.get(i));
+        }
+    }
+    if params.0 == end.params().0 {
+        return end;
+    }
+    let (_, _, left, right) = agreement(a, b, params);
+    if left.point.distance(end.point) <= limit && right.point.distance(end.point) <= limit {
+        Sample::new(end.point, params)
+    } else {
+        end
+    }
+}
+
 pub(super) fn fit_branch(
     trace: &Trace,
     a: &SurfaceDef,
+    domain_a: Domain,
     b: &SurfaceDef,
+    domain_b: Domain,
     tolerance: Tolerance,
 ) -> Result<SsiBranch, SsiError> {
     let mut points = trace.samples.clone();
@@ -427,13 +460,7 @@ pub(super) fn fit_branch(
         let first = trace.samples[0];
         let last = trace.samples[trace.samples.len() - 1];
         let closing = unwrap_against(first.params(), last.params(), a, b);
-        points.push(Sample {
-            point: first.point,
-            ua: closing.get(U_A),
-            va: closing.get(V_A),
-            ub: closing.get(U_B),
-            vb: closing.get(V_B),
-        });
+        points.push(Sample::new(first.point, closing));
     }
     if !trace.closed && points.len() >= 3 {
         let total: f64 = points
@@ -464,7 +491,26 @@ pub(super) fn fit_branch(
     if points.len() < 2 {
         return Err(SsiError::Fitting("a branch of fewer than two samples"));
     }
-    let ts = chord_params(&points);
+    let last = points.len() - 1;
+    if !trace.closed {
+        let spans = chart_spans(domain_a, domain_b);
+        points[0] = continue_endpoint(a, b, points[0], points[1], spans, tolerance);
+        points[last] = continue_endpoint(a, b, points[last], points[last - 1], spans, tolerance);
+    }
+    // A bounded chart can end at two distinct parameter images of
+    // the same spatial point. It needs no extra closing spline span.
+    let closed = trace.closed
+        || (last > 1
+            && points[0].point.distance(points[last].point) <= precision(tolerance)
+            && across_chart(
+                a,
+                domain_a,
+                b,
+                domain_b,
+                points[0].params(),
+                points[last].params(),
+            ));
+    let mut ts = chord_params(&points);
     let mut fallback: Option<SsiBranch> = None;
     let mut previous = 0;
     // Try one span on open traces before interpolating noisy interior
@@ -496,11 +542,11 @@ pub(super) fn fit_branch(
         let pcurve_b = PCurve::Nurbs2(pcurve_b);
         let measured = trace_disagreement(&curve_3d, &pcurve_a, &pcurve_b, &points, &ts, a, b)
             .max(branch_error(&curve_3d, &pcurve_a, &pcurve_b, a, b));
-        let branch = SsiBranch {
+        let mut branch = SsiBranch {
             curve_3d,
             pcurve_a,
             pcurve_b,
-            closed: trace.closed,
+            closed,
             max_error: measured,
         };
         // Preserve a straight generator if the trace confirms it. For
@@ -519,9 +565,44 @@ pub(super) fn fit_branch(
                 "short section exceeds the agreement tolerance",
             ));
         }
+        // Match the NURBS marcher's margin for peaks between probes.
+        // Add corrected stations only once every trace sample is in use.
+        let goal = tolerance.linear() * 0.85;
+        if selected == points.len()
+            && measured > goal
+            && budget < ANCHOR_BUDGET[ANCHOR_BUDGET.len() - 1]
+        {
+            let mut next = Vec::with_capacity(points.len());
+            next.push(points[0]);
+            for (pair, range) in points.windows(2).zip(ts.windows(2)) {
+                let mut gap = 0_f64;
+                for i in 1..8 {
+                    let t = range[0] + (range[1] - range[0]) * f64::from(i) / 8.;
+                    gap = gap.max(disagreement(
+                        &branch.curve_3d,
+                        &branch.pcurve_a,
+                        &branch.pcurve_b,
+                        a,
+                        b,
+                        t,
+                    ));
+                }
+                branch.max_error = branch.max_error.max(gap);
+                if gap > goal
+                    && let Some(mid) = march::midpoint(a, domain_a, b, domain_b, pair, tolerance)
+                {
+                    next.push(mid);
+                }
+                next.push(pair[1]);
+            }
+            if next.len() > points.len() {
+                points = next;
+                ts = chord_params(&points);
+            }
+        }
         if fallback
             .as_ref()
-            .is_none_or(|best| measured < best.max_error)
+            .is_none_or(|best| branch.max_error < best.max_error)
         {
             fallback = Some(branch);
         }

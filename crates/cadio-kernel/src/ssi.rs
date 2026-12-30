@@ -43,7 +43,7 @@ use tangency::{
 
 use crate::overlap::{SurfaceRelation, classify_surfaces};
 use crate::spatial::{Aabb3, Bvh};
-use crate::surface_eval::{SurfaceEval, SurfaceSample};
+use crate::surface_eval::{SurfaceEval, SurfaceSample, angular_periods};
 
 /// Why an intersection could not be stated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,6 +357,7 @@ fn transverse_or_tangent(
     tolerance: Tolerance,
 ) -> Result<(Vec<SsiBranch>, Option<SsiOutcome>), SsiError> {
     let scale = model_scale(a, domain_a, b, domain_b)?;
+    let spans = chart_spans(domain_a, domain_b);
     let seeds = find_seeds(a, domain_a, b, domain_b, tolerance);
     let mut used = vec![false; seeds.len()];
     let mut branches = Vec::new();
@@ -436,7 +437,7 @@ fn transverse_or_tangent(
                     }
                 }
                 for (other, candidate) in seeds.iter().enumerate() {
-                    if !used[other] && on_trail(&trace, *candidate, a, b, tolerance, scale) {
+                    if !used[other] && on_trail(&trace, *candidate, a, b, spans, tolerance, scale) {
                         used[other] = true;
                     }
                 }
@@ -456,7 +457,7 @@ fn transverse_or_tangent(
                     });
                 }
                 for (other, candidate) in seeds.iter().enumerate() {
-                    if !used[other] && on_trail(&trace, *candidate, a, b, tolerance, scale) {
+                    if !used[other] && on_trail(&trace, *candidate, a, b, spans, tolerance, scale) {
                         used[other] = true;
                     }
                 }
@@ -468,11 +469,11 @@ fn transverse_or_tangent(
                 if used[other] {
                     continue;
                 }
-                if on_trail(&trace, *candidate, a, b, tolerance, scale) {
+                if on_trail(&trace, *candidate, a, b, spans, tolerance, scale) {
                     used[other] = true;
                 }
             }
-            branches.push(fit_branch(&trace, a, b, tolerance)?);
+            branches.push(fit_branch(&trace, a, domain_a, b, domain_b, tolerance)?);
         }
     }
     branches.sort_by(|left, right| {
@@ -533,6 +534,7 @@ fn on_trail(
     seed: Params,
     a: &SurfaceDef,
     b: &SurfaceDef,
+    spans: [f64; 4],
     tolerance: Tolerance,
     scale: f64,
 ) -> bool {
@@ -541,6 +543,31 @@ fn on_trail(
     let (distance, along_trail) = trail_distance(trace, point);
     if distance > reach {
         return false;
+    }
+    // At a collapsed boundary several chart coordinates denote the same
+    // endpoint. Normalizing a vanishing partial gives an arbitrary heading
+    // and can send the march back over a completed arc.
+    let limit = precision(tolerance);
+    if distance <= limit && !trace.closed {
+        let (_, axes, _, _) = agreement(a, b, seed);
+        if axes
+            .iter()
+            .zip(spans)
+            .any(|(axis, span)| axis.length() * span <= limit)
+        {
+            for end in [trace.samples.first(), trace.samples.last()]
+                .into_iter()
+                .flatten()
+            {
+                if end.point.distance(point) <= limit
+                    && axes.iter().enumerate().all(|(i, axis)| {
+                        axis.length() * (seed.get(i) - end.params().get(i)).abs() <= limit
+                    })
+                {
+                    return true;
+                }
+            }
+        }
     }
     match (along_trail, intersection_tangent(a, b, seed, tolerance)) {
         (Some(along), Some(here)) => along.dot(here).abs() >= 0.7,
@@ -559,6 +586,17 @@ struct Sample {
 }
 
 impl Sample {
+    fn new(point: Point3, params: Params) -> Self {
+        let [ua, va, ub, vb] = params.0;
+        Self {
+            point,
+            ua,
+            va,
+            ub,
+            vb,
+        }
+    }
+
     fn params(&self) -> Params {
         Params([self.ua, self.va, self.ub, self.vb])
     }
@@ -807,9 +845,10 @@ fn limits(
     } else {
         (domain.v0, domain.v1)
     };
-    let periods = surface.period();
-    let period = if axis == 0 { periods.0 } else { periods.1 }
-        .filter(|period| period.is_finite() && *period > 0.0);
+    // Closure of a control net does not extend its knot domain. Only
+    // angular coordinates can be evaluated on the next turn.
+    let periods = angular_periods(surface);
+    let period = if axis == 0 { periods.0 } else { periods.1 };
     Limits { low, high, period }
 }
 
@@ -887,14 +926,34 @@ fn clamp_into(
     clamped
 }
 
+fn chart_spans(a: Domain, b: Domain) -> [f64; 4] {
+    [a.u1 - a.u0, a.v1 - a.v0, b.u1 - b.u0, b.v1 - b.v0]
+}
+
+/// Spatial neighbors can sit on opposite sides of a bounded chart.
+/// Only angles can take the shorter path across a seam.
+fn across_chart(
+    a: &SurfaceDef,
+    da: Domain,
+    b: &SurfaceDef,
+    db: Domain,
+    p: Params,
+    q: Params,
+) -> bool {
+    (0..4).any(|i| {
+        let range = limits(i, a, da, b, db);
+        range.period.is_none() && (p.get(i) - q.get(i)).abs() > (range.high - range.low) * 0.5
+    })
+}
+
 /// A step of one parameter, unwrapped against the value it came from, so a branch crossing a
 /// closing direction stays continuous in its parameters.
 fn unwrap_against(value: Params, previous: Params, a: &SurfaceDef, b: &SurfaceDef) -> Params {
-    let (periods_a, periods_b) = (a.period(), b.period());
+    let (periods_a, periods_b) = (angular_periods(a), angular_periods(b));
     let periods = [periods_a.0, periods_a.1, periods_b.0, periods_b.1];
     let mut unwrapped = value;
     for index in [U_A, V_A, U_B, V_B] {
-        let period = periods[index].filter(|period| period.is_finite() && *period > 0.0);
+        let period = periods[index];
         let previous = previous.get(index);
         unwrapped.set(
             index,

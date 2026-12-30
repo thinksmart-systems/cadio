@@ -14,13 +14,7 @@ pub(super) fn sample_at(a: &SurfaceDef, b: &SurfaceDef, params: Params) -> Sampl
     let frame_a = a.eval(params.get(U_A), params.get(V_A));
     let frame_b = b.eval(params.get(U_B), params.get(V_B));
     let _ = frame_b;
-    Sample {
-        point: frame_a.point,
-        ua: params.get(U_A),
-        va: params.get(V_A),
-        ub: params.get(U_B),
-        vb: params.get(V_B),
-    }
+    Sample::new(frame_a.point, params)
 }
 
 /// The branch through a seed, walked both ways from it.
@@ -147,6 +141,30 @@ pub(super) fn trim_seed(
         }
     }
     None
+}
+
+/// Correct the mean parameters onto the section. Keep the station
+/// inside both trims and within one chord of both ends.
+pub(super) fn midpoint(
+    a: &SurfaceDef,
+    da: Domain,
+    b: &SurfaceDef,
+    db: Domain,
+    pair: &[Sample],
+    tolerance: Tolerance,
+) -> Option<Sample> {
+    let start = pair[0].params();
+    let end = pair[1].params();
+    let guess = Params(std::array::from_fn(|i| start.get(i).midpoint(end.get(i))));
+    let params = refine_station(a, b, guess, tolerance)?;
+    if !outside_indices(params, a, da, b, db).is_empty() {
+        return None;
+    }
+    let mid = sample_at(a, b, params);
+    let chord = pair[0].point.distance(pair[1].point);
+    pair.iter()
+        .all(|p| mid.point.distance(p.point) < chord)
+        .then_some(mid)
 }
 
 /// Near a grazing trim, agreement within the distance tolerance cannot
@@ -287,7 +305,13 @@ fn walk(
                     (Some(here), Some(there)) => here.dot(there) >= 0.9,
                     _ => false,
                 };
-                if traveled > 8.0 * reach && aligns && point.distance(start.point) <= 1.5 * reach {
+                // Opposite ends of a bounded chart may meet in space.
+                // Walk to both rims instead of fitting across the entire chart.
+                if traveled > 8.0 * reach
+                    && aligns
+                    && point.distance(start.point) <= 1.5 * reach
+                    && !across_chart(a, domain_a, b, domain_b, params, seed)
+                {
                     if samples.len() > 1 && overshot(start.point, point, heading, sense, reach) {
                         samples.pop();
                     }
@@ -430,6 +454,10 @@ fn advance(
     closest_boundary_hit(
         a, b, params, point, reach, tolerance, domain_a, domain_b, &near,
     )
+    // Only this fallback guesses a trim from proximity. Near a pole
+    // that can be the rim behind us. Shorten the step and try again.
+    // A solved crossing above already identified the boundary it left.
+    .filter(|&end| (sample_at(a, b, end).point - point).dot(tangent) >= -precision(tolerance))
     .map(Advanced::Boundary)
 }
 
