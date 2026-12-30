@@ -142,23 +142,23 @@ pub(super) fn gen_cat09_rational_nurbs(
         neg_rat_weights,
         DirtyExpectation::UnrecoverableRefusal,
     )?;
-    // Negative 11: Unknown HYPERBOLA entity refused by name
-    let neg_hyperbola = format!(
+    // Negative 11: Unknown CLOTHOID entity refused by name
+    let neg_clothoid = format!(
         "{}#10=CARTESIAN_POINT('',(0.,0.,0.));\n\
          #11=DIRECTION('',(0.,0.,1.));\n\
          #12=DIRECTION('',(1.,0.,0.));\n\
          #13=AXIS2_PLACEMENT_3D('',#10,#11,#12);\n\
-         #14=HYPERBOLA('',#13,2.,1.);\n\
+         #14=CLOTHOID('',#13,2.);\n\
          #15=GEOMETRIC_CURVE_SET('',(#14));\n\
          ENDSEC;\nEND-ISO-10303-21;\n",
-        step_header_mm("neg_hyperbola")
+        step_header_mm("neg_clothoid")
     );
     emit_case(
         out_dir,
         cases,
         cat,
-        "neg_unknown_hyperbola_entity",
-        neg_hyperbola,
+        "neg_unknown_clothoid_entity",
+        neg_clothoid,
         DirtyExpectation::UnrecoverableRefusal,
     )?;
     Ok(())

@@ -8,7 +8,8 @@
 //!    Stokes' theorem (`14790.703 mm³` vs previous `-1603.8 mm³`), watertightness, HLR, re-export.
 //! 4. Root Cause #2b (`W30` hollow extruded elliptical duct with NURBS inner rims): conforming
 //!    `edge_cache` tessellation (`is_closed == true`), volume parity, HLR, and STEP re-export.
-//! 5. Documented refusal preservation (`W05` hex flange nut): `StepError::Unknown("HYPERBOLA")`.
+//! 5. Exact `HYPERBOLA` conic closure (`W05` hex flange nut): import, validate, watertight
+//!    tessellation, OCCT 7.9.3 volume parity, 4-view HLR, and STEP round-trip.
 //! 6. W20 swept spline handle retains its volume, area and watertight mesh on reimport.
 //! 7. When `CADIO_STEP_READER` is set, independent Open CASCADE 7.9 readback certifies re-exports.
 
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cadio_exchange::step::{StepError, read_step_with_report_as, write_step};
+use cadio_exchange::step::{read_step_with_report_as, write_step};
 use cadio_exchange::svg::svg_sheet;
 use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::hlr::orthographic_sheet;
@@ -313,10 +314,41 @@ fn wild_step_w26_lofted_nurbs_imports_fillets_draws_and_roundtrips() {
 }
 
 #[test]
-fn wild_step_w05_preserves_explicit_hyperbola_refusal() {
+fn wild_step_w05_hex_flange_nut_hyperbola_imports_validates_draws_and_roundtrips() {
     let path = wild_step_dir().join("05_hex_flange_nut.step");
-    match read_step_with_report_as(&path, Unit::Millimetre) {
-        Err(StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-        other => panic!("expected StepError::Unknown(HYPERBOLA), got {other:?}"),
-    }
+    let (body, report) = read_step_with_report_as(&path, Unit::Millimetre).expect("import W05");
+    assert_eq!(body.kind, BodyKind::Solid);
+    assert!(report.diagnostic.closed, "W05 must import closed");
+    validate(&body).expect("W05 validates without healing");
+
+    let tris = tessellate(&body, body.tolerance).expect("tessellate W05");
+    assert!(is_closed(&tris), "W05 mesh must be watertight");
+
+    let expected_vol = 5_349.204_668_66;
+    let vol = mass::try_volume(&body).expect("W05 volume");
+    let rel = (vol - expected_vol).abs() / expected_vol;
+    assert!(
+        rel < 1e-5,
+        "W05 hyperbola hex nut volume {vol} vs expected {expected_vol} (rel={rel:.2e})"
+    );
+
+    let sheet = orthographic_sheet(&[("w05", &body)], body.tolerance);
+    assert!(
+        !sheet.front.is_empty()
+            && !sheet.top.is_empty()
+            && !sheet.right.is_empty()
+            && !sheet.iso.is_empty()
+    );
+    let svg = svg_sheet(&sheet, "W05", Unit::Millimetre);
+    assert!(svg.contains("<svg") && !svg.contains("NaN"));
+
+    let out = TempStep::new("w05");
+    write_step(&out.0, &body, Unit::Millimetre).expect("re-export W05");
+    let (reimported, re_report) =
+        read_step_with_report_as(&out.0, Unit::Millimetre).expect("re-import W05");
+    assert!(re_report.diagnostic.closed);
+    validate(&reimported).expect("re-imported W05 validates");
+    let re_vol = mass::try_volume(&reimported).expect("re-imported W05 volume");
+    assert!((re_vol - expected_vol).abs() / expected_vol < 1e-5);
+    verify_occt_if_available(&out.0, expected_vol);
 }

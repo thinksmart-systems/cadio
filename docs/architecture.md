@@ -154,7 +154,8 @@ not "exact".
 
 **Exchange states its closure too.** Exchange writes and reads STEP, ASCII/binary STL, 3MF, glTF,
 DXF, SVG, and PDF. The STEP codec handles analytic faces (planes, cylinders, cones, spheres, tori,
-and surfaces of revolution) as well as polynomial (`B_SPLINE_SURFACE_WITH_KNOTS`) and rational
+and surfaces of revolution), analytic conics (lines, circles, ellipses, parabolas, and hyperbolas as
+exact rational degree-2 NURBS), and polynomial (`B_SPLINE_SURFACE_WITH_KNOTS`) and rational
 (`RATIONAL_B_SPLINE_SURFACE`) patches alongside `PCurve`s, with modular Check → Clean healing
 (`HealOptions::industrial()`). Unit handling supports standard SI/derived unit records in the
 document's declared unit and refuses mismatched units across document imports explicitly. A feature's
@@ -169,7 +170,7 @@ recognise them in a status line or a task card:
 
 ```text
 unsupported capability `boolean removal`: the tool must be a cylinder: one cylindrical wall and two planar ends
-the entity `HYPERBOLA` is not one this subset reads
+the entity `CLOTHOID` is not one this subset reads
 non-perpendicular axes: only parallel or perpendicular axes are in this closure
 0 is not a whole number of one or more: a quantity is one or more
 `f2` cannot show `f3`: the chain would come back to itself

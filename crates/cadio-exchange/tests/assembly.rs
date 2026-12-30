@@ -163,7 +163,7 @@ fn an_assembly_reads_its_instances_and_their_placements() {
 
 #[test]
 fn an_unsupported_curve_used_by_a_placed_part_is_refused_by_name() {
-    let path = with_entity("hyperbola", "#400=HYPERBOLA('',#312,1.0,2.0);");
+    let path = with_entity("clothoid", "#400=CLOTHOID('',#312,1.0);");
     let text = std::fs::read_to_string(&path).unwrap();
     let placed_part = text.replace("#19,#67,.T.", "#19,#400,.T.");
     assert_ne!(placed_part, text);
@@ -171,8 +171,8 @@ fn an_unsupported_curve_used_by_a_placed_part_is_refused_by_name() {
     match read_assembly(&path) {
         // The reader's published refusal for an entity outside the subset: it names the entity, and it
         // is the same sentence `read_step` gives for the same file.
-        Err(StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-        other => panic!("a hyperbola is refused by name, not dropped: {other:?}"),
+        Err(StepError::Unknown { entity }) => assert_eq!(entity, "CLOTHOID"),
+        other => panic!("a clothoid is refused by name, not dropped: {other:?}"),
     }
     let _ = std::fs::remove_file(path);
 }

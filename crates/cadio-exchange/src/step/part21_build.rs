@@ -337,6 +337,12 @@ impl Part21 {
                         .push(format!("wire item #{item_ref}: untrimmed PARABOLA skipped"));
                     continue;
                 }
+                CurveEntity::Hyperbola { .. } => {
+                    import_warnings.push(format!(
+                        "wire item #{item_ref}: untrimmed HYPERBOLA skipped"
+                    ));
+                    continue;
+                }
                 CurveEntity::Alias { inner } => {
                     import_warnings
                         .push(format!("wire item #{item_ref}: alias to #{inner} skipped"));

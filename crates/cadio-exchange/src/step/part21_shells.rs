@@ -258,6 +258,39 @@ impl Part21 {
                         None,
                         scale,
                     )?,
+                    CurveEntity::Hyperbola {
+                        placement,
+                        semi_axis,
+                        semi_imag_axis,
+                    } => {
+                        let (def, max_residual, end_residuals) = self.resolve_edge_hyperbola(
+                            root,
+                            placement,
+                            semi_axis,
+                            semi_imag_axis,
+                            from,
+                            to,
+                            scale,
+                            bounded_tol,
+                        )?;
+                        for (idx, residual) in end_residuals.into_iter().enumerate() {
+                            if let Some(res) = residual {
+                                let vid = if idx == 0 { v_from } else { v_to };
+                                if let Some(&v_idx) = vertex_indices.get(&vid) {
+                                    body.vertices[v_idx].tolerance =
+                                        widen_tol(body.vertices[v_idx].tolerance, res * 1.1);
+                                }
+                            }
+                        }
+                        if max_residual > 1e-6 {
+                            import_warnings.push(format!(
+                                "HYPERBOLA #{root}: endpoint residual {max_residual:.3e} widened \
+                                 tolerance"
+                            ));
+                            curve_edge_tol = Some(max_residual * 1.1);
+                        }
+                        def
+                    }
                     CurveEntity::Polyline { points } => {
                         let def = self.polyline_nurbs(root, &points, scale)?;
                         if edge.same_sense {

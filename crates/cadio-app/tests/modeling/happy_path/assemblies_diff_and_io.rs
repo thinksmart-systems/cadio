@@ -585,16 +585,16 @@ fn a_body_written_as_step_can_be_read_back_into_the_document() {
 
 #[test]
 fn an_imported_file_with_a_surface_outside_the_subset_is_refused_by_name() {
-    // A hyperbola is outside the subset. (A B-spline surface, a torus, and a parabola were
-    // earlier examples here until later waves taught the reader to read them.)
+    // A clothoid is outside the subset. (A B-spline surface, a torus, a parabola, and a hyperbola
+    // were earlier examples here until later waves taught the reader to read them.)
 
     let mut driver = Driver::new();
-    let target = std::env::temp_dir().join(format!("cadio-hyperbola-{}.step", std::process::id()));
+    let target = std::env::temp_dir().join(format!("cadio-clothoid-{}.step", std::process::id()));
     let text = "ISO-10303-21;\nHEADER;\n\
         FILE_DESCRIPTION(('a file with one entity this subset cannot read'),'2;1');\n\
         FILE_NAME('x','',(''),(''),'','','');\n\
         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
-        #1=HYPERBOLA('',#2,1.0,2.0);\n\
+        #1=CLOTHOID('',#2,1.0);\n\
         ENDSEC;\nEND-ISO-10303-21;\n";
     std::fs::write(&target, text).expect("the file is written");
 
@@ -608,7 +608,7 @@ fn an_imported_file_with_a_surface_outside_the_subset_is_refused_by_name() {
     assert_eq!(refused["ok"], json!(false), "{refused}");
     let message = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(
-        message.contains("HYPERBOLA"),
+        message.contains("CLOTHOID"),
         "the entity is named: {message}"
     );
     let _ = std::fs::remove_file(&target);
@@ -1120,15 +1120,15 @@ fn the_documented_refusals_are_the_ones_the_surfaces_print() {
     assert!(note.contains(tail), "the note quotes the unit sentence");
     let _ = std::fs::remove_file(&centimetres);
 
-    // The STEP reader's sentence, from a file that states a hyperbola.
-    let path = std::env::temp_dir().join(format!("cadio-hyperbola-{}.step", std::process::id()));
+    // The STEP reader's sentence, from a file that states a clothoid.
+    let path = std::env::temp_dir().join(format!("cadio-clothoid-{}.step", std::process::id()));
     std::fs::write(
         &path,
         "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
-         #1=HYPERBOLA('',#2,1.0,2.0);\nENDSEC;\nEND-ISO-10303-21;\n",
+         #1=CLOTHOID('',#2,1.0);\nENDSEC;\nEND-ISO-10303-21;\n",
     )
     .expect("a file");
-    let step = cadio_exchange::read_step(&path).expect_err("a hyperbola is outside the subset");
+    let step = cadio_exchange::read_step(&path).expect_err("a clothoid is outside the subset");
     assert!(
         note.contains(&step.to_string()),
         "the note quotes the STEP reader: {step}"

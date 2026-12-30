@@ -14,7 +14,8 @@
 //!    assembly re-export, and independent OCCT 7.9 `TopAbs_SOLID` count parity.
 //! 5. Cluster 5 (`H12`, `H06`): empty placement-only leaf child skipping (while still refusing
 //!    assemblies with orphaned solids) and stray open-shell vertex pruning during Part-21 build.
-//! 6. Preserved locked `HYPERBOLA` refusal contract (`H15`, `H21`).
+//! 6. Exact `HYPERBOLA` conic closure (`H15`, `H21`): 3D `SURFACE_CURVE`/`EDGE_CURVE` and 2D
+//!    `PCURVE` hyperbola import, validation, watertightness, volume parity, HLR, and OCCT readback.
 
 #![allow(clippy::expect_used, reason = "integration test assertions")]
 
@@ -537,24 +538,83 @@ END-ISO-10303-21;
 }
 
 #[test]
-fn open_hardware_hyperbola_refusal_contract_preserved() {
+fn open_hardware_hyperbola_conics_h15_and_h21_import_validate_draw_and_roundtrip() {
     let dir = openhw_dir();
-    let sums = fs::read_to_string(dir.join("sha256sums.txt")).expect("read sha256sums.txt");
-    let hyperbola_files: Vec<&str> = sums
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .filter(|name| name.starts_with("15_") || name.starts_with("21_"))
-        .collect();
-    assert_eq!(hyperbola_files.len(), 2, "expected H15 and H21 fixtures");
-    for file in hyperbola_files {
-        let path = dir.join(file);
-        match read_assembly_with_report_as(&path, Unit::Millimetre) {
-            Err(StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-            Err(StepError::NoAssembly) => match read_step_with_report_as(&path, Unit::Millimetre) {
-                Err(StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-                other => panic!("expected HYPERBOLA refusal for {file}, got {other:?}"),
-            },
-            other => panic!("expected HYPERBOLA refusal for {file}, got {other:?}"),
-        }
+
+    // H15: build123d / OCCT 8.0 gimbal camera yoke (3D SURFACE_CURVE + 2D PCURVE HYPERBOLA).
+    let (h15_asm, h15_report) =
+        read_assembly_with_report_as(&dir.join("15_gimbal_camera_yoke.step"), Unit::Millimetre)
+            .expect("import H15");
+    assert!(h15_report.diagnostic.closed, "H15 must import closed");
+    assert_eq!(h15_asm.instances.len(), 1);
+    let h15 = &h15_asm.instances[0].body;
+    assert_eq!(h15.kind, BodyKind::Solid);
+    validate(h15).expect("H15 raw validate");
+    assert_shells_watertight("H15", h15);
+    let h15_vol = mass::try_volume(h15).expect("H15 volume");
+    let h15_expected = 1_444.880_493;
+    let h15_rel = (h15_vol - h15_expected).abs() / h15_expected;
+    assert!(
+        h15_rel < 1e-4,
+        "H15 volume {h15_vol} vs expected {h15_expected} (rel={h15_rel:.2e})"
+    );
+    let h15_sheet = orthographic_sheet(&[("h15", h15)], h15.tolerance);
+    assert!(
+        !h15_sheet.front.is_empty()
+            && !h15_sheet.top.is_empty()
+            && !h15_sheet.right.is_empty()
+            && !h15_sheet.iso.is_empty()
+    );
+    let h15_svg = svg_sheet(&h15_sheet, "H15", Unit::Millimetre);
+    assert!(h15_svg.contains("<svg") && !h15_svg.contains("NaN"));
+    let out_h15 = TempStep::new("h15");
+    write_step(&out_h15.0, h15, Unit::Millimetre).expect("write H15");
+    verify_occt_solids_if_available(&out_h15.0, 1, h15_expected);
+
+    // H21: FreeCAD / OCCT 8.0 2-solid IoT pump assembly (direct EDGE_CURVE HYPERBOLA).
+    let (h21_asm, h21_report) =
+        read_assembly_with_report_as(&dir.join("21_freecad_pump_iot_asm.step"), Unit::Millimetre)
+            .expect("import H21");
+    assert!(h21_report.diagnostic.closed, "H21 must import closed");
+    let h21_solids: usize = h21_asm
+        .instances
+        .iter()
+        .map(|inst| logical_solid_count(&inst.body))
+        .sum();
+    assert_eq!(h21_solids, 2, "H21 expected 2 solids");
+    let mut h21_vol = 0.0;
+    let mut h21_export = Vec::new();
+    for (idx, inst) in h21_asm.instances.iter().enumerate() {
+        validate(&inst.body).expect("H21 instance validates");
+        assert_shells_watertight(&format!("H21[{idx}]"), &inst.body);
+        h21_vol += mass::try_volume(&inst.body).expect("H21 try_volume");
+        h21_export.push((
+            inst.product_id.clone(),
+            inst.name.clone(),
+            inst.placement,
+            inst.body.clone(),
+        ));
     }
+    let h21_expected = 213_300.310_722;
+    let h21_rel = (h21_vol - h21_expected).abs() / h21_expected;
+    assert!(
+        h21_rel < 1e-4,
+        "H21 volume {h21_vol} vs expected {h21_expected} (rel={h21_rel:.2e})"
+    );
+    let h21_refs: Vec<(&str, &Body)> = h21_asm
+        .instances
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| (if i == 0 { "h21_0" } else { "h21_1" }, &inst.body))
+        .collect();
+    let h21_sheet = orthographic_sheet(&h21_refs, h21_asm.instances[0].body.tolerance);
+    assert!(
+        !h21_sheet.front.is_empty()
+            && !h21_sheet.top.is_empty()
+            && !h21_sheet.right.is_empty()
+            && !h21_sheet.iso.is_empty()
+    );
+    let out_h21 = TempStep::new("h21");
+    export_assembly_bodies(&out_h21.0, &h21_export);
+    verify_occt_solids_if_available(&out_h21.0, 2, h21_expected);
 }

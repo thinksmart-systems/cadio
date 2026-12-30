@@ -201,28 +201,28 @@ fn the_file_is_in_millimetres_and_the_document_gets_its_own_unit_back() {
 
 #[test]
 fn an_entity_the_subset_does_not_know_is_refused_by_name() {
-    let path = scratch("hyperbola.step");
+    let path = scratch("clothoid.step");
     std::fs::write(
         &path,
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('a hyperbola'),'2;1');\n\
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('a clothoid'),'2;1');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
          #1=APPLICATION_CONTEXT('automotive design');\n\
          #2=MECHANICAL_CONTEXT('',#1,'mechanical');\n\
          #3=SI_UNIT(.MILLI.,.METRE.);\n\
-         #4=HYPERBOLA('',#1,2.0,3.0);\n\
+         #4=CLOTHOID('',#1,2.0);\n\
          ENDSEC;\nEND-ISO-10303-21;\n",
     )
     .expect("written");
 
-    let error = cadio_exchange::read_step(&path).expect_err("a hyperbola is not in the subset");
+    let error = cadio_exchange::read_step(&path).expect_err("a clothoid is not in the subset");
     assert_eq!(
         error.to_string(),
-        "the entity `HYPERBOLA` is not one this subset reads"
+        "the entity `CLOTHOID` is not one this subset reads"
     );
     assert_eq!(
         error,
         cadio_exchange::StepError::Unknown {
-            entity: "HYPERBOLA".to_owned()
+            entity: "CLOTHOID".to_owned()
         }
     );
 }
@@ -412,7 +412,7 @@ ENDSEC;";
         .find(|line| line.contains("=EDGE_CURVE("))
         .unwrap();
     let curve = edge.split('#').nth(3).unwrap().split(',').next().unwrap();
-    let with_hyperbola = raw
+    let with_clothoid = raw
         .replace(edge, &edge.replace(&format!("#{curve},"), "#9904,"))
         .replacen(
             "ENDSEC;",
@@ -420,15 +420,15 @@ ENDSEC;";
          #9901=DIRECTION('',(0.,0.,1.));\n\
          #9902=DIRECTION('',(1.,0.,0.));\n\
          #9903=AXIS2_PLACEMENT_3D('',#9900,#9901,#9902);\n\
-         #9904=HYPERBOLA('',#9903,2.0,1.0);\n\
+         #9904=CLOTHOID('',#9903,2.0);\n\
          ENDSEC;",
             1,
         );
     let tmp_bad = scratch("ap214_unknown_geom.step");
-    std::fs::write(&tmp_bad, &with_hyperbola).expect("write");
+    std::fs::write(&tmp_bad, &with_clothoid).expect("write");
     match cadio_exchange::step::read_step_with_report(&tmp_bad) {
-        Err(cadio_exchange::StepError::Unknown { entity }) => assert_eq!(entity, "HYPERBOLA"),
-        other => panic!("expected StepError::Unknown(HYPERBOLA), got {other:?}"),
+        Err(cadio_exchange::StepError::Unknown { entity }) => assert_eq!(entity, "CLOTHOID"),
+        other => panic!("expected StepError::Unknown(CLOTHOID), got {other:?}"),
     }
 }
 
@@ -548,5 +548,219 @@ fn axial_splits_preserve_one_angular_span_across_step() {
                 "{bore:?}"
             );
         }
+    }
+}
+
+#[test]
+fn trimmed_hyperbola_wire_imports_exact_rational_quadratic_forward_reversed_and_subdivided() {
+    let a = 3.0_f64;
+    let b = 2.0_f64;
+    let p_neg = (a * (-0.7_f64).cosh(), b * (-0.7_f64).sinh());
+    let p_pos = (a * 0.9_f64.cosh(), b * 0.9_f64.sinh());
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('trimmed hyperbola'),'2;1');\n\
+         FILE_NAME('hyp.step','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #3=DIRECTION('',(0.,0.,1.));\n\
+         #4=DIRECTION('',(1.,0.,0.));\n\
+         #5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+         #6=HYPERBOLA('',#5,{a},{b});\n\
+         #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(-1.5)),(PARAMETER_VALUE(1.5)),.T.,.PARAMETER.);\n\
+         #8=CARTESIAN_POINT('',({},{},0.));\n\
+         #9=CARTESIAN_POINT('',({},{},0.));\n\
+         #10=TRIMMED_CURVE('',#6,(#8),(#9),.F.,.CARTESIAN.);\n\
+         #11=GEOMETRIC_CURVE_SET('',(#7,#10));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n",
+        p_neg.0, p_neg.1, p_pos.0, p_pos.1
+    );
+    let (body, _report) = cadio_exchange::step::parse_step_with_report(&step)
+        .expect("trimmed hyperbola wire imports cleanly");
+    assert_eq!(body.kind, cadio_model::BodyKind::Wire);
+    assert_eq!(body.curves.len(), 2);
+
+    // Curve 0: span = 3.0 -> subdivided into 3 rational degree-2 segments (7 control points).
+    let cadio_model::CurveDef::Nurbs(ref c0) = body.curves[0] else {
+        panic!("expected CurveDef::Nurbs for hyperbola");
+    };
+    assert_eq!(c0.degree, 2);
+    assert_eq!(c0.control.len(), 7);
+    assert!(c0.weights.iter().all(|&w| (1.0..=1.2).contains(&w)));
+    for i in 0..=30 {
+        let u = i as f64 / 30.0;
+        let pt = c0.point_at(u);
+        assert!(pt.x > 0.0 && pt.z.abs() < 1e-12);
+        let implicit = (pt.x / a).powi(2) - (pt.y / b).powi(2);
+        assert!(
+            (implicit - 1.0).abs() < 1e-11,
+            "curve 0 u={u}: (x/a)^2 - (y/b)^2 = {implicit}"
+        );
+    }
+    assert!((c0.point_at(0.0).y - b * (-1.5_f64).sinh()).abs() < 1e-11);
+    assert!((c0.point_at(1.0).y - b * 1.5_f64.sinh()).abs() < 1e-11);
+
+    // Curve 1: point-trimmed with sense = .F., runs from p_pos -> p_neg along the hyperbola.
+    let cadio_model::CurveDef::Nurbs(ref c1) = body.curves[1] else {
+        panic!("expected CurveDef::Nurbs for reversed hyperbola");
+    };
+    assert_eq!(c1.degree, 2);
+    assert!((c1.point_at(0.0).x - p_pos.0).abs() < 1e-11);
+    assert!((c1.point_at(0.0).y - p_pos.1).abs() < 1e-11);
+    assert!((c1.point_at(1.0).x - p_neg.0).abs() < 1e-11);
+    assert!((c1.point_at(1.0).y - p_neg.1).abs() < 1e-11);
+    for i in 0..=20 {
+        let u = i as f64 / 20.0;
+        let pt = c1.point_at(u);
+        let implicit = (pt.x / a).powi(2) - (pt.y / b).powi(2);
+        assert!(
+            (implicit - 1.0).abs() < 1e-11,
+            "curve 1 u={u}: (x/a)^2 - (y/b)^2 = {implicit}"
+        );
+    }
+}
+
+#[test]
+fn hyperbola_2d_pcurve_matches_on_aligned_plane_and_invalid_hyperbolas_refuse() {
+    let a = 4.0_f64;
+    let b = 3.0_f64;
+    let t0 = -0.5_f64;
+    let t1 = 0.5_f64;
+    let p0 = (a * t0.cosh(), b * t0.sinh());
+    let p1 = (a * t1.cosh(), b * t1.sinh());
+
+    // Open planar sheet bounded by one hyperbolic arc (with untrimmed 2D HYPERBOLA pcurve)
+    // and one closing straight chord. Plane frame matches `CurveDef::basis(Z)` so pcurve agrees.
+    let step = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('2d hyperbola pcurve'),'2;1');\n\
+         FILE_NAME('hyp2d.step','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+         #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+         #2=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #3=DIRECTION('',(0.,0.,1.));\n\
+         #4=DIRECTION('',(1.,0.,0.));\n\
+         #5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+         #6=PLANE('',#5);\n\
+         #7=CARTESIAN_POINT('',({},{},0.));\n\
+         #8=CARTESIAN_POINT('',({},{},0.));\n\
+         #9=VERTEX_POINT('',#7);\n\
+         #10=VERTEX_POINT('',#8);\n\
+         #11=HYPERBOLA('',#5,{a},{b});\n\
+         #12=CARTESIAN_POINT('',(0.,0.));\n\
+         #13=DIRECTION('',(1.,0.));\n\
+         #14=AXIS2_PLACEMENT_2D('',#12,#13);\n\
+         #15=HYPERBOLA('',#14,{a},{b});\n\
+         #16=DEFINITIONAL_REPRESENTATION('',(#15),#17);\n\
+         #17=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D',''));\n\
+         #18=PCURVE('',#6,#16);\n\
+         #19=SURFACE_CURVE('',#11,(#18),.PCURVE_S1.);\n\
+         #20=EDGE_CURVE('',#9,#10,#19,.T.);\n\
+         #21=DIRECTION('',(0.,-1.,0.));\n\
+         #22=VECTOR('',#21,1.);\n\
+         #23=LINE('',#8,#22);\n\
+         #24=EDGE_CURVE('',#10,#9,#23,.T.);\n\
+         #25=ORIENTED_EDGE('',*,*,#20,.T.);\n\
+         #26=ORIENTED_EDGE('',*,*,#24,.T.);\n\
+         #27=EDGE_LOOP('',(#25,#26));\n\
+         #28=FACE_OUTER_BOUND('',#27,.T.);\n\
+         #29=ADVANCED_FACE('',(#28),#6,.T.);\n\
+         #30=OPEN_SHELL('',(#29));\n\
+         #31=SHELL_BASED_SURFACE_MODEL('',(#30));\n\
+         ENDSEC;\nEND-ISO-10303-21;\n",
+        p0.0, p0.1, p1.0, p1.1
+    );
+    let (body, report) = cadio_exchange::step::parse_step_with_report(&step)
+        .expect("planar sheet with 2D HYPERBOLA pcurve imports");
+    assert_eq!(body.kind, cadio_model::BodyKind::Sheet);
+    let coedge0 = &body.shells[0].faces[0].loops[0].coedges[0];
+    assert!(
+        matches!(coedge0.pcurve, Some(cadio_model::PCurve::Nurbs2(_))),
+        "expected matched 2D Nurbs2 pcurve for HYPERBOLA, warnings={:?}",
+        report.diagnostic.warnings
+    );
+    assert!(
+        !report
+            .diagnostic
+            .warnings
+            .iter()
+            .any(|w| w.contains("PCURVE #18")),
+        "aligned 2D HYPERBOLA pcurve should match without fallback: {:?}",
+        report.diagnostic.warnings
+    );
+
+    // Invalid / degenerate HYPERBOLA cases must all refuse cleanly with StepError::Unsupported.
+    let invalid_cases = [
+        (
+            "non-positive semi_axis",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,0.,2.);\n\
+             #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(-1.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+             #8=GEOMETRIC_CURVE_SET('',(#7));\nENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+        (
+            "negative semi_imag_axis",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,2.,-1.);\n\
+             #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(-1.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+             #8=GEOMETRIC_CURVE_SET('',(#7));\nENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+        (
+            "degenerate zero-length trim",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,2.,3.);\n\
+             #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(0.5)),(PARAMETER_VALUE(0.5)),.T.,.PARAMETER.);\n\
+             #8=GEOMETRIC_CURVE_SET('',(#7));\nENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+        (
+            "unbounded overflow trim",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,2.,3.);\n\
+             #7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1000.)),.T.,.PARAMETER.);\n\
+             #8=GEOMETRIC_CURVE_SET('',(#7));\nENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+        (
+            "untrimmed wire hyperbola",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=HYPERBOLA('',#5,2.,3.);\n\
+             #7=GEOMETRIC_CURVE_SET('',(#6));\nENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+        (
+            "off-curve negative-branch vertex",
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #2=CARTESIAN_POINT('',(0.,0.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+             #4=DIRECTION('',(1.,0.,0.));\n#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);\n\
+             #6=PLANE('',#5);\n#7=HYPERBOLA('',#5,4.,3.);\n\
+             #8=CARTESIAN_POINT('',(-4.,0.,0.));\n#9=CARTESIAN_POINT('',(4.,0.,0.));\n\
+             #10=VERTEX_POINT('',#8);\n#11=VERTEX_POINT('',#9);\n\
+             #12=EDGE_CURVE('',#10,#11,#7,.T.);\n\
+             #13=ORIENTED_EDGE('',*,*,#12,.T.);\n#14=EDGE_LOOP('',(#13));\n\
+             #15=FACE_OUTER_BOUND('',#14,.T.);\n#16=ADVANCED_FACE('',(#15),#6,.T.);\n\
+             #17=OPEN_SHELL('',(#16));\n#18=SHELL_BASED_SURFACE_MODEL('',(#17));\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+        ),
+    ];
+    for (label, payload) in invalid_cases {
+        let err = cadio_exchange::step::parse_step_with_report(payload)
+            .expect_err(&format!("{label} must be refused"));
+        assert!(
+            matches!(err, cadio_exchange::StepError::Unsupported(_)),
+            "{label}: expected StepError::Unsupported, got {err:?}"
+        );
     }
 }

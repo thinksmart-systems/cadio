@@ -16,7 +16,7 @@ pub(super) enum PcurveDecode {
 }
 
 /// Extracted `TRIMMED_CURVE` parameter bounds, point refs, and sense agreement for 2D PCurves.
-type PcurveTrim = ([Option<f64>; 2], [Option<u64>; 2], bool);
+pub(super) type PcurveTrim = ([Option<f64>; 2], [Option<u64>; 2], bool);
 
 impl Part21 {
     /// Resolve a `TRIMMED_CURVE` in 3D across `LINE`, `CIRCLE`, `ELLIPSE`, `PARABOLA`,
@@ -206,6 +206,21 @@ impl Part21 {
                 };
                 self.parabola_nurbs(inner, placement, focal_dist, None, Some((t0, t1)), scale)
             }
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => self.resolve_trimmed_hyperbola_3d(
+                item_ref,
+                inner,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                trims,
+                [p0, p1],
+                sense,
+                scale,
+            ),
             CurveEntity::Offset3d {
                 basis: off_basis,
                 distance,
@@ -457,6 +472,17 @@ impl Part21 {
                         .rem_euclid(std::f64::consts::TAU);
                     return Ok(ang / self.angle_scale());
                 }
+                Some(CurveEntity::Hyperbola {
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                }) => {
+                    let (origin, normal, x_axis) = self.frame_at(*placement, scale)?;
+                    let y_axis = normal.cross(x_axis);
+                    let (a, b) = (*semi_axis / scale, *semi_imag_axis / scale);
+                    let (t, _) = hyperbola::invert_hyperbola_3d(origin, x_axis, y_axis, a, b, pt);
+                    return Ok(t);
+                }
                 _ => {
                     let bn = self.curve_ref_to_nurbs_depth(basis, scale, depth + 1)?;
                     let [bn_lo, bn_hi] = bn.domain();
@@ -592,6 +618,7 @@ impl Part21 {
                         CurveEntity::Circle { .. }
                             | CurveEntity::Ellipse { .. }
                             | CurveEntity::Parabola { .. }
+                            | CurveEntity::Hyperbola { .. }
                             | CurveEntity::Trimmed { .. }
                     )
                 {
@@ -873,6 +900,20 @@ impl Part21 {
                     self.infer_parabola_generator_range(current, placement, focal_dist, scale)?;
                 self.parabola_nurbs(current, placement, focal_dist, None, Some(range), scale)
             }
+            CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            } => {
+                let range = self.infer_hyperbola_generator_range(
+                    current,
+                    placement,
+                    semi_axis,
+                    semi_imag_axis,
+                    scale,
+                )?;
+                self.hyperbola_nurbs(current, placement, semi_axis, semi_imag_axis, range, scale)
+            }
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
     }
@@ -1010,7 +1051,7 @@ impl Part21 {
                     Ok([lo, hi])
                 }
             }
-            CurveEntity::Parabola { .. } => Ok([0.0, 1.0]),
+            CurveEntity::Parabola { .. } | CurveEntity::Hyperbola { .. } => Ok([0.0, 1.0]),
             CurveEntity::Alias { .. } => unreachable!("aliases were unwrapped"),
         }
     }
@@ -1213,6 +1254,25 @@ impl Part21 {
                     span,
                 }
             }
+            Some(CurveEntity::Hyperbola {
+                placement,
+                semi_axis,
+                semi_imag_axis,
+            }) => match self.decode_hyperbola_pcurve(
+                basis,
+                placement,
+                semi_axis,
+                semi_imag_axis,
+                trim_info,
+                surface_number,
+                surface,
+                curve,
+                same_sense,
+                scale,
+            )? {
+                Ok(pc) => pc,
+                Err(fallback) => return Ok(fallback),
+            },
             Some(CurveEntity::Nurbs {
                 degree,
                 control,
