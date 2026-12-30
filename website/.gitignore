@@ -4,5 +4,8 @@ dist/
 .cloudflare/
 .wrangler/
 public/app/*.wasm
+public/app/*.wasm.gz
+public/app/*.wasm.br
 public/app/nsh.js
 public/app/nsh-bindgen.js
+public/app/web-manifest.json

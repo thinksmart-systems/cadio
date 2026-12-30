@@ -5,19 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>CADIO — Web Workbench (NSH + WebGPU)</title>
   <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #141517;
+      --fg: #e4e6ea;
+      --muted: #9aa2b1;
+      --card: #1c1e22;
+      --border: #2c3038;
+      --accent: #ff491c;
+      --accent-fg: #ffffff;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f4f2ea;
+        --fg: #181917;
+        --muted: #5a5d56;
+        --card: #fbfaf6;
+        --border: #dad6c8;
+      }
+    }
     html, body {
       margin: 0;
       height: 100%;
       overflow: hidden;
-      background: #141517;
-      color: #e4e6ea;
-      font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-    @media (prefers-color-scheme: light) {
-      html, body {
-        background: #f4f2ea;
-        color: #181917;
-      }
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     #app {
       position: fixed;
@@ -30,26 +43,138 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 10px;
+      gap: 12px;
       padding: 24px;
       text-align: center;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
+    }
+    .status-card {
+      max-width: 520px;
+      padding: 20px 24px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      text-align: left;
+    }
+    .status-brand {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      color: var(--muted);
+    }
+    .status-title {
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0;
+    }
+    .status-copy {
+      margin: 0;
+      color: var(--muted);
+    }
+    .status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .status-btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 7px 12px;
+      font-weight: 500;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--fg);
+      background: transparent;
+    }
+    .status-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
     }
     #status code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      padding: 2px 6px;
-      border-radius: 4px;
+      font-size: 12px;
+      padding: 1px 5px;
       background: rgba(128, 128, 128, 0.16);
     }
   </style>
 </head>
 <body>
   <div id="app"></div>
-  <div id="status">Loading CADIO WebAssembly workbench…</div>
+  <div id="status" role="status" aria-live="polite">Loading CADIO WebAssembly workbench…</div>
   <input id="cadio-file-input" type="file" accept=".cadio,.step,.stp,.rs" hidden>
   <script type="module">
     const status = document.getElementById("status");
     const fileInput = document.getElementById("cadio-file-input");
+
+    function formatMiB(bytes) {
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+    }
+
+    function renderFallback(title, detail, showBuildHint = true) {
+      status.textContent = "";
+      status.style.display = "";
+      const card = document.createElement("div");
+      card.className = "status-card";
+
+      const brand = document.createElement("div");
+      brand.className = "status-brand";
+      brand.textContent = "C Λ D I O · WEB WORKBENCH";
+      card.appendChild(brand);
+
+      const heading = document.createElement("h1");
+      heading.className = "status-title";
+      heading.textContent = title;
+      card.appendChild(heading);
+
+      const copy = document.createElement("p");
+      copy.className = "status-copy";
+      copy.textContent = detail;
+      card.appendChild(copy);
+
+      if (showBuildHint) {
+        const hint = document.createElement("p");
+        hint.className = "status-copy";
+        hint.append("For local staging, run ");
+        const cmd = document.createElement("code");
+        cmd.textContent = "just web-build";
+        hint.append(cmd, " to generate ", (() => {
+          const c = document.createElement("code");
+          c.textContent = "cadio_app.wasm";
+          return c;
+        })(), ", ", (() => {
+          const c = document.createElement("code");
+          c.textContent = "nsh.js";
+          return c;
+        })(), ", and ", (() => {
+          const c = document.createElement("code");
+          c.textContent = "nsh-bindgen.js";
+          return c;
+        })(), ".");
+        card.appendChild(hint);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "status-actions";
+
+      const downloadLink = document.createElement("a");
+      downloadLink.className = "status-btn primary";
+      downloadLink.href = "/#download";
+      downloadLink.textContent = "Download Desktop App";
+      actions.appendChild(downloadLink);
+
+      const releasesLink = document.createElement("a");
+      releasesLink.className = "status-btn";
+      releasesLink.href = "https://github.com/thinksmart-systems/cadio/releases";
+      releasesLink.textContent = "GitHub Releases";
+      actions.appendChild(releasesLink);
+
+      card.appendChild(actions);
+      status.appendChild(card);
+    }
 
     function triggerDownload({ filename, mime, encoding, data }) {
       let blob;
@@ -71,14 +196,45 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    async function readBundleManifest() {
+      try {
+        const res = await fetch("./web-manifest.json", { cache: "no-cache" });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    }
+
     async function boot() {
+      if (typeof WebAssembly !== "object") {
+        renderFallback(
+          "WebAssembly is required",
+          "This browser does not support WebAssembly. Use a current Chromium, Firefox, or Safari release, or install the native CADIO desktop app.",
+          false,
+        );
+        return;
+      }
+
+      const gpuHint = typeof navigator.gpu === "object"
+        ? "WebGPU"
+        : "2D fallback (WebGPU unavailable in this browser)";
+      const manifest = await readBundleManifest();
+      if (manifest?.wasm?.brotli_bytes) {
+        status.textContent = `Loading CADIO WebAssembly workbench (${formatMiB(manifest.wasm.brotli_bytes)} compressed · ${gpuHint})…`;
+      } else {
+        status.textContent = `Loading CADIO WebAssembly workbench (${gpuHint})…`;
+      }
+
       let createPlayer;
       try {
         ({ createPlayer } = await import("./nsh.js"));
       } catch {
-        status.innerHTML =
-          '<div>CADIO WebAssembly bundle has not been staged yet.</div>' +
-          '<div>Run <code>just web-build</code> to build <code>cadio_app.wasm</code>, <code>nsh.js</code>, and <code>nsh-bindgen.js</code>.</div>';
+        renderFallback(
+          "CADIO WebAssembly bundle is not staged on this host yet",
+          "Large .wasm artifacts are published via release assets rather than committed to Git. Install the native desktop app for full GPU speed, or build the browser bundle locally.",
+          true,
+        );
         return;
       }
 
@@ -125,8 +281,11 @@
         status.style.display = "none";
         player.runRust();
       } catch (err) {
-        status.textContent = `Failed to start CADIO WebAssembly workbench: ${err?.message ?? err}`;
-        status.style.display = "";
+        renderFallback(
+          "Failed to start CADIO WebAssembly workbench",
+          `${err?.message ?? err}`,
+          true,
+        );
       }
     }
 
