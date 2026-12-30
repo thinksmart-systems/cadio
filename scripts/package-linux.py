@@ -22,12 +22,31 @@ COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 TARGET_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
-def allowed_beta_bases(pkg_version):
+def _repo_version_tags(pkg_version):
+    major, minor, _ = map(int, pkg_version.split("."))
+    probe = subprocess.run(
+        ["git", "-C", str(ROOT), "tag", "--list", f"v{major}.{minor}.*"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        return None
+    return {line.strip() for line in probe.stdout.splitlines() if line.strip()}
+
+
+def allowed_beta_bases(pkg_version, existing_tags=None):
     major, minor, patch = map(int, pkg_version.split("."))
-    return {pkg_version, f"{major}.{minor}.{patch + 1}"}
+    allowed = {pkg_version, f"{major}.{minor}.{patch + 1}"}
+    if existing_tags is not None:
+        next_patch = patch
+        while f"v{major}.{minor}.{next_patch}" in existing_tags:
+            next_patch += 1
+        allowed.add(f"{major}.{minor}.{next_patch}")
+    return allowed
 
 
-def validate_version(version, pkg_version, channel):
+def validate_version(version, pkg_version, channel, *, existing_tags=None):
     match = VERSION_RE.fullmatch(version)
     if not match:
         raise ValueError("expected a semantic release version")
@@ -36,8 +55,8 @@ def validate_version(version, pkg_version, channel):
     if is_beta != (channel == "beta"):
         raise ValueError("version differs from the selected channel")
     if channel == "beta":
-        if base not in allowed_beta_bases(pkg_version):
-            raise ValueError("beta version differs from the workspace version or next patch")
+        if base not in allowed_beta_bases(pkg_version, existing_tags=existing_tags):
+            raise ValueError("beta version differs from the workspace version or next untagged patch")
     elif version != pkg_version:
         raise ValueError("version differs from the workspace")
 
@@ -75,7 +94,12 @@ def main():
     base = next(r["version"] for r in meta["packages"] if r["name"]=="cadio-app")
     version = a.version or base
     try:
-        validate_version(version, base, a.channel)
+        validate_version(
+            version,
+            base,
+            a.channel,
+            existing_tags=_repo_version_tags(base) if a.channel == "beta" else None,
+        )
         validate_commit_and_sha(a.commit, a.target_sha)
     except ValueError as exc:
         p.error(str(exc))

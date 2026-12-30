@@ -851,6 +851,43 @@ class PromoteReleaseTest(unittest.TestCase):
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("Output directory must be empty", again.stderr)
 
+    def test_contiguous_auto_patch_promotion_and_gap_rejection(self):
+        # Cargo.toml is 0.1.0. Without tag v0.1.0, promoting 0.1.1-beta... must fail closed!
+        beta_v1_dir, beta_v1_rel, _ = self._build_beta_fixture(
+            "auto-patch-v1", beta_ver="0.1.1-beta.20261230.10"
+        )
+        with self.assertRaisesRegex(promote_mod.PromotionError, "skips missing tag v0.1.0"):
+            promote_mod.promote(
+                beta_dir=beta_v1_dir,
+                output_dir=self.root / "out-gap-0",
+                repo_root=self.repo,
+                beta_release_json=beta_v1_rel,
+            )
+
+        # Once v0.1.0 exists, promoting 0.1.1-beta... succeeds cleanly (auto-patch SemVer).
+        _git(self.repo, "tag", "-a", "v0.1.0", self.target_sha, "-m", "Stable v0.1.0")
+        summary = promote_mod.promote(
+            beta_dir=beta_v1_dir,
+            output_dir=self.root / "out-auto-patch-1",
+            repo_root=self.repo,
+            version="0.1.1",
+            beta_release_json=beta_v1_rel,
+        )
+        self.assertEqual(summary["version"], "0.1.1")
+        self.assertEqual(summary["tag"], "v0.1.1")
+
+        # Skipping v0.1.1 (attempting 0.1.2-beta... when only v0.1.0 exists) still fails closed.
+        beta_v2_dir, beta_v2_rel, _ = self._build_beta_fixture(
+            "auto-patch-v2", beta_ver="0.1.2-beta.20261230.11"
+        )
+        with self.assertRaisesRegex(promote_mod.PromotionError, "skips missing tag v0.1.1"):
+            promote_mod.promote(
+                beta_dir=beta_v2_dir,
+                output_dir=self.root / "out-gap-1",
+                repo_root=self.repo,
+                beta_release_json=beta_v2_rel,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -430,7 +430,8 @@ class ReleaseTest(unittest.TestCase):
         )
         self.assertEqual(staged, res_local / "bin" / "alan")
         self.assertEqual(staged.read_bytes(), local_bin.read_bytes())
-        self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
+        if os.name != "nt":
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
 
         # 3. Verified archive download (file:// mirror) + SHA-256 sidecar + optional pinned SHA-256.
         version = "0.1.12"
@@ -462,7 +463,8 @@ class ReleaseTest(unittest.TestCase):
             base_url=mirror.as_uri(),
         )
         self.assertEqual(staged_dl.read_bytes(), payload)
-        self.assertEqual(staged_dl.stat().st_mode & 0o777, 0o755)
+        if os.name != "nt":
+            self.assertEqual(staged_dl.stat().st_mode & 0o777, 0o755)
 
         # 4. Fail closed on pinned SHA-256 disagreement and archive tampering.
         with self.assertRaisesRegex(ValueError, "disagrees with release sidecar"):
