@@ -462,3 +462,4 @@ fn dome(radius: f64, plane: f64) -> cadio_model::Body {
 mod cavities_and_torus;
 mod primitives_and_curved;
 mod revolved_and_caps;
+mod swept;

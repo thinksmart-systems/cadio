@@ -9,7 +9,7 @@ use super::{KernelError, refuse_unanswerable_face, volume_term};
 pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, KernelError> {
     refuse_unanswerable_face(body)?;
     let local = local_frame(body);
-    let body = local.as_ref().unwrap_or(body);
+    let body = local.as_ref().map_or(body, |(local, _)| local);
     let mut amounts = Vec::with_capacity(body.shells.len());
     for shell in &body.shells {
         let mut total = 0.;
@@ -29,7 +29,7 @@ pub fn try_shell_volumes(body: &Body) -> Result<impl Iterator<Item = f64> + '_, 
 /// A closed shell has zero net vector area. Numerical trims leave a small
 /// residual that otherwise multiplies the world translation in the flux.
 /// The vertex mean follows rigid motion, even for an asymmetric trim.
-fn local_frame(body: &Body) -> Option<Body> {
+pub(super) fn local_frame(body: &Body) -> Option<(Body, Vector3)> {
     if body.kind != BodyKind::Solid || body.vertices.is_empty() {
         return None;
     }
@@ -54,5 +54,10 @@ fn local_frame(body: &Body) -> Option<Body> {
     let offset = body.vertices.iter().fold(Vector3::ZERO, |sum, vertex| {
         sum + Vector3::from(vertex.point)
     }) * (-1. / body.vertices.len() as f64);
-    (offset != Vector3::ZERO).then(|| body.translated([offset.x, offset.y, offset.z]))
+    (offset != Vector3::ZERO).then(|| {
+        (
+            body.translated([offset.x, offset.y, offset.z]),
+            offset * -1.,
+        )
+    })
 }
