@@ -192,6 +192,7 @@ fn an_opening_can_hide_the_middle_of_a_tangent_arc_without_removing_the_pinch() 
     // At 12 mm only four points remain. A wider opening has positive clearance.
     for (width, degrees) in [
         (11.99, 0.),
+        (11.9999, 0.),
         (11.96, 17.),
         (11.999, 17.),
         (11.99998, 17.),
@@ -216,6 +217,12 @@ fn an_opening_can_hide_the_middle_of_a_tangent_arc_without_removing_the_pinch() 
             );
             let union = general_fuse(a, b, Union, tol);
             if width < 12. {
+                // The window wall has isolated hits at the top of the ring.
+                // No volume crosses that rim in either direction.
+                let kept = general_fuse(a, b, Removal, tol).unwrap().body;
+                assert_eq!(kept.shells.len(), 1);
+                let volume = mass::try_volume(a).unwrap();
+                assert!((mass::try_volume(&kept).unwrap() - volume).abs() < 1e-8);
                 let err = union.unwrap_err();
                 assert!(err.to_string().contains("zero-thickness web"), "{err}");
             } else {
