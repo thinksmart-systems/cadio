@@ -80,19 +80,108 @@ BLEND_LAB_CORRUPTION_CHECKS: tuple[str, ...] = (
     "replay",
 )
 
-# Shrink-only baseline of pre-existing radius/continuity/face-count strict-contract mismatches
-# on `blend-lab-v2` (never exempts BLEND_LAB_CORRUPTION_CHECKS or negative false acceptances).
-KNOWN_BLEND_LAB_MISMATCHES: frozenset[tuple[str, str]] = frozenset(
+# Zero-tolerance Blend Lab required-measurement checks: a `None` (missing/unmeasured evidence)
+# on any of these always fails closed, even on baselined non-met rows.
+BLEND_LAB_REQUIRED_MEASURED_CHECKS: tuple[str, ...] = (
+    "valid",
+    "mesh_closed",
+    "volume",
+    "protected_mounting",
+    "protected_bore",
+    "topology_events",
+    "replay",
+)
+
+# Shrink-only baseline of pre-existing non-met `(case, strategy, outcome)` rows on `blend-lab-v2`.
+# Never exempts BLEND_LAB_CORRUPTION_CHECKS == False, BLEND_LAB_REQUIRED_MEASURED_CHECKS == None,
+# or negative-control false acceptances (`negative=True, outcome="met"`).
+KNOWN_BLEND_LAB_BASELINE: frozenset[tuple[str, str, str]] = frozenset(
     {
-        ("narrow_face_strict_r2_00", "one_shot"),
-        ("narrow_face_strict_r2_00", "bounded_search"),
-        ("narrow_face_strict_r2_50", "one_shot"),
-        ("gearbox_boss_rim_and_ribs_strict_r1_50", "one_shot"),
-        ("gearbox_boss_rim_and_ribs_strict_r1_50", "bounded_search"),
-        ("gearbox_boss_rim_and_ribs_strict_r1_50", "joint_overlap"),
-        ("unseen_manifold_mixed_rim_and_rails_strict_r1_50", "one_shot"),
+        ("narrow_face_strict_r2_00", "one_shot", "mismatch"),
+        ("narrow_face_strict_r2_00", "bounded_search", "mismatch"),
+        ("narrow_face_strict_r2_50", "one_shot", "mismatch"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "one_shot", "mismatch"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "bounded_search", "mismatch"),
+        ("gearbox_boss_rim_and_ribs_strict_r1_50", "joint_overlap", "mismatch"),
+        ("unseen_manifold_mixed_rim_and_rails_strict_r1_50", "one_shot", "mismatch"),
+        ("gearbox_boss_rim_and_ribs_design_r1_50", "one_shot", "unmeasured"),
+        ("gearbox_boss_rim_and_ribs_design_r1_50", "bounded_search", "unmeasured"),
+        ("gearbox_rib_to_boss_junction_strict_r1_50", "one_shot", "failed"),
+        ("gearbox_rib_to_boss_junction_strict_r1_50", "bounded_search", "failed"),
+        ("gearbox_rib_to_boss_junction_strict_r1_50", "joint_overlap", "failed"),
+        ("rib_roots_design_overlap_r3_50", "one_shot", "refused"),
+        ("gearbox_outer_bay_design_overlap_r3_50", "one_shot", "refused"),
+        ("unseen_stepped_pocket_design_overlap_r3_00", "one_shot", "refused"),
+        ("unseen_clevis_lug_design_overlap_r3_00", "one_shot", "refused"),
+        ("unseen_manifold_rails_design_overlap_r4_00", "one_shot", "refused"),
+        ("unseen_island_ribs_midface_strict_r1_50", "one_shot", "refused"),
+        ("unseen_island_ribs_midface_strict_r1_50", "bounded_search", "refused"),
+        ("unseen_island_ribs_midface_strict_r1_50", "joint_overlap", "refused"),
     }
 )
+
+
+def validate_blend_lab_results(results: list[Any]) -> list[str]:
+    """Fail-closed allowlist validator for `kernel_eval.py` Blend Lab result rows."""
+    violations: list[str] = []
+    for item in results:
+        if not isinstance(item, dict):
+            violations.append("malformed_result_entry")
+            continue
+        case_id = str(item.get("case") or "unknown")
+        strat = str(item.get("strategy") or "unknown")
+        outcome = item.get("outcome")
+        negative = bool(item.get("negative", False))
+        checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
+
+        if outcome in ("timeout", "crash"):
+            violations.append(f"{case_id}/{strat}:{outcome}")
+            continue
+
+        bad_false = [f for f in BLEND_LAB_CORRUPTION_CHECKS if checks.get(f) is False]
+        if bad_false:
+            violations.append(f"{case_id}/{strat}:corruption({','.join(bad_false)})")
+            continue
+
+        bad_unmeasured = [f for f in BLEND_LAB_REQUIRED_MEASURED_CHECKS if f in checks and checks[f] is None]
+        if bad_unmeasured:
+            violations.append(f"{case_id}/{strat}:unmeasured({','.join(bad_unmeasured)})")
+            continue
+
+        if negative:
+            if outcome in ("refused", "selection_failed"):
+                continue
+            if outcome == "met":
+                violations.append(f"{case_id}/{strat}:false_acceptance")
+                continue
+            if (case_id, strat, str(outcome)) in KNOWN_BLEND_LAB_BASELINE:
+                continue
+            violations.append(f"{case_id}/{strat}:negative_{outcome}")
+            continue
+
+        if outcome == "met":
+            unexpected_bad = [k for k, v in checks.items() if v is False or v is None]
+            if unexpected_bad:
+                violations.append(f"{case_id}/{strat}:met_with_invalid_checks({','.join(unexpected_bad)})")
+            continue
+
+        if (case_id, strat, str(outcome)) in KNOWN_BLEND_LAB_BASELINE:
+            other_none = [k for k, v in checks.items() if v is None and k != "land"]
+            if other_none:
+                violations.append(f"{case_id}/{strat}:unmeasured({','.join(other_none)})")
+                continue
+            if outcome == "unmeasured" and not (
+                checks.get("valid") is True
+                and checks.get("mesh_closed") is True
+                and checks.get("replay") is True
+            ):
+                violations.append(f"{case_id}/{strat}:unmeasured_missing_integrity_checks")
+            continue
+
+        bad_checks = [k for k, v in checks.items() if v is False or v is None]
+        detail = f"{outcome}({','.join(bad_checks)})" if bad_checks else str(outcome)
+        violations.append(f"{case_id}/{strat}:{detail}")
+    return violations
 
 GIT_OVERRIDE_ENV_VARS = (
     "GIT_DIR",
@@ -561,31 +650,7 @@ def parse_check_executed_count(
         results = payload["results"]
         if not results:
             return 0, "kernel_eval reported zero results"
-        violations: list[str] = []
-        for item in results:
-            if not isinstance(item, dict):
-                violations.append("malformed_result_entry")
-                continue
-            case_id = str(item.get("case") or "unknown")
-            strat = str(item.get("strategy") or "unknown")
-            outcome = item.get("outcome")
-            negative = bool(item.get("negative", False))
-            checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
-
-            if outcome in ("missing", "crash", "timeout", "import_failed", "unavailable"):
-                violations.append(f"{case_id}/{strat}:{outcome}")
-                continue
-            if negative and outcome == "met":
-                violations.append(f"{case_id}/{strat}:false_acceptance")
-                continue
-            bad_integrity = [f for f in BLEND_LAB_CORRUPTION_CHECKS if checks.get(f) is False]
-            if bad_integrity:
-                violations.append(f"{case_id}/{strat}:corruption({','.join(bad_integrity)})")
-                continue
-            if outcome == "mismatch" and (case_id, strat) not in KNOWN_BLEND_LAB_MISMATCHES:
-                bad_checks = [k for k, v in checks.items() if v is False]
-                detail = f"mismatch({','.join(bad_checks)})" if bad_checks else "mismatch"
-                violations.append(f"{case_id}/{strat}:{detail}")
+        violations = validate_blend_lab_results(results)
         if violations:
             return len(results), f"kernel_eval geometric/integrity failures: {', '.join(violations[:6])}"
         return len(results), None

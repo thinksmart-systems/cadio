@@ -195,6 +195,72 @@ class GoldenE2eUnitTest(unittest.TestCase):
         self.assertIsNotNone(err)
         self.assertIn("false_acceptance", err)
 
+        # Unmeasured required integrity checks (e.g. volume=None or replay=None) and unexpected
+        # nominal refusals/failures fail closed, while negative selection_failed refusals pass.
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "c1_nom",
+                            "strategy": "joint_overlap",
+                            "negative": False,
+                            "outcome": "unmeasured",
+                            "checks": {"valid": True, "mesh_closed": True, "volume": None, "replay": None},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(err)
+        self.assertIn("unmeasured(volume,replay)", err)
+
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "c1_nom",
+                            "strategy": "joint_overlap",
+                            "negative": False,
+                            "outcome": "failed",
+                            "checks": {},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(err)
+        self.assertIn("c1_nom/joint_overlap:failed", err)
+
+        count, err = e2e.parse_check_executed_count(
+            "kernel-eval",
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "case": "unseen_clevis_lug_ambiguous_selector",
+                            "strategy": "joint_overlap",
+                            "negative": True,
+                            "outcome": "selection_failed",
+                            "checks": {"import_ok": True, "selector_resolved": False},
+                        }
+                    ]
+                }
+            ),
+            "",
+            use_nextest=True,
+        )
+        self.assertEqual((count, err), (1, None))
+
     def test_zero_work_guard_rejects_zero_executed_or_all_skipped(self):
         all_skipped = e2e.evaluate_zero_work_guard(
             {

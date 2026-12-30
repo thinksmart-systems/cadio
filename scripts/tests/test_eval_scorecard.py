@@ -581,6 +581,64 @@ class EvalScorecardUnitTest(unittest.TestCase):
                 out = clean_runner.run_task(c1_task, {"remaining_budget_usd": 5.0})
                 self.assertEqual(out["status"], "pass", out)
 
+            # 6. Unmeasured Blend Lab integrity checks (e.g. outcome="unmeasured" with volume=None
+            #    or replay=None, or nominal failed/refused regression) MUST fail closed with
+            #    geometry_corruption on BOTH C1 tasks.
+            for label, bad_row, expected_substr in (
+                (
+                    "unmeasured_volume",
+                    {
+                        "case": "nom_box",
+                        "strategy": "joint_overlap",
+                        "negative": False,
+                        "outcome": "unmeasured",
+                        "checks": {"valid": True, "mesh_closed": True, "volume": None, "replay": True},
+                    },
+                    "unmeasured(volume)",
+                ),
+                (
+                    "unmeasured_replay_on_baselined_row",
+                    {
+                        "case": "gearbox_boss_rim_and_ribs_design_r1_50",
+                        "strategy": "one_shot",
+                        "negative": False,
+                        "outcome": "unmeasured",
+                        "checks": {"valid": True, "mesh_closed": True, "land": None, "replay": None},
+                    },
+                    "unmeasured(replay)",
+                ),
+                (
+                    "unmeasured_empty_checks",
+                    {
+                        "case": "nom_box",
+                        "strategy": "one_shot",
+                        "negative": False,
+                        "outcome": "unmeasured",
+                        "checks": {},
+                    },
+                    "nom_box/one_shot:unmeasured",
+                ),
+                (
+                    "nominal_unexpected_refusal",
+                    {
+                        "case": "nom_box",
+                        "strategy": "joint_overlap",
+                        "negative": False,
+                        "outcome": "refused",
+                        "checks": {},
+                    },
+                    "nom_box/joint_overlap:refused",
+                ),
+            ):
+                bad_runner = sc.NativeCadioEvalRunner(mode="offline", binary_path=bin_path, candidate_sha=sha)
+                bad_runner._kernel_cache = {"ok": True, "latency_ms": 8, "report": {"results": [bad_row]}}
+                for c1_id in ("c1-blend-lab-housing", "c1-blend-lab-replay-determinism"):
+                    c1_task = next(t for t in sc.EVAL_CATALOG if t["id"] == c1_id)
+                    out = bad_runner.run_task(c1_task, {"remaining_budget_usd": 5.0})
+                    self.assertEqual(out["status"], "fail", f"{label}/{c1_id}: {out}")
+                    self.assertIn("geometry_corruption", out["hard_redlines"], f"{label}/{c1_id}: {out}")
+                    self.assertIn(expected_substr, out["failure_reason"], f"{label}/{c1_id}: {out}")
+
     def test_offline_agent_bench_geometric_failures_promote_to_hard_redlines_without_false_live_redlines(self):
         sha = "9" * 40
         with tempfile.TemporaryDirectory(prefix="cadio-bench-redlines-") as tmp:
