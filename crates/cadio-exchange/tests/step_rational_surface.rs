@@ -272,3 +272,36 @@ fn non_square_rational_patch_round_trips_preserving_grid_and_evaluation() {
         }
     }
 }
+
+#[test]
+fn a_hollow_bend_preserves_its_balance_and_inertia_through_step() {
+    use cadio_kernel::loft::{SweepOptions, sweep_hollow_tube};
+    use cadio_model::{CurveDef, Unit, Vector3};
+
+    let radius = 40.;
+    let angle = std::f64::consts::FRAC_PI_3;
+    let axis = Vector3::new(0., 0., 1.);
+    let mid = CurveDef::angle_of(Point3::default(), axis, Point3::new(1., 0., 0.));
+    let spine = CurveDef::arc(Point3::default(), axis, radius, mid - angle / 2., angle);
+    let bend = sweep_hollow_tube(
+        3.,
+        2.,
+        &spine,
+        SweepOptions::default(),
+        Tolerance::default(),
+    )
+    .expect("annular bend");
+    let path = scratch("balance.step");
+    cadio_exchange::write_step(&path, &bend, Unit::Millimetre).expect("export bend");
+    let (read, _) = cadio_exchange::read_step(&path).expect("read bend");
+    let _ = std::fs::remove_file(&path);
+
+    // Weight each ring element by its distance from the bend axis.
+    let q = (9. + 4.) / 4.;
+    let x = (radius + q / radius) * (angle / 2.).sin() / (angle / 2.);
+    let mass = std::f64::consts::PI * (9. - 4.) * radius * angle;
+    let iz = mass * (radius * radius + 3. * q - x * x);
+    let m = cadio_kernel::mass::moments(&read).expect("closed spline panels");
+    assert!(m.centroid.distance(Point3::new(x, 0., 0.)) < 1e-5, "{m:?}");
+    assert!((m.inertia[2][2] - iz).abs() < iz * 5e-6, "{m:?}");
+}

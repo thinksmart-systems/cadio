@@ -1,7 +1,105 @@
-//! Signed strips inside a regular NURBS chart.
-use super::{Capability, GAUSS, KernelError, spans};
+//! Signed integrals on regular NURBS charts.
+use super::{Capability, GAUSS, KernelError, Sums, exact, per_span, shells, spans};
 use crate::nurbs::{TrimProjection, evaluate};
-use cadio_model::{Body, Face, NurbsSurface, PCurve, Vector3};
+use cadio_model::{Body, BodyKind, Domain, Face, NurbsSurface, PCurve, Sense, SurfaceDef, Vector3};
+
+/// An explicit, continuous walk along the four sides of the knot rectangle.
+/// Sides can be subdivided. Strict progress and a single visit to the lower
+/// left corner rule out backtracking and multiple turns.
+fn full_panel(face: &Face, surface: &NurbsSurface) -> bool {
+    let [rim] = face.loops.as_slice() else {
+        return false;
+    };
+    let ([u0, u1], [v0, v1]) = surface.domain();
+    // The trim walk must prove full coverage even when no construction box
+    // was recorded. An explicit box must agree with that same rectangle.
+    if rim.internal
+        || rim.split.is_some()
+        || face
+            .domain
+            .is_some_and(|d| d != Domain::new(u0, u1, v0, v1))
+    {
+        return false;
+    }
+    let mut previous = rim.coedges.last().and_then(|c| c.pcurve_at(1.));
+    let mut turns = 0;
+    for edge in &rim.coedges {
+        let Some(PCurve::Line2 { from, to }) = edge.pcurve else {
+            return false;
+        };
+        let (a, b) = match edge.sense {
+            Sense::Forward => (from, to),
+            Sense::Reversed => (to, from),
+        };
+        if previous != Some(a) || !(u0..=u1).contains(&a.x) || !(v0..=v1).contains(&a.y) {
+            return false;
+        }
+        previous = Some(b);
+        let dx = (b.x - a.x) * face.sense.sign();
+        let dy = (b.y - a.y) * face.sense.sign();
+        if !(dy == 0. && ((a.y == v0 && dx > 0.) || (a.y == v1 && dx < 0.))
+            || dx == 0. && ((a.x == u0 && dy < 0.) || (a.x == u1 && dy > 0.)))
+        {
+            return false;
+        }
+        if a.x == u0 && a.y == v0 {
+            turns += 1;
+        }
+    }
+    turns == 1
+}
+
+/// For a homogeneous monomial f of degree k, div(p f) = (3+k) f.
+/// Integrate the three orders together, with p relative to the same origin
+/// as the signed volume. A partially covered patch needs its own trim.
+pub(super) fn full_patch_moments(body: &Body) -> Result<Option<(f64, Sums, Vector3)>, KernelError> {
+    if body.kind != BodyKind::Solid
+        || !body.shells.iter().flat_map(|s| &s.faces).all(|face| {
+            matches!(body.surface(face.surface), Some(SurfaceDef::Nurbs(patch)) if full_panel(face, patch))
+        })
+    {
+        return Ok(None);
+    }
+    let local = shells::local_frame(body);
+    let (body, origin) = local
+        .as_ref()
+        .map_or((body, Vector3::ZERO), |(b, o)| (b, *o));
+    let mut total = 0.;
+    let mut sums = Sums::default();
+    for shell in &body.shells {
+        let uses = exact::edge_uses(std::slice::from_ref(shell));
+        if uses.is_empty() || uses.values().any(|&pair| pair != (1, 1)) {
+            return Err(KernelError::InvalidTopology { check: "edge use" });
+        }
+        for face in &shell.faces {
+            let SurfaceDef::Nurbs(surface) = &body.surfaces[face.surface.0] else {
+                return Ok(None);
+            };
+            if !rims_agree(body, face, surface) {
+                return Err(KernelError::InvalidTopology {
+                    check: "3D and 2D disagree",
+                });
+            }
+            per_span(surface, 2, |p, normal, w| {
+                let flux = face.sense.sign() * w * Vector3::from(p).dot(normal);
+                total += flux / 3.;
+                let xyz = [p.x, p.y, p.z];
+                for (i, a) in xyz.into_iter().enumerate() {
+                    sums.first[i] += flux * a / 4.;
+                    for (j, b) in xyz.into_iter().enumerate() {
+                        sums.second[i][j] += flux * a * b / 5.;
+                    }
+                }
+            });
+        }
+    }
+    if !total.is_finite() || total <= 0. {
+        return Err(KernelError::InvalidTopology {
+            check: "no enclosed volume",
+        });
+    }
+    Ok(Some((total, sums, origin)))
+}
 
 // Green's theorem with a primitive integrated from u_min to the edge.
 // The two partials include the Jacobian.
@@ -37,22 +135,7 @@ pub(super) fn terms(
         return Ok(None);
     }
     let face_tol = face.tolerance.linear().max(body.tolerance.linear());
-    let all_pcurves_synced = face.loops.iter().all(|ring| {
-        ring.coedges.iter().all(|c| {
-            let Some(trim) = c.pcurve.as_ref() else {
-                return false;
-            };
-            let Some(edge) = body.edge(c.edge) else {
-                return false;
-            };
-            let Some(curve) = body.curve(edge.curve) else {
-                return false;
-            };
-            let edge_tol = face_tol.max(edge.tolerance.linear());
-            pcurve_densely_agrees(surface, curve, trim, edge_tol)
-        })
-    });
-    let direct = if analytic || all_pcurves_synced {
+    let direct = if analytic || rims_agree(body, face, surface) {
         integrate(body, face, surface, None, face_tol)
     } else {
         None
@@ -76,6 +159,25 @@ pub(super) fn terms(
         })
 }
 
+fn rims_agree(body: &Body, face: &Face, surface: &NurbsSurface) -> bool {
+    let face_tol = face.tolerance.linear().max(body.tolerance.linear());
+    face.loops.iter().all(|ring| {
+        ring.coedges.iter().all(|c| {
+            let Some(trim) = c.pcurve.as_ref() else {
+                return false;
+            };
+            let Some(edge) = body.edge(c.edge) else {
+                return false;
+            };
+            let Some(curve) = body.curve(edge.curve) else {
+                return false;
+            };
+            let edge_tol = face_tol.max(edge.tolerance.linear());
+            pcurve_densely_agrees(surface, curve, trim, edge_tol)
+        })
+    })
+}
+
 fn pcurve_densely_agrees(
     surface: &NurbsSurface,
     curve: &cadio_model::CurveDef,
@@ -91,17 +193,27 @@ fn pcurve_densely_agrees(
             return false;
         }
     }
+    // A straight UV rim can still traverse a very short span of its support.
+    // Include breaks on both sides of the comparison in edge parameter order.
+    let agrees_on_spans = |knots: &[f64], start: f64, end: f64| {
+        start == end
+            || spans(knots, start.min(end), start.max(end))
+                .into_iter()
+                .all(|(a, b)| {
+                    [a, (a + b) * 0.5, b]
+                        .into_iter()
+                        .all(|x| check((x - start) / (end - start)))
+                })
+    };
     if let cadio_model::CurveDef::Nurbs(spline) = curve {
         let [lo, hi] = spline.domain();
-        let len = hi - lo;
-        if len > 0.0 {
-            for (a, b) in spans(&spline.knots, lo, hi) {
-                let mid = ((0.5 * (a + b)) - lo) / len;
-                if !check(mid) {
-                    return false;
-                }
-            }
+        if !agrees_on_spans(&spline.knots, lo, hi) {
+            return false;
         }
+    }
+    if let PCurve::Line2 { from, to } = trim {
+        return agrees_on_spans(&surface.knots_u, from.x, to.x)
+            && agrees_on_spans(&surface.knots_v, from.y, to.y);
     }
     true
 }

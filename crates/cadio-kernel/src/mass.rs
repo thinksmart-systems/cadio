@@ -104,18 +104,15 @@ pub fn try_volume(body: &Body) -> Result<f64, KernelError> {
 
 /// Where the body's material balances.
 ///
-/// A prism and a ball answer in closed form (`exact`): a circular or elliptical section swept a stated distance is
-/// a second moment anyone can write down. Everything else is measured on the body's boundary by the signed
-/// tetrahedra one vertex of each triangle makes with the origin, which is exact for planar faces and carries the
-/// chord's error on a curved one — stated, and measured in the test that asks.
+/// Closed forms and complete spline panels are measured independently of display tolerance.
+/// For other boundaries, signed mesh tetrahedra carry the chord error of curved faces.
 pub fn centroid(body: &Body) -> Result<Point3, KernelError> {
     Ok(moments(body)?.centroid)
 }
 
 /// A body's balance point and its inertia, measured in one pass.
 ///
-/// Both come from the same decomposition, so a caller that wants both — a report, a panel — should
-/// ask once: each call walks every face to say whether it is a plane and then triangulates it.
+/// Both come from the same integration, so a caller that wants both should ask once.
 pub fn moments(body: &Body) -> Result<Moments, KernelError> {
     // A prism and a ball are integrated exactly: their second moments are closed forms, and a chord
     // approximation of them would be a measurement that moves with the display tolerance.
@@ -123,7 +120,12 @@ pub fn moments(body: &Body) -> Result<Moments, KernelError> {
     if let Some(moments) = exact::moments(body) {
         return Ok(moments);
     }
-    let (total, sums) = tetra_moments(body)?;
+    let (total, sums, origin) = if let Some(integrals) = regular::full_patch_moments(body)? {
+        integrals
+    } else {
+        let (total, sums) = tetra_moments(body)?;
+        (total, sums, Vector3::ZERO)
+    };
     if total.abs() < body.tolerance.resolution().powi(3) {
         return Err(KernelError::Degenerate {
             what: "a body with no volume has neither a centroid nor an inertia",
@@ -135,7 +137,7 @@ pub fn moments(body: &Body) -> Result<Moments, KernelError> {
         sums.first[2] / total,
     );
     Ok(Moments {
-        centroid,
+        centroid: centroid + origin,
         inertia: inertia_from(total, centroid, sums),
     })
 }
@@ -996,12 +998,22 @@ pub fn patch_area(surface: &cadio_model::NurbsSurface) -> f64 {
 
 /// Quadrature in one parameter. Bound the weight change along each active
 /// row independently so a steep arc does not refine the extrusion axis.
-fn patch_samples(surface: &cadio_model::NurbsSurface, along_u: bool) -> Vec<(f64, f64)> {
+fn patch_samples(
+    surface: &cadio_model::NurbsSurface,
+    along_u: bool,
+    order: usize,
+) -> Vec<(f64, f64)> {
     let (knots, degree, across) = if along_u {
         (&surface.knots_u, surface.degree_u, surface.weights[0].len())
     } else {
         (&surface.knots_v, surface.degree_v, surface.weights.len())
     };
+    // A degree-p patch has polynomial flux degree at most 3p - 1.
+    // Each extra coordinate in a moment adds up to p in this parameter.
+    // Above the largest rule, use composite quadrature with the same
+    // node budget per degree. Subdivision is numerical, not exact.
+    let terms = (3 + order) * degree;
+    let pieces = terms.div_ceil(2 * GAUSS16.len());
     let mut samples = Vec::new();
     for span in degree..knots.len() - degree - 1 {
         let (start, end) = (knots[span], knots[span + 1]);
@@ -1019,42 +1031,44 @@ fn patch_samples(surface: &cadio_model::NurbsSurface, along_u: bool) -> Vec<(f64
                 }))
             })
             .fold(1., f64::max);
-        // The polynomial flux has degree at most 3p - 1. Rational weights
-        // also invalidate the polynomial rule, even for a quadratic arc.
-        let rule: &[_] = if ratio > 1. || 3 * degree > 2 * GAUSS.len() {
+        let rule: &[_] = if ratio > 1. || terms > 2 * GAUSS.len() {
             &GAUSS16
         } else {
             &GAUSS
         };
         for (a, half) in crate::nurbs::integration_panels(start, end, ratio) {
-            samples.extend(
-                rule.iter()
-                    .map(|&(node, w)| (a + half * (1. + node), half * w)),
-            );
+            let step = half / pieces as f64;
+            for i in 0..pieces {
+                let left = a + 2. * i as f64 * step;
+                samples.extend(
+                    rule.iter()
+                        .map(|&(node, w)| (left + step * (1. + node), step * w)),
+                );
+            }
         }
     }
     samples
 }
 
-/// Integrate over the full patch in its native knot domains.
+/// Evaluate the patch once per node, with the oriented area vector and quadrature weight.
 fn per_span(
     surface: &cadio_model::NurbsSurface,
-    f: impl Fn(Point3, Vector3, Vector3) -> f64,
-) -> f64 {
-    let vs = patch_samples(surface, false);
-    let mut total = 0.;
-    for (u, wu) in patch_samples(surface, true) {
+    order: usize,
+    mut visit: impl FnMut(Point3, Vector3, f64),
+) {
+    let vs = patch_samples(surface, false, order);
+    for (u, wu) in patch_samples(surface, true, order) {
         for &(v, wv) in &vs {
             let (point, du, dv) = crate::nurbs::evaluate(surface, u, v);
-            total += wu * wv * f(point, du, dv);
+            visit(point, du.cross(dv), wu * wv);
         }
     }
-    total
 }
 
-/// `∫∫ |S_u × S_v| du dv` over the patch's own domain, by Gauss-Legendre quadrature.
 fn nurbs_area(surface: &cadio_model::NurbsSurface) -> f64 {
-    per_span(surface, |_, du, dv| du.cross(dv).length())
+    let mut area = 0.;
+    per_span(surface, 0, |_, normal, w| area += w * normal.length());
+    area
 }
 
 /// `(1/3) ∫∫ S · (S_u × S_v) du dv` over the patch's own domain.
@@ -1108,9 +1122,11 @@ fn patch_region(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -
 }
 
 fn nurbs_volume_term(surface: &cadio_model::NurbsSurface, origin: Vector3) -> f64 {
-    per_span(surface, |point, du, dv| {
-        (Vector3::from(point) - origin).dot(du.cross(dv))
-    }) / 3.0
+    let mut total = 0.;
+    per_span(surface, 0, |point, normal, w| {
+        total += w * (Vector3::from(point) - origin).dot(normal);
+    });
+    total / 3.
 }
 
 /// Exact `(area, forward_volume_term)` for a spherical belt bounded by two parallel circular rims
@@ -1207,6 +1223,34 @@ mod tests {
     use cadio_model::{
         Body, BodyKind, CurveDef, CurveRef, Edge, EntityId, NurbsCurve, Point3, Tolerance, Vertex,
     };
+
+    #[test]
+    fn second_moment_of_a_trapezoid_is_independent_of_parameter_speed() {
+        for degree in [5, 16, 32] {
+            // x = 0.01u + 0.99u^p. The plane at z = 1 spans 0 <= y <= 1 + x.
+            let patch = cadio_model::NurbsSurface {
+                degree_u: degree,
+                degree_v: 1,
+                control: (0..=degree)
+                    .map(|i| {
+                        let x = if i == degree {
+                            1.
+                        } else {
+                            0.01 * i as f64 / degree as f64
+                        };
+                        vec![Point3::new(x, 0., 1.), Point3::new(x, 1. + x, 1.)]
+                    })
+                    .collect(),
+                weights: vec![vec![1.; 2]; degree + 1],
+                knots_u: [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
+                knots_v: vec![0., 0., 1., 1.],
+            };
+            let mut xx = 0.;
+            super::per_span(&patch, 2, |p, n, w| xx += w * n.z * p.x * p.x);
+            // Integral from 0 to 1 of x^2 (1+x) dx.
+            assert!((xx - 7. / 12.).abs() < 1e-13, "degree {degree}: {xx}");
+        }
+    }
 
     #[test]
     fn nonuniform_knot_nurbs_edge_length_and_bbox_visit_every_knot_span() {

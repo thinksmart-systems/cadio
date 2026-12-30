@@ -2,10 +2,11 @@
 //!
 //! A ball, a ring, a pair of caps, a dome, a body of revolution and a prism are the shapes this kernel builds whose
 //! inertia is a formula, and the formula is the only answer that does not move when the display tolerance does.
-//! A body that is none of them is left to the mesh path, which says what its error is.
+//! Other bodies go through boundary integration.
 
 use super::*;
-use cadio_model::EntityId;
+use cadio_model::{EntityId, Shell};
+use std::collections::BTreeMap;
 
 /// The body's moments when its own geometry states them, otherwise `None`.
 ///
@@ -20,13 +21,17 @@ pub fn moments(body: &Body) -> Option<crate::mass::Moments> {
         .or_else(|| prism(body))
 }
 
-/// Every edge used exactly twice, once each way: the body is a closed shell, which is the least a moment can
-/// be measured on. An open patch has no enclosed volume, and answering one with a full ball's numbers is how
-/// this module lied before.
 fn closed(body: &Body) -> bool {
-    use std::collections::BTreeMap;
+    let uses = edge_uses(&body.shells);
+    !uses.is_empty()
+        && uses
+            .values()
+            .all(|(forward, reversed)| forward + reversed == 2)
+}
+
+pub(super) fn edge_uses(shells: &[Shell]) -> BTreeMap<u64, (usize, usize)> {
     let mut uses: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
-    for shell in &body.shells {
+    for shell in shells {
         for face in &shell.faces {
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
@@ -39,11 +44,7 @@ fn closed(body: &Body) -> bool {
             }
         }
     }
-    !uses.is_empty()
-        && uses
-            .values()
-            // Twice per edge is the closure a moment needs: an open patch has edges used once.
-            .all(|(forward, reversed)| forward + reversed == 2)
+    uses
 }
 
 /// Every face on one sphere (Forward): the body is that ball; or two concentric shells
@@ -583,7 +584,6 @@ enum Corner {
 /// axis or a cylinder or cone about it, which is exactly the closure `revolve` builds and the reason a
 /// profile made of curves is refused rather than approximated.
 fn revolved(body: &Body) -> Option<crate::mass::Moments> {
-    use std::collections::BTreeMap;
     if !closed(body) || body.shells.len() != 1 {
         return None;
     }
