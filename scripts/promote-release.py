@@ -834,10 +834,47 @@ def promote(
         cargo_version = cargo_data["workspace"]["package"]["version"].strip()
     except (tomllib.TOMLDecodeError, KeyError, AttributeError) as exc:
         raise PromotionError(f"Failed to read [workspace.package].version at {target_sha}: {exc}") from exc
-    if not STRICT_SEMVER_RE.fullmatch(cargo_version):
+    cargo_match = STRICT_SEMVER_RE.fullmatch(cargo_version)
+    if not cargo_match:
         raise PromotionError(
             f"Cargo.toml [workspace.package].version at {target_sha} is not strict X.Y.Z: {cargo_version!r}"
         )
+
+    cargo_major, cargo_minor, cargo_patch = (
+        int(cargo_match.group(1)),
+        int(cargo_match.group(2)),
+        int(cargo_match.group(3)),
+    )
+    beta_major, beta_minor, beta_patch = (
+        int(beta_match.group(1)),
+        int(beta_match.group(2)),
+        int(beta_match.group(3)),
+    )
+
+    if beta_base_semver == cargo_version:
+        resolved_version = cargo_version
+    else:
+        if beta_major != cargo_major or beta_minor != cargo_minor or beta_patch <= cargo_patch:
+            raise PromotionError(
+                f"Source beta base SemVer ({beta_base_semver}) is incompatible with "
+                f"Cargo.toml version at {target_sha} ({cargo_version})"
+            )
+        for prior_patch in range(cargo_patch, beta_patch):
+            prior_tag = f"v{cargo_major}.{cargo_minor}.{prior_patch}"
+            prior_local = run_git(
+                repo_root, ["rev-parse", "-q", "--verify", f"refs/tags/{prior_tag}"], check=False
+            )
+            exists_remote = (
+                prior_local.returncode != 0
+                and check_remote_tags
+                and resolve_remote_tag_commit(repo_root, prior_tag) is not None
+            )
+            if prior_local.returncode != 0 and not exists_remote:
+                raise PromotionError(
+                    f"Source beta base ({beta_base_semver}) skips missing tag {prior_tag} "
+                    f"(Cargo.toml version at {target_sha} is {cargo_version})"
+                )
+        resolved_version = beta_base_semver
 
     if version:
         if not STRICT_SEMVER_RE.fullmatch(version):
@@ -846,11 +883,12 @@ def promote(
             )
         target_version = version
     else:
-        target_version = cargo_version
+        target_version = resolved_version
 
-    if target_version != cargo_version:
+    if target_version != resolved_version:
         raise PromotionError(
-            f"Requested Stable version ({target_version}) != Cargo.toml version at {target_sha} ({cargo_version})"
+            f"Requested Stable version ({target_version}) != resolved version ({resolved_version}; "
+            f"Cargo.toml at {target_sha} is {cargo_version})"
         )
     if target_version != beta_base_semver:
         raise PromotionError(

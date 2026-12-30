@@ -108,6 +108,14 @@ web-build out="website/public/app" profile="wasm-release":
     fi
     python3 scripts/build-web-nsh.py --out {{out}} --profile {{profile}}
 
+# Run deterministic Golden User Journeys (C1-C6) E2E suite against warm Cargo builds.
+e2e *args:
+    python3 scripts/run_golden_e2e.py {{args}}
+
+# Run exact-SHA Cadio Eval Scorecard (`kernel_eval` + `agent-bench` + `agent-demo`), receipt verifier, or next-version bumper.
+eval *args:
+    python3 scripts/run_eval_scorecard.py {{args}}
+
 # Score the offline Blend Lab sections with per-attempt subprocess isolation and emit one JSON report.
 kernel-eval:
     #!/usr/bin/env bash
@@ -255,10 +263,13 @@ installer-check:
     {{cargo}} clippy --manifest-path tools/cadio-installer/Cargo.toml --all-targets --offline --locked -- -D warnings
     cargo deny --manifest-path tools/cadio-installer/Cargo.toml --config tools/cadio-installer/deny.toml check
 
-# Run offline release publication and zero-rebuild promotion test suites.
+# Run offline release publication, zero-rebuild promotion, Golden E2E, and Eval Scorecard test suites.
 release-check:
     python3 scripts/tests/test_release_publish.py
     python3 scripts/tests/test_promote_release.py
+    python3 scripts/tests/test_release_promotion_workflows.py
+    python3 scripts/tests/test_golden_e2e.py
+    python3 scripts/tests/test_eval_scorecard.py
 
 # Check standalone fuzz targets compile.
 fuzz-check:

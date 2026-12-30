@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Offline unit tests for scripts/run_eval_scorecard.py (zero LLM calls, zero network)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "run_eval_scorecard.py"
+
+CLEAN_ENV = {
+    k: v
+    for k, v in os.environ.items()
+    if not k.startswith(("GIT_", "CADIO_EVAL_", "OPENAI_")) and k != "CANDIDATE_SHA"
+}
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("cadio_run_eval_scorecard", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sc = load_module()
+
+
+def make_stub_binary(root: Path, sha: str, beta_version: str = "0.1.2-beta.20261230.10") -> tuple[Path, str]:
+    bin_path = root / "cadio"
+    bin_path.write_text(
+        f"#!/bin/sh\necho 'cadio {beta_version.split('-')[0]} ({sha[:7]})'\n",
+        encoding="utf-8",
+    )
+    bin_path.chmod(0o755)
+    bin_sha = hashlib.sha256(bin_path.read_bytes()).hexdigest()
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": beta_version,
+                "commit": sha[:7],
+                "target_sha": sha,
+                "binary_sha256": bin_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return bin_path, bin_sha
+
+
+def passing_results() -> list[dict]:
+    return [
+        {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.05, "tool_steps": 3}
+        for t in sc.EVAL_CATALOG
+    ]
+
+
+class EvalScorecardUnitTest(unittest.TestCase):
+    def test_catalog_covers_all_six_journeys_and_unique_ids(self):
+        self.assertEqual(len(sc.EVAL_CATALOG), 12)
+        ids = [t["id"] for t in sc.EVAL_CATALOG]
+        self.assertEqual(len(ids), len(set(ids)))
+        covered = {t["journey"] for t in sc.EVAL_CATALOG}
+        self.assertEqual(covered, set(sc.JOURNEYS))
+
+    def test_next_patch_semver_calculation_and_beta_base_validation(self):
+        self.assertEqual(sc.compute_next_patch_semver("0.1.1", "0.1.1"), {"version": "0.1.2", "tag": "v0.1.2"})
+        self.assertEqual(sc.compute_next_patch_semver("0.1.2", "0.1.1"), {"version": "0.1.3", "tag": "v0.1.3"})
+        self.assertEqual(sc.compute_next_patch_semver("0.1.2", "0.2.0"), {"version": "0.2.0", "tag": "v0.2.0"})
+        self.assertEqual(sc.compute_next_patch_semver(None, "0.1.0"), {"version": "0.1.0", "tag": "v0.1.0"})
+
+        ok = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "next-version",
+                "--stable-version",
+                "0.1.1",
+                "--cargo-version",
+                "0.1.1",
+                "--beta-version",
+                "0.1.2-beta.20261230.308",
+            ],
+            env=CLEAN_ENV,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(json.loads(ok.stdout), {"version": "0.1.2", "tag": "v0.1.2"})
+
+        mismatch = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "next-version",
+                "--stable-version",
+                "0.1.1",
+                "--cargo-version",
+                "0.1.1",
+                "--beta-version",
+                "0.1.3-beta.20261230.308",
+            ],
+            env=CLEAN_ENV,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("does not match computed next stable version", mismatch.stderr)
+
+    def test_verify_binary_exact_sha_requires_affirmative_provenance_and_supports_cadio_bundles(self):
+        sha = "a" * 40
+        other_sha = "b" * 40
+        with tempfile.TemporaryDirectory(prefix="cadio-eval-prov-") as tmp:
+            root = Path(tmp)
+            bin_path, bin_sha = make_stub_binary(root, sha)
+
+            good = sc.verify_binary_exact_sha(
+                binary_path=bin_path,
+                candidate_sha=sha,
+                beta_version="0.1.2-beta.20261230.10",
+                expected_binary_sha256=bin_sha,
+            )
+            self.assertTrue(good["ok"], good["errors"])
+            self.assertEqual(good["binary_sha256"], bin_sha)
+
+            # Wrong candidate SHA fails closed.
+            bad_sha = sc.verify_binary_exact_sha(binary_path=bin_path, candidate_sha=other_sha)
+            self.assertFalse(bad_sha["ok"])
+
+            # Binary without commit output or manifest fails closed (no affirmative provenance).
+            bare_dir = root / "bare"
+            bare_dir.mkdir()
+            bare_bin = bare_dir / "cadio"
+            bare_bin.write_text("#!/bin/sh\necho 'cadio 0.1.2'\n", encoding="utf-8")
+            bare_bin.chmod(0o755)
+            no_prov = sc.verify_binary_exact_sha(binary_path=bare_bin, candidate_sha=sha)
+            self.assertFalse(no_prov["ok"])
+            self.assertTrue(any("No affirmative provenance" in e for e in no_prov["errors"]))
+
+            # Non-zero `--version` exit fails closed even if expected_binary_sha256 matches.
+            crash_bin = bare_dir / "cadio-crash"
+            crash_bin.write_text("#!/bin/sh\necho boom >&2\nexit 2\n", encoding="utf-8")
+            crash_bin.chmod(0o755)
+            crash_sha = hashlib.sha256(crash_bin.read_bytes()).hexdigest()
+            crashed = sc.verify_binary_exact_sha(
+                binary_path=crash_bin,
+                candidate_sha=sha,
+                expected_binary_sha256=crash_sha,
+            )
+            self.assertFalse(crashed["ok"])
+            self.assertTrue(any("exited with status 2" in e for e in crashed["errors"]))
+
+            # Native macOS Cadio.app bundle Info.plist proves commit even with skip_version_probe.
+            app_macos = root / "Cadio.app" / "Contents" / "MacOS"
+            app_macos.mkdir(parents=True)
+            app_bin = app_macos / "cadio"
+            app_bin.write_text("#!/bin/sh\necho 'cadio 0.1.2'\n", encoding="utf-8")
+            app_bin.chmod(0o755)
+            (root / "Cadio.app" / "Contents" / "Info.plist").write_bytes(
+                plistlib.dumps(
+                    {
+                        "CFBundleIdentifier": "systems.thinksmart.cadio",
+                        "CFBundleShortVersionString": "0.1.2",
+                        "CadioBuildCommit": sha[:7],
+                    }
+                )
+            )
+            mac_ok = sc.verify_binary_exact_sha(
+                binary_path=app_bin,
+                candidate_sha=sha,
+                beta_version="0.1.2-beta.20261230.10",
+                skip_version_probe=True,
+            )
+            self.assertTrue(mac_ok["ok"], mac_ok["errors"])
+
+    def test_scorecard_hard_redlines_thresholds_baseline_delta_and_receipt_verification(self):
+        sha = "c" * 40
+        baseline = sc.evaluate_scorecard(
+            candidate_sha="1" * 40,
+            beta_version="0.1.1-beta.20261229.1",
+            task_results=passing_results(),
+        )
+        self.assertTrue(baseline["passed"])
+        self.assertEqual(baseline["summary"]["pass_rate"], 1.0)
+        self.assertTrue(sc.verify_eval_receipt(baseline, expected_candidate_sha="1" * 40)["ok"])
+
+        # 11/12 = 0.916667 passes >= 0.90 alone, but delta vs 1.0 baseline is 0.083333 > 0.05 -> FAIL!
+        one_fail = passing_results()
+        one_fail[0]["status"] = "fail"
+        one_fail[0]["failure_reason"] = "blend_mismatch"
+        regressed = sc.evaluate_scorecard(
+            candidate_sha=sha,
+            beta_version="0.1.2-beta.20261230.1",
+            task_results=one_fail,
+            baseline_receipt=baseline,
+            min_pass_rate=0.90,
+            max_regression_delta=0.05,
+        )
+        self.assertFalse(regressed["passed"])
+        self.assertTrue(any("regression_exceeded" in r for r in regressed["failure_reasons"]))
+
+        # Any single hard redline (e.g. confinement_breach or step_corruption) has zero tolerance.
+        redline_tasks = passing_results()
+        redline_tasks[4]["hard_redlines"] = ["confinement_breach"]
+        redline_receipt = sc.evaluate_scorecard(
+            candidate_sha=sha,
+            beta_version="0.1.2-beta.20261230.1",
+            task_results=redline_tasks,
+            min_pass_rate=0.50,
+        )
+        self.assertFalse(redline_receipt["passed"])
+        self.assertFalse(redline_receipt["hard_redlines_passed"])
+        self.assertIn("hard_redlines_failed:confinement_breach", redline_receipt["failure_reasons"])
+
+        # Regression candidates map directly to Layer B C1-C6 commands.
+        candidates = sc.extract_regression_candidates(redline_receipt)
+        self.assertTrue(candidates["has_candidates"])
+        self.assertEqual(candidates["kind"], "cadio-e2e-regression-candidates")
+        self.assertEqual(candidates["candidates"][0]["journey"], "C3")
+        self.assertEqual(candidates["candidates"][0]["suggested_e2e_command"], "just e2e --journey C3")
+        self.assertEqual(candidates["candidates"][0]["severity"], "hard_redline")
+
+        # Tampering with receipt_sha256 or summary fails verify_eval_receipt.
+        tampered = json.loads(json.dumps(baseline))
+        tampered["summary"]["passed_tasks"] = 11
+        verdict = sc.verify_eval_receipt(tampered)
+        self.assertFalse(verdict["ok"])
+        self.assertTrue(any("SHA-256 mismatch" in e for e in verdict["errors"]))
+
+        # Red cross-OS CI triggers ci_not_green hard redline.
+        ci_red = sc.evaluate_scorecard(
+            candidate_sha=sha,
+            ci_green=False,
+            task_results=passing_results(),
+        )
+        self.assertFalse(ci_red["passed"])
+        self.assertIn("hard_redlines_failed:ci_not_green", ci_red["failure_reasons"])
+
+    def test_bounded_retry_never_retries_hard_redlines_and_enforces_budget_cap(self):
+        attempts_by_task: dict[str, int] = {}
+
+        def runner(task, ctx):
+            attempts_by_task[task["id"]] = attempts_by_task.get(task["id"], 0) + 1
+            if task["id"] == "c1-blend-lab-housing":
+                # Transient error succeeds on retry #2 (retries=1 <= cap 1).
+                if ctx["attempt"] == 1:
+                    return {"status": "transient_error", "failure_reason": "http_429", "cost_usd": 0.1}
+                return {"status": "pass", "cost_usd": 0.1}
+            if task["id"] == "c2-agent-bench-step-local-edit":
+                # Hard redline must NEVER be retried.
+                return {"status": "transient_error", "hard_redlines": ["step_corruption"], "cost_usd": 0.1}
+            if task["id"] == "c3-agent-demo-confinement":
+                # Always transient -> stops after 2 attempts (1 retry).
+                return {"status": "transient_error", "failure_reason": "http_503", "cost_usd": 0.1}
+            return {"status": "pass", "cost_usd": 0.05}
+
+        selected = [sc.EVAL_CATALOG[0], sc.EVAL_CATALOG[2], sc.EVAL_CATALOG[4], sc.EVAL_CATALOG[6]]
+        results, budget_exceeded = sc.execute_catalog_with_runner(
+            catalog=selected,
+            runner=runner,
+            binary_path="/tmp/cadio",
+            candidate_sha="d" * 40,
+            max_budget_usd=5.0,
+        )
+        self.assertFalse(budget_exceeded)
+        self.assertEqual(attempts_by_task["c1-blend-lab-housing"], 2)
+        self.assertEqual(results[0]["status"], "pass")
+        self.assertEqual(results[0]["retries"], 1)
+        self.assertEqual(attempts_by_task["c2-agent-bench-step-local-edit"], 1)
+        self.assertEqual(results[1]["status"], "fail")
+        self.assertEqual(attempts_by_task["c3-agent-demo-confinement"], 2)
+        self.assertIn("transient_error_exhausted_retries", results[2]["failure_reason"])
+
+        # Hard budget cap stops subsequent tasks once reached.
+        seen_budget = []
+
+        def pricey_runner(task, ctx):
+            seen_budget.append(task["id"])
+            return {"status": "pass", "cost_usd": 0.6}
+
+        b_results, b_exceeded = sc.execute_catalog_with_runner(
+            catalog=sc.EVAL_CATALOG[:4],
+            runner=pricey_runner,
+            binary_path="/tmp/cadio",
+            candidate_sha="d" * 40,
+            max_budget_usd=1.0,
+        )
+        self.assertTrue(b_exceeded)
+        self.assertEqual(len(seen_budget), 2)
+        self.assertEqual(b_results[2]["attempts"], 0)
+        self.assertIn("budget_exceeded_before_task", b_results[2]["failure_reason"])
+
+    def test_cli_refuses_unopted_paid_spend_and_supports_dry_run_and_external_runner(self):
+        sha = "e" * 40
+        with tempfile.TemporaryDirectory(prefix="cadio-eval-cli-") as tmp:
+            root = Path(tmp)
+            bin_path, _ = make_stub_binary(root, sha)
+
+            # 1. Refuses accidental live spend without explicit opt-in.
+            no_opt = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--candidate-sha", sha, "--binary", str(bin_path)],
+                env=CLEAN_ENV,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(no_opt.returncode, 0)
+            self.assertIn("Refusing to run paid LLM evaluation", no_opt.stderr)
+
+            # 2. `--live` alone without `--i-accept-live-api-spend` STILL refuses.
+            live_no_flag = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--candidate-sha",
+                    sha,
+                    "--binary",
+                    str(bin_path),
+                    "--live",
+                ],
+                env={**CLEAN_ENV, "OPENAI_API_KEY": "sk-dummy"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(live_no_flag.returncode, 0)
+            self.assertIn("Refusing to run paid LLM evaluation", live_no_flag.stderr)
+
+            # 3. `--dry-run` succeeds and writes a non-passing receipt (cannot pass verify-receipt).
+            dry_receipt = root / "dry-receipt.json"
+            dry = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--candidate-sha",
+                    sha,
+                    "--binary",
+                    str(bin_path),
+                    "--beta-version",
+                    "0.1.2-beta.20261230.10",
+                    "--dry-run",
+                    "--receipt-out",
+                    str(dry_receipt),
+                ],
+                env=CLEAN_ENV,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            dry_data = json.loads(dry.stdout)
+            self.assertTrue(dry_data["dry_run"])
+            self.assertTrue(dry_data["sha_binding_ok"])
+            self.assertEqual(dry_data["catalog_size"], 12)
+            dry_verify = sc.verify_eval_receipt(json.loads(dry_receipt.read_text(encoding="utf-8")))
+            self.assertFalse(dry_verify["ok"])
+
+            # 4. External runner nonzero exit cannot spoof status="pass".
+            spoof = root / "spoof.py"
+            spoof.write_text('import json, sys; print(json.dumps({"status": "pass"})); sys.exit(2)\n', encoding="utf-8")
+            spoof_out = root / "spoof-receipt.json"
+            spoof_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--candidate-sha",
+                    sha,
+                    "--binary",
+                    str(bin_path),
+                    "--runner",
+                    f"{sys.executable} {spoof}",
+                    "--journeys",
+                    "C1",
+                    "--receipt-out",
+                    str(spoof_out),
+                ],
+                env=CLEAN_ENV,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(spoof_run.returncode, 0)
+            spoof_rec = json.loads(spoof_out.read_text(encoding="utf-8"))
+            self.assertFalse(spoof_rec["passed"])
+            self.assertIn("process_crash", spoof_rec["tasks"][0]["hard_redlines"])
+
+            # 5. Passing external runner produces valid receipt accepted by verify-receipt.
+            good_runner = root / "pass_runner.py"
+            good_runner.write_text(
+                'import json; print(json.dumps({"status": "pass", "cost_usd": 0.01, "tool_steps": 2}))\n',
+                encoding="utf-8",
+            )
+            receipt_out = root / "pass-receipt.json"
+            reg_out = root / "regressions.json"
+            ok_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--candidate-sha",
+                    sha,
+                    "--binary",
+                    str(bin_path),
+                    "--beta-version",
+                    "0.1.2-beta.20261230.10",
+                    "--runner",
+                    f"{sys.executable} {good_runner}",
+                    "--receipt-out",
+                    str(receipt_out),
+                    "--regression-out",
+                    str(reg_out),
+                ],
+                env=CLEAN_ENV,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_run.returncode, 0, ok_run.stderr)
+            self.assertFalse(json.loads(reg_out.read_text(encoding="utf-8"))["has_candidates"])
+
+            verify_ok = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "verify-receipt",
+                    "--receipt",
+                    str(receipt_out),
+                    "--expected-sha",
+                    sha,
+                    "--expected-beta-version",
+                    "0.1.2-beta.20261230.10",
+                ],
+                env=CLEAN_ENV,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(verify_ok.returncode, 0, verify_ok.stderr)
+            self.assertTrue(json.loads(verify_ok.stdout)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
