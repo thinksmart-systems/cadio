@@ -553,9 +553,27 @@ jobs:
       - name: Publish verified artifact and channel metadata
         if: inputs.should_publish
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
+          HAS_RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN != '' }}
           CHANNEL: ${{ inputs.channel }}
           TARGET_SHA: ${{ inputs.target_sha || github.sha }}
         run: |
           set -euo pipefail
-          python3 scripts/publish-release.py dist --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --sha "$TARGET_SHA"
+          pub_err="$(mktemp)"
+          trap 'rm -f "$pub_err"' EXIT
+          # Try default GITHUB_TOKEN first so routine release tags do not spawn downstream
+          # workflows; fall back to optional RELEASE_PUBLISH_TOKEN strictly on workflows-permission errors.
+          if ! python3 scripts/publish-release.py dist --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --sha "$TARGET_SHA" 2>"$pub_err"; then
+            cat "$pub_err" >&2
+            if grep -qiE 'workflows?`? permission|refusing to allow .* workflow' "$pub_err"; then
+              if [ "${HAS_RELEASE_PUBLISH_TOKEN:-false}" = "true" ] && [ -n "${RELEASE_PUBLISH_TOKEN:-}" ]; then
+                GH_TOKEN="$RELEASE_PUBLISH_TOKEN" python3 scripts/publish-release.py dist --repo "$GITHUB_REPOSITORY" --channel "$CHANNEL" --sha "$TARGET_SHA"
+              else
+                echo "hint: configure repository secret RELEASE_PUBLISH_TOKEN (Contents: write + Workflows: write) so releases can advance across .github/workflows/ edits." >&2
+                exit 1
+              fi
+            else
+              exit 1
+            fi
+          fi

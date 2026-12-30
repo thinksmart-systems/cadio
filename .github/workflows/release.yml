@@ -47,6 +47,7 @@ jobs:
     name: Validate Version & Tag
     runs-on: ubuntu-latest
     outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       build_number: ${{ steps.meta.outputs.build_number }}
@@ -56,6 +57,8 @@ jobs:
       require_sign_macos: ${{ steps.meta.outputs.require_sign_macos }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Resolve and validate release metadata
         id: meta
@@ -70,7 +73,47 @@ jobs:
           INPUT_REQUIRE_SIGN_MACOS: ${{ inputs.require_sign_macos }}
         run: |
           python3 - <<'PY'
-          import datetime, os, pathlib, re, tomllib
+          import datetime, os, pathlib, re, subprocess, tomllib
+
+          event_name = os.environ["EVENT_NAME"]
+          ref = os.environ["REF"]
+          ref_name = os.environ["REF_NAME"]
+
+          def write_outputs(data):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  for k, v in data.items():
+                      fh.write(f"{k}={v}\n")
+
+          # Skip automated beta prerelease tags and zero-rebuild promoted Stable tags
+          # (when created via RELEASE_PUBLISH_TOKEN PAT/App token) so they never trigger
+          # an emergency full rebuild on top of promoted binaries.
+          if event_name == "push" and ref.startswith("refs/tags/v"):
+              if "-beta." in ref_name:
+                  print(f"Skipping automated beta prerelease tag {ref_name} in emergency Release workflow.")
+                  write_outputs({"should_build": "false"})
+                  raise SystemExit(0)
+              obj_type = subprocess.run(
+                  ["git", "cat-file", "-t", f"refs/tags/{ref_name}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if obj_type.returncode != 0:
+                  raise SystemExit(f"Failed to inspect tag object {ref_name}: {obj_type.stderr.strip()}")
+              if obj_type.stdout.strip() == "tag":
+                  raw_tag = subprocess.check_output(
+                      ["git", "cat-file", "tag", f"refs/tags/{ref_name}"],
+                      text=True,
+                  )
+                  header, _, body = raw_tag.partition("\n\n")
+                  tagger_is_bot = any(
+                      line.startswith("tagger github-actions[bot] <")
+                      for line in header.splitlines()
+                  )
+                  if tagger_is_bot and body.strip().startswith(f"Cadio {ref_name} (promoted from "):
+                      print(f"Skipping promoted Stable tag {ref_name} created by promote-stable.yml.")
+                      write_outputs({"should_build": "false"})
+                      raise SystemExit(0)
 
           cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
           version = cargo["workspace"]["package"]["version"].strip()
@@ -78,9 +121,6 @@ jobs:
               raise SystemExit(f"Invalid Cargo.toml [workspace.package].version: {version!r}")
 
           expected_tag = f"v{version}"
-          event_name = os.environ["EVENT_NAME"]
-          ref = os.environ["REF"]
-          ref_name = os.environ["REF_NAME"]
           target_sha = os.environ["GITHUB_SHA"].strip()
           commit_sha = target_sha[:7]
           yyyymmdd = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
@@ -104,19 +144,24 @@ jobs:
           if tag != expected_tag:
               raise SystemExit(f"Tag {tag!r} != expected {expected_tag!r} from Cargo.toml")
 
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"version={version}\n")
-              fh.write(f"tag={tag}\n")
-              fh.write(f"build_number={build_number}\n")
-              fh.write(f"commit_sha={commit_sha}\n")
-              fh.write(f"target_sha={target_sha}\n")
-              fh.write(f"should_publish={'true' if should_publish else 'false'}\n")
-              fh.write(f"require_sign_macos={'true' if req_sign else 'false'}\n")
+          write_outputs(
+              {
+                  "should_build": "true",
+                  "version": version,
+                  "tag": tag,
+                  "build_number": build_number,
+                  "commit_sha": commit_sha,
+                  "target_sha": target_sha,
+                  "should_publish": "true" if should_publish else "false",
+                  "require_sign_macos": "true" if req_sign else "false",
+              }
+          )
           print(f"Resolved stable version={version} tag={tag} build={build_number} commit={commit_sha} should_publish={should_publish}")
           PY
 
   release:
     needs: prepare
+    if: ${{ needs.prepare.outputs.should_build == 'true' }}
     uses: ./.github/workflows/_release-build.yml
     secrets: inherit
     with:

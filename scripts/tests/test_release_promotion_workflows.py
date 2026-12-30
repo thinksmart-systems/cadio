@@ -20,6 +20,7 @@ SCORECARD_CLI = REPO_ROOT / "scripts" / "run_eval_scorecard.py"
 WORKFLOW_CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_BETA = REPO_ROOT / ".github" / "workflows" / "release-beta.yml"
 WORKFLOW_BUILD = REPO_ROOT / ".github" / "workflows" / "_release-build.yml"
+WORKFLOW_RELEASE = REPO_ROOT / ".github" / "workflows" / "release.yml"
 WORKFLOW_PROMOTE = REPO_ROOT / ".github" / "workflows" / "promote-stable.yml"
 WORKFLOW_DAILY = REPO_ROOT / ".github" / "workflows" / "daily-eval-promote.yml"
 JUSTFILE = REPO_ROOT / "justfile"
@@ -113,7 +114,8 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
             r"(?m)^\s+concurrency:\n\s+group:\s*release-publish\n\s+cancel-in-progress:\s*false\s*$",
         )
         self.assertNotRegex(build, r"(?m)^\s*cancel-in-progress:\s*(?:true|\$\{\{)")
-        self.assertIn("secrets.RELEASE_PUBLISH_TOKEN || github.token", build)
+        self.assertIn("secrets.RELEASE_PUBLISH_TOKEN", build)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", build)
         self.assertIn("fetch-tags: true", build)
 
         # Early no-op guard invokes check_beta_debounce.py and gates release job on should_build == 'true'.
@@ -136,15 +138,21 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("python3 scripts/run_eval_scorecard.py verify-receipt", promote)
         self.assertIn('--expected-sha "$beta_sha"', promote)
         self.assertIn('--expected-beta-version "$beta_ver"', promote)
-        self.assertIn("secrets.RELEASE_PUBLISH_TOKEN || github.token", promote)
+        self.assertIn("secrets.RELEASE_PUBLISH_TOKEN", promote)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", promote)
         # Least-privilege scoping: actions/checkout must NOT receive RELEASE_PUBLISH_TOKEN.
         checkout_block = promote.split("actions/checkout@v7", 1)[1].split("- name:", 1)[0]
         self.assertNotIn("RELEASE_PUBLISH_TOKEN", checkout_block)
-        # Tag creation uses GitHub Git Data API (POST /git/tags + POST /git/refs) with workflow permission hint.
+        # Tag creation uses GitHub Git Data API (POST /git/tags + POST /git/refs) with default-token-first fallback.
         self.assertIn("create_stable_tag()", promote)
         self.assertIn('/git/tags" --method POST', promote)
         self.assertIn('/git/refs" --method POST', promote)
         self.assertIn("HAS_RELEASE_PUBLISH_TOKEN", promote)
+        # Emergency release.yml skips both automated beta prerelease tags and promoted Stable tags.
+        release = self._assert_valid_workflow(WORKFLOW_RELEASE)
+        self.assertIn('if "-beta." in ref_name:', release)
+        self.assertIn("Cadio {ref_name} (promoted from ", release)
+        self.assertRegex(release, r"release:\n\s+needs:\s*prepare\n\s+if:\s*\$\{\{\s*needs\.prepare\.outputs\.should_build == 'true'\s*\}\}")
 
     def test_daily_eval_promote_enforces_noop_cross_os_ci_exact_sha_and_handoff(self):
         daily = self._assert_valid_workflow(WORKFLOW_DAILY)

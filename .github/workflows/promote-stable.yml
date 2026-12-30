@@ -266,7 +266,8 @@ jobs:
       - name: Create non-force tag and publish Stable GitHub Release
         if: inputs.dry_run != true
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
           HAS_RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN != '' }}
           TAG: ${{ steps.promote.outputs.tag }}
           VERSION: ${{ steps.promote.outputs.version }}
@@ -324,18 +325,31 @@ jobs:
               return 1
             fi
             tag_sha="$(jq -er '.sha' <<< "$tag_resp")"
+            # Try default GITHUB_TOKEN first so routine promotions never trigger downstream
+            # push-tag workflows; fall back to optional RELEASE_PUBLISH_TOKEN strictly on
+            # GitHub's `workflows` permission rejection.
             if ! gh api "repos/${GITHUB_REPOSITORY}/git/refs" --method POST \
               -f "ref=refs/tags/${TAG}" -f "sha=${tag_sha}" >/dev/null 2>"$ref_err"; then
-              cat "$ref_err" >&2
               if grep -qiE 'workflows?`? permission|refusing to allow .* workflow' "$ref_err"; then
-                if [ "${HAS_RELEASE_PUBLISH_TOKEN:-false}" != "true" ]; then
-                  echo "hint: configure repository secret RELEASE_PUBLISH_TOKEN (Contents: write + Workflows: write) so tags can advance across .github/workflows/ edits." >&2
+                if [ "${HAS_RELEASE_PUBLISH_TOKEN:-false}" = "true" ] && [ -n "${RELEASE_PUBLISH_TOKEN:-}" ]; then
+                  if ! GH_TOKEN="$RELEASE_PUBLISH_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/git/refs" --method POST \
+                    -f "ref=refs/tags/${TAG}" -f "sha=${tag_sha}" >/dev/null 2>"$ref_err"; then
+                    cat "$ref_err" >&2
+                    echo "hint: ensure RELEASE_PUBLISH_TOKEN grants both Contents: Read and write and Workflows: Read and write." >&2
+                    rm -f "$tag_err" "$ref_err"
+                    return 1
+                  fi
                 else
-                  echo "hint: ensure RELEASE_PUBLISH_TOKEN grants both Contents: Read and write and Workflows: Read and write." >&2
+                  cat "$ref_err" >&2
+                  echo "hint: configure repository secret RELEASE_PUBLISH_TOKEN (Contents: write + Workflows: write) so tags can advance across .github/workflows/ edits." >&2
+                  rm -f "$tag_err" "$ref_err"
+                  return 1
                 fi
+              else
+                cat "$ref_err" >&2
+                rm -f "$tag_err" "$ref_err"
+                return 1
               fi
-              rm -f "$tag_err" "$ref_err"
-              return 1
             fi
             rm -f "$tag_err" "$ref_err"
           }
