@@ -30,6 +30,9 @@ impl Chart {
     /// it leaves. A fixed longitude reaches the outside in one chart and
     /// crosses any local holes on its way there.
     pub(super) fn band_contains(&self, (u, v): (f64, f64)) -> Option<bool> {
+        if let Some((v_lo, v_hi)) = self.flat_band_v {
+            return Some(v >= v_lo && v <= v_hi);
+        }
         let period = self.period_u?;
         if !self.is_periodic_band() {
             return None;
@@ -376,6 +379,7 @@ fn both_periods_preserve_the_clipped_interval_and_rim_clearance() {
                     (-0.3, 0.2),
                     (-0.3, -0.2),
                 ],
+                uv_bounds: Some(((-0.3, -0.2), (0.3, 0.2))),
                 space: vec![],
                 arcs: vec![],
                 internal: false,
@@ -384,6 +388,12 @@ fn both_periods_preserve_the_clipped_interval_and_rim_clearance() {
             period_v: Some(TAU),
             domain: Some(Domain::new(-0.3, 0.3, -0.2, 0.2)),
             range: ((-0.3, 0.3), (-0.2, 0.2)),
+            arc_refs: vec![],
+            arc_bvh: None,
+            uv_bvh: None,
+            has_unwrapped_bound: true,
+            starts_inside_domain: false,
+            flat_band_v: None,
         },
         bound: 1e-7,
     };

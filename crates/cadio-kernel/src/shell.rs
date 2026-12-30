@@ -691,17 +691,20 @@ fn inner_stays_inside_body(
     inner_open_set: &BTreeSet<EntityId>,
     tolerance: Tolerance,
 ) -> bool {
+    let mut classifier: Option<crate::classify::PointClassifier<'_>> = None;
     for in_face in inner.shells.iter().flat_map(|s| &s.faces) {
         if inner_open_set.contains(&in_face.id) {
             continue;
         }
-        if let Some((pt, _)) = crate::classify::sample_interior_point(inner, in_face, tolerance)
-            && matches!(
-                crate::classify::classify_point(outer, pt, tolerance),
+        if let Some((pt, _)) = crate::classify::sample_interior_point(inner, in_face, tolerance) {
+            let probe = classifier
+                .get_or_insert_with(|| crate::classify::PointClassifier::new(outer, tolerance));
+            if matches!(
+                probe.classify(pt),
                 Ok(crate::classify::PointLocation::Outside)
-            )
-        {
-            return false;
+            ) {
+                return false;
+            }
         }
     }
     true

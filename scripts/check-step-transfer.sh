@@ -25,4 +25,5 @@ cargo test --locked -p cadio-exchange --test step_ap242 three_level_nested_assem
 cargo test --locked -p cadio-exchange --test step_topo_p1 -- --nocapture
 cargo test --locked -p cadio-exchange --test step_interop_corpus dirty_corpus_100:: -- --nocapture
 cargo test --locked -p cadio-exchange --test wild_step_regression -- --nocapture
+cargo test --locked --profile ci -p cadio-exchange --test open_hardware_step_regression -- --nocapture
 cargo test --locked -p cadio-design --test configurations nested_step_keeps_mounts_and_matches_the_sku_bill -- --exact --nocapture

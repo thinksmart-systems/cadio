@@ -31,7 +31,38 @@ from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST = REPO_ROOT / "fixtures" / "exchange" / "wild-step" / "manifest.json"
+CORPUS_MANIFESTS = {
+    "wild-step": DEFAULT_MANIFEST,
+    "open-hardware-step": REPO_ROOT
+    / "fixtures"
+    / "exchange"
+    / "open-hardware-step"
+    / "manifest.json",
+}
 DEFAULT_STEP_TRANSFER_SRC = REPO_ROOT / "scripts" / "step-transfer"
+
+
+def resolve_manifest(corpus: str | None, manifest: pathlib.Path | str | None) -> pathlib.Path:
+    if corpus is not None and manifest is not None:
+        raise SystemExit("error: pass either --corpus or --manifest, not both")
+    if manifest is not None:
+        return pathlib.Path(manifest)
+    if corpus is not None:
+        if corpus in CORPUS_MANIFESTS:
+            return CORPUS_MANIFESTS[corpus]
+        candidate = pathlib.Path(corpus)
+        if candidate.is_dir():
+            manifest_in_dir = candidate / "manifest.json"
+            if manifest_in_dir.is_file():
+                return manifest_in_dir
+        if candidate.is_file():
+            return candidate
+        if not candidate.is_absolute():
+            rel = REPO_ROOT / "fixtures" / "exchange" / corpus / "manifest.json"
+            if rel.is_file():
+                return rel
+        raise FileNotFoundError(f"unknown STEP corpus or missing manifest: {corpus}")
+    return DEFAULT_MANIFEST
 
 
 def verify_manifest_digests(manifest_path: pathlib.Path, cases: list[dict[str, Any]]) -> None:
@@ -403,8 +434,14 @@ def pct(num: int, den: int) -> str:
 
 def render_markdown(report: dict[str, Any]) -> str:
     n = report["total_cases"]
+    suite = report.get("suite", "wild-step-50")
+    title = (
+        f"# Wild STEP {n}-Case 4-Stage Benchmark Scorecard"
+        if str(suite).startswith("wild-step-50")
+        else f"# STEP 4-Stage Benchmark Scorecard — `{suite}` ({n} Cases)"
+    )
     lines = [
-        "# Wild STEP 50-Case 4-Stage Benchmark Scorecard",
+        title,
         "",
         "## Per-Stage Pass Rates",
         "",
@@ -490,7 +527,13 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=pathlib.Path, default=DEFAULT_MANIFEST)
+    parser.add_argument(
+        "--corpus",
+        type=str,
+        default=None,
+        help="Named corpus preset (`wild-step`, `open-hardware-step`), corpus directory, or manifest path",
+    )
+    parser.add_argument("--manifest", type=pathlib.Path, default=None)
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--out", type=pathlib.Path, default=None)
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -502,6 +545,7 @@ def main() -> int:
         help="Path to prebuilt wild_step_bench binary (builds automatically if omitted)",
     )
     args = parser.parse_args()
+    manifest_path = resolve_manifest(args.corpus, args.manifest)
 
     cache_tmp = pathlib.Path(os.environ.get("TMPDIR", str(pathlib.Path.home() / ".cache" / "cadiotmp")))
     cache_tmp.mkdir(parents=True, exist_ok=True)
@@ -514,7 +558,7 @@ def main() -> int:
     if not args.skip_occt and checker is None:
         print("warning: OCCT check-step-transfer unavailable; Stage 4 readback disabled", file=sys.stderr)
 
-    report = evaluate_suite(args.manifest, runner, checker, args.timeout, args.skip_occt)
+    report = evaluate_suite(manifest_path, runner, checker, args.timeout, args.skip_occt)
     rendered = (
         json.dumps(report, indent=2) + "\n"
         if args.format == "json"

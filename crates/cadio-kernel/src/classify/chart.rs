@@ -1,8 +1,10 @@
 //! Parameter-space trim charts, rim sampling, periodic unwrapping, and parity containment.
 
-use cadio_model::{Body, CurveDef, Domain, Face, PCurve, Point3, Sense, SurfaceDef, Tolerance};
+use cadio_model::{
+    Body, CurveDef, Domain, Face, PCurve, Point3, Sense, SurfaceDef, Tolerance, Vector3,
+};
 
-use crate::spatial::Aabb3;
+use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::{SurfaceEval, wrapped_near};
 
 use super::cap::Cap;
@@ -56,6 +58,7 @@ impl RimArc {
 pub(super) struct Rim {
     /// The rim in the face's own parameters, as the loop states them: unwrapped at the end.
     pub(super) uv: Vec<(f64, f64)>,
+    pub(super) uv_bounds: Option<((f64, f64), (f64, f64))>,
     pub(super) space: Vec<Point3>,
     pub(super) arcs: Vec<RimArc>,
     /// Whether this loop is a hole in the face rather than part of its boundary: `Loop::internal`, and
@@ -74,11 +77,35 @@ pub(super) struct Chart {
     pub(super) domain: Option<Domain>,
     /// The parameters a seed, a patch and an interior point are drawn from.
     pub(super) range: ((f64, f64), (f64, f64)),
+    /// Optional BVH over flattened `(rim_index, arc_index)` 3D bounds for multi-hole faces.
+    pub(super) arc_refs: Vec<(usize, usize)>,
+    pub(super) arc_bvh: Option<Bvh>,
+    /// Optional 2D `(u, v, 0)` BVH over `rim.uv_bounds` for non-periodic multi-hole faces.
+    pub(super) uv_bvh: Option<Bvh>,
+    /// Cached topology flags for O(1) `covers_uv` / `crossing_parity` dispatch.
+    pub(super) has_unwrapped_bound: bool,
+    pub(super) starts_inside_domain: bool,
+    /// When a singly-periodic face is a pure constant-`v` band (two full-turn constant-`v` rims
+    /// and no holes, e.g. circular cylindrical holes), store `(v_lo, v_hi)` for O(1) containment.
+    pub(super) flat_band_v: Option<(f64, f64)>,
 }
 
 impl Chart {
-    /// Return `true` if `point` is within `max_dist` of any trim arc, culling via arc AABBs.
+    /// Return `true` if `point` is within `max_dist` of any trim arc, culling via arc BVH/AABBs.
     pub(super) fn rim_within(&self, point: Point3, max_dist: f64) -> bool {
+        if let Some(bvh) = &self.arc_bvh {
+            let query = Aabb3::new(point, point).expanded(max_dist);
+            let mut hit = false;
+            bvh.visit_aabb(query, |flat_idx| {
+                let (ri, ai) = self.arc_refs[flat_idx];
+                if arc_closest(&self.rims[ri].arcs[ai], point).0 <= max_dist {
+                    hit = true;
+                    return false;
+                }
+                true
+            });
+            return hit;
+        }
         for rim in &self.rims {
             for arc in &rim.arcs {
                 if !point_near_box(point, arc.bounds, max_dist) {
@@ -110,8 +137,15 @@ impl Chart {
     /// interior point is chosen by.
     pub(super) fn clearance(&self, uv: (f64, f64)) -> f64 {
         let mut best = f64::INFINITY;
+        let non_periodic = self.period_u.is_none() && self.period_v.is_none();
         for rim in &self.rims {
             if rim.uv.len() < 2 {
+                continue;
+            }
+            if non_periodic
+                && let Some((lo, hi)) = rim.uv_bounds
+                && box_distance_2d(lo, hi, uv) >= best
+            {
                 continue;
             }
             // A rim that wraps the surface does not close in the chart, and joining its ends would
@@ -125,15 +159,35 @@ impl Chart {
                 let point = rim.uv[index];
                 let next = rim.uv[(index + 1) % rim.uv.len()];
                 best = best.min(segment_distance(point, next, (0., 0.), uv));
-                let middle = (0.5 * (point.0 + next.0), 0.5 * (point.1 + next.1));
-                let shift = self.shift_near(middle, uv);
-                if shift != (0., 0.) {
-                    best = best.min(segment_distance(point, next, shift, uv));
+                if !non_periodic {
+                    let middle = (0.5 * (point.0 + next.0), 0.5 * (point.1 + next.1));
+                    let shift = self.shift_near(middle, uv);
+                    if shift != (0., 0.) {
+                        best = best.min(segment_distance(point, next, shift, uv));
+                    }
                 }
             }
         }
         best
     }
+}
+
+fn box_distance_2d(lo: (f64, f64), hi: (f64, f64), query: (f64, f64)) -> f64 {
+    let dx = if query.0 < lo.0 {
+        lo.0 - query.0
+    } else if query.0 > hi.0 {
+        query.0 - hi.0
+    } else {
+        0.0
+    };
+    let dy = if query.1 < lo.1 {
+        lo.1 - query.1
+    } else if query.1 > hi.1 {
+        query.1 - hi.1
+    } else {
+        0.0
+    };
+    dx.hypot(dy)
 }
 
 fn segment_distance(from: (f64, f64), to: (f64, f64), shift: (f64, f64), query: (f64, f64)) -> f64 {
@@ -200,22 +254,40 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
                 space.push(pt);
             }
             if let Some(aabb) = Aabb3::from_points(pts) {
-                arc.bounds = aabb.expanded(aabb.diagonal() * 0.05 + bound);
+                let pad = match arc.curve {
+                    CurveDef::Line { .. } => bound,
+                    _ => aabb.diagonal() * 0.05 + bound,
+                };
+                arc.bounds = aabb.expanded(pad);
             }
         }
         // A rim that does not invert is a rim this chart cannot place: it still bounds the face in
         // space, so it keeps answering distance questions, but the trim is then stated by its box.
         let mut uv: Vec<(f64, f64)> = Vec::new();
+        let nurbs_dom = match surface {
+            SurfaceDef::Nurbs(ns) => Some((ns.as_ref(), ns.domain())),
+            _ => None,
+        };
+        let mut prev_uv: Option<(f64, f64)> = None;
         for arc in &arcs {
             let mut stated = true;
             for step in 0..=arc.samples {
-                match arc.uv_at(
-                    step as f64 / arc.samples as f64,
-                    surface,
-                    domain,
-                    bound * 4.0,
-                ) {
-                    Some(pair) => uv.push(pair),
+                let t = step as f64 / arc.samples as f64;
+                let found = if arc.pcurve.is_none()
+                    && let (Some((ns, ([u0, u1], [v0, v1]))), Some(seed)) = (nurbs_dom, prev_uv)
+                {
+                    let pt = arc.space_at(t);
+                    crate::surface_eval::refine_spline(ns, pt.into(), seed, (u0, u1), (v0, v1))
+                        .and_then(|(gap, u, v)| (gap <= bound * 4.0).then_some((u, v)))
+                        .or_else(|| arc.uv_at(t, surface, domain, bound * 4.0))
+                } else {
+                    arc.uv_at(t, surface, domain, bound * 4.0)
+                };
+                match found {
+                    Some(pair) => {
+                        prev_uv = Some(pair);
+                        uv.push(pair);
+                    }
                     None => {
                         stated = false;
                         break;
@@ -229,6 +301,7 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
         }
         rims.push(Rim {
             uv,
+            uv_bounds: None,
             space,
             arcs,
             internal: loop_.internal || (index > 0 && !face.states_holes()),
@@ -266,6 +339,7 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
             low = (low.0.min(point.0), low.1.min(point.1));
             high = (high.0.max(point.0), high.1.max(point.1));
         }
+        rim.uv_bounds = (!chart.is_empty()).then(|| rim_bounds(&chart));
         rim.uv = chart;
     }
     // The piece of the surface the face was built over is the range a seed and a patch are drawn
@@ -291,14 +365,86 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
             (0.0, period_v.unwrap_or(1.0)),
         )
     };
-    Some(Chart {
+    let total_arcs: usize = rims.iter().map(|r| r.arcs.len()).sum();
+    let (arc_refs, arc_bvh) = if total_arcs >= 16 {
+        let mut refs = Vec::with_capacity(total_arcs);
+        let mut items = Vec::with_capacity(total_arcs);
+        for (ri, rim) in rims.iter().enumerate() {
+            for (ai, arc) in rim.arcs.iter().enumerate() {
+                let idx = refs.len();
+                refs.push((ri, ai));
+                items.push((idx, arc.bounds));
+            }
+        }
+        (refs, Some(Bvh::build(&items)))
+    } else {
+        (Vec::new(), None)
+    };
+    let uv_bvh = if period_u.is_none() && period_v.is_none() && rims.len() >= 16 {
+        let items: Vec<(usize, Aabb3)> = rims
+            .iter()
+            .enumerate()
+            .filter_map(|(ri, rim)| {
+                let (lo, hi) = rim.uv_bounds?;
+                Some((
+                    ri,
+                    Aabb3::new(Point3::new(lo.0, lo.1, 0.0), Point3::new(hi.0, hi.1, 0.0)),
+                ))
+            })
+            .collect();
+        (!items.is_empty()).then(|| Bvh::build(&items))
+    } else {
+        None
+    };
+    let flat_band_v = if let Some(period) = period_u
+        && period_v.is_none()
+        && rims.len() == 2
+    {
+        let rim_const_v = |rim: &Rim| -> Option<f64> {
+            let (first, last) = (rim.uv.first()?, rim.uv.last()?);
+            let du = (last.0 - first.0).abs();
+            if (du - period).abs() > period * 0.25 {
+                return None;
+            }
+            let (lo, hi) = rim.uv_bounds?;
+            let v_mid = 0.5 * (lo.1 + hi.1);
+            let tol_v = bound.max(1e-7 * v_mid.abs().max(1.0));
+            (hi.1 - lo.1 <= tol_v).then_some(v_mid)
+        };
+        if let (Some(v0), Some(v1)) = (rim_const_v(&rims[0]), rim_const_v(&rims[1]))
+            && (v1 - v0).abs() > bound
+        {
+            Some((v0.min(v1), v0.max(v1)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut chart = Chart {
         cap,
         rims,
         period_u,
         period_v,
         domain,
         range,
-    })
+        arc_refs,
+        arc_bvh,
+        uv_bvh,
+        has_unwrapped_bound: false,
+        starts_inside_domain: false,
+        flat_band_v,
+    };
+    chart.has_unwrapped_bound = chart
+        .rims
+        .iter()
+        .any(|rim| rim.uv.len() >= 2 && !rim_wraps(rim, &chart));
+    chart.starts_inside_domain = chart.domain.is_some()
+        && !chart
+            .rims
+            .iter()
+            .any(|rim| !rim.internal && !rim_wraps(rim, &chart));
+    Some(chart)
 }
 
 /// Whether the trim carries a parameter pair: inside the piece the face was built over, and inside an
@@ -325,12 +471,7 @@ pub(super) fn covers_uv(chart: &Chart, uv: (f64, f64)) -> bool {
             return false;
         }
     }
-    let bounds = chart
-        .rims
-        .iter()
-        .filter(|rim| rim.uv.len() >= 2 && !rim_wraps(rim, chart))
-        .count();
-    if bounds == 0 && chart.domain.is_some() {
+    if !chart.has_unwrapped_bound && chart.domain.is_some() {
         // The box above is the whole of the face: no loop closes a region inside it.
         return true;
     }
@@ -358,11 +499,33 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
     // Where every rim that bounds the face wraps the surface, no loop states the face's own boundary:
     // the box the face was built over does, so the count starts inside it and each closed hole takes
     // its own region away. A face with an outer loop that closes needs no such start.
-    let mut odd = chart.domain.is_some()
-        && !chart
-            .rims
-            .iter()
-            .any(|rim| !rim.internal && !rim_wraps(rim, chart));
+    let mut odd = chart.starts_inside_domain;
+    if let Some(uv_bvh) = &chart.uv_bvh {
+        let origin = Point3::new(query.0, query.1, 0.0);
+        let dir = Vector3::new(1.0, PARITY_SLOPE, 0.0);
+        uv_bvh.visit_ray(origin, dir, f64::INFINITY, |rim_idx| {
+            let rim = &chart.rims[rim_idx];
+            if rim.uv.len() < 2 || rim_wraps(rim, chart) {
+                return true;
+            }
+            let closed = rim_closed(&rim.uv);
+            let segments = if closed {
+                rim.uv.len()
+            } else {
+                rim.uv.len().saturating_sub(1)
+            };
+            let count = rim.uv.len();
+            for index in 0..segments {
+                let from = rim.uv[index];
+                let to = rim.uv[(index + 1) % count];
+                if crosses_ray(from, to, query) {
+                    odd = !odd;
+                }
+            }
+            true
+        });
+        return odd;
+    }
     for rim in &chart.rims {
         if rim.uv.len() < 2 {
             continue;
@@ -371,15 +534,19 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
         if rim_wraps(rim, chart) {
             continue;
         }
-        let shifts = if closed && (chart.period_u.is_some() || chart.period_v.is_some()) {
+        let mut shift_buf = [(0., 0.); 5];
+        let shift_len = if closed && (chart.period_u.is_some() || chart.period_v.is_some()) {
             // One closed loop has just one vote, even in a doubly periodic chart.
-            let (low, high) = rim_bounds(&rim.uv);
-            vec![chart.shift_near((0.5 * (low.0 + high.0), 0.5 * (low.1 + high.1)), query)]
+            let (low, high) = rim.uv_bounds.unwrap_or_else(|| rim_bounds(&rim.uv));
+            shift_buf[0] =
+                chart.shift_near((0.5 * (low.0 + high.0), 0.5 * (low.1 + high.1)), query);
+            1
         } else if !closed && let Some(p) = chart.period_u.filter(|p| *p > 0.) {
             // A winding boundary continues into the neighbouring copies.
-            vec![(-2. * p, 0.), (-p, 0.), (0., 0.), (p, 0.), (2. * p, 0.)]
+            shift_buf = [(-2. * p, 0.), (-p, 0.), (0., 0.), (p, 0.), (2. * p, 0.)];
+            5
         } else {
-            vec![(0., 0.)]
+            1
         };
         let segments = if closed {
             rim.uv.len()
@@ -387,7 +554,22 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
             rim.uv.len().saturating_sub(1)
         };
         let count = rim.uv.len();
-        for shift in shifts {
+        for &shift in &shift_buf[..shift_len] {
+            if let Some((lo, hi)) = rim.uv_bounds {
+                let lo_u = lo.0 + shift.0;
+                let hi_u = hi.0 + shift.0;
+                let lo_v = lo.1 + shift.1;
+                let hi_v = hi.1 + shift.1;
+                // Ray direction is `(1.0, PARITY_SLOPE)` with both components positive.
+                if hi_u <= query.0 || hi_v <= query.1 {
+                    continue;
+                }
+                let s_max = (hi_v - query.1) - (lo_u - query.0) * PARITY_SLOPE;
+                let s_min = (lo_v - query.1) - (hi_u - query.0) * PARITY_SLOPE;
+                if s_max <= 0.0 || s_min > 0.0 {
+                    continue;
+                }
+            }
             for index in 0..segments {
                 let from = (rim.uv[index].0 + shift.0, rim.uv[index].1 + shift.1);
                 let to = (

@@ -68,8 +68,8 @@ impl<'a> PointClassifier<'a> {
                 continue;
             };
             let mut found: Vec<RayFaceHit> = Vec::new();
-            for face in &self.faces {
-                found.extend(face.hits(point, direction));
+            for index in self.tree.query_ray(point, direction, f64::INFINITY) {
+                found.extend(self.faces[index].hits(point, direction));
             }
             found.sort_by(|a, b| a.t.total_cmp(&b.t));
             if found.iter().any(|hit| hit.grazing) {

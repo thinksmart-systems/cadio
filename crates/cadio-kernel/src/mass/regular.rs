@@ -135,6 +135,16 @@ pub(super) fn terms(
         return Ok(None);
     }
     let face_tol = face.tolerance.linear().max(body.tolerance.linear());
+    // A 3-sided collapsed-pole patch whose single loop traces all 3 non-collapsed boundary
+    // iso-curves covers its entire `[u0, u1] x [v0, v1]` domain; defer to exact whole-patch
+    // Gauss-Legendre quadrature (whose interior nodes never hit the pole singularity).
+    if face.loops.len() == 1
+        && crate::nurbs::collapsed_side(surface).is_some()
+        && let Some(outer) = crate::tessellate::rings_of(body, face, body.tolerance).first()
+        && crate::nurbs::is_full_collapsed_patch(surface, outer, face_tol).is_some()
+    {
+        return Ok(None);
+    }
     let direct = if analytic || rims_agree(body, face, surface) {
         integrate(body, face, surface, None, face_tol)
     } else {
@@ -228,6 +238,15 @@ fn integrate(
     let mut total_area = 0.;
     let mut total_term = 0.;
     let states_holes = face.states_holes();
+    let collapsed = crate::nurbs::collapsed_side(surface);
+    let pole_point = collapsed.map(|(along_u, side)| {
+        let ([u0, u1], [v0, v1]) = surface.domain();
+        if along_u {
+            evaluate(surface, u0, if side == 0 { v0 } else { v1 }).0
+        } else {
+            evaluate(surface, if side == 0 { u0 } else { u1 }, v0).0
+        }
+    });
     for (loop_index, ring) in face.loops.iter().enumerate() {
         let mut area = 0.;
         let mut term = 0.;
@@ -251,11 +270,14 @@ fn integrate(
 
             // Close the walk at the shared vertices in stored curve order.
             // Even a tolerance-sized gap would multiply the full strip width.
+            // A vertex at a collapsed pole maps to the entire collapsed boundary side, so two
+            // incident edges legitimately arrive at different transverse parameters and must not
+            // share a single pinned `(u, v)` coordinate.
             let mut ends = edge.vertices;
             if sense == cadio_model::Sense::Reversed {
                 ends.reverse();
             }
-            let mut corner = |i: usize| {
+            let mut corner = |i: usize| -> Option<Option<(f64, f64)>> {
                 let vertex = body.vertex(ends[i])?;
                 let limit = vertex.tolerance.linear().max(edge_tol);
                 // A closed curve can start anywhere along its seam.
@@ -268,8 +290,11 @@ fn integrate(
                 if curve.point_at(i as f64).distance(shared) > limit {
                     return None;
                 }
+                if pole_point.is_some_and(|pole| shared.distance(pole) <= limit) {
+                    return Some(None);
+                }
                 if !closed && let Some(&uv) = corners.get(&vertex.id) {
-                    return Some(uv);
+                    return Some(Some(uv));
                 }
                 let uv = if let Some(projection) = &projection {
                     projection.parameters(shared, limit)?
@@ -290,9 +315,19 @@ fn integrate(
                 if !closed {
                     corners.insert(vertex.id, uv);
                 }
-                Some(uv)
+                Some(Some(uv))
             };
             let endpoints = [corner(0)?, corner(1)?];
+            let ([u0, u1], [v0, v1]) = surface.domain();
+            let snap_pole = |uv: &mut (f64, f64)| {
+                if let Some((along_u, side)) = collapsed {
+                    if along_u {
+                        uv.1 = if side == 0 { v0 } else { v1 };
+                    } else {
+                        uv.0 = if side == 0 { u0 } else { u1 };
+                    }
+                }
+            };
             let (a, t) = boundary_terms(surface, tolerance, |count| {
                 let mut points = if let Some(projection) = &projection {
                     let (gap, points) = projection.sample_curve(curve, count)?;
@@ -309,8 +344,16 @@ fn integrate(
                         })
                         .collect()
                 };
-                *points.first_mut()? = endpoints[0];
-                *points.last_mut()? = endpoints[1];
+                if let Some(uv) = endpoints[0] {
+                    *points.first_mut()? = uv;
+                } else {
+                    snap_pole(points.first_mut()?);
+                }
+                if let Some(uv) = endpoints[1] {
+                    *points.last_mut()? = uv;
+                } else {
+                    snap_pole(points.last_mut()?);
+                }
                 Some(points)
             })?;
             area += sign * a;
@@ -418,8 +461,15 @@ fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f6
         }
         (area, flux)
     };
-    let ([start, _], _) = surface.domain();
-    let intervals = spans(&surface.knots_u, start, end);
+    let ([u_min, u_max], _) = surface.domain();
+    // Anchor the Green's-theorem u-primitive at `u_max` when `u = u_max` is a collapsed pole so
+    // any jump along the collapsed boundary contributes zero.
+    let from_upper = crate::nurbs::collapsed_side(surface) == Some((false, 1));
+    let (intervals, sign) = if from_upper {
+        (spans(&surface.knots_u, end, u_max), -1.0)
+    } else {
+        (spans(&surface.knots_u, u_min, end), 1.0)
+    };
     let mut area = 0.;
     let mut flux = 0.;
     let mut pending = Vec::new();
@@ -445,5 +495,5 @@ fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f6
             }
         }
     }
-    Some((area, flux))
+    Some((sign * area, sign * flux))
 }

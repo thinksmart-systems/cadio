@@ -78,3 +78,12 @@ AP203/AP214/AP242 parts and assemblies generated via Open CASCADE 7.9
 ([`scripts/wild-step-gen/`](../../scripts/wild-step-gen/CMakeLists.txt)) with pinned SHA-256
 digests (`wild-step/sha256sums.txt`) and recorded 4-stage benchmark evidence in
 [`docs/evidence/wild-step-baseline.md`](../../docs/evidence/wild-step-baseline.md).
+
+## Real-world open-hardware STEP 24-case corpus
+
+[`open-hardware-step/`](open-hardware-step/README.md) holds 24 provenance-verified real-world
+open-hardware STEP AP203/AP214/AP242 parts and assemblies from 19 permissive-license (`MIT`,
+`Apache-2.0`, `BSD-3-Clause`) upstream repositories exported by 9 CAD systems, with pinned
+commit SHAs, SHA-256 digests (`open-hardware-step/sha256sums.txt`), archived license texts
+(`open-hardware-step/LICENSES/`), and before-vs.-after 4-stage + OCCT 7.9 benchmark evidence in
+[`docs/evidence/open-hardware-step-baseline.md`](../../docs/evidence/open-hardware-step-baseline.md).

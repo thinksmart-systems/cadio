@@ -187,6 +187,23 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
     } else {
         return None;
     };
+    // Star-shaped concentric rings are valid only when `centre` lies strictly inside the
+    // polygon's kernel: every CCW boundary edge must subtend a strictly positive area from
+    // `centre`, otherwise a concave notch or collinear edge produces folded or zero-area
+    // triangles that get dropped and crack the mesh.
+    let reach = (max_u - min_u).hypot(max_v - min_v).max(1.0);
+    for index in 0..outer_len {
+        let a = outer[index];
+        let b = outer[(index + 1) % outer_len];
+        let edge_len = (b.x - a.x).hypot(b.y - a.y);
+        if edge_len <= 1e-15 {
+            continue;
+        }
+        let cross = (a.x - centre.x) * (b.y - centre.y) - (a.y - centre.y) * (b.x - centre.x);
+        if cross <= 1e-10 * edge_len * reach {
+            return None;
+        }
+    }
     let area = signed.abs();
     let (inner_len, max_rows_cap, budget) = if outer_len > DENSE_RIM_THRESHOLD {
         (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
@@ -722,4 +739,38 @@ pub(super) fn patch_band(
 /// A parameter, quantised so a loop's sample can be recognised again after triangulation.
 pub(super) fn parameter_key(u: f64, v: f64) -> (i64, i64) {
     ((u * 1e9).round() as i64, (v * 1e9).round() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_fill_rejects_concave_and_collinear_kernel_polygons() {
+        // C-shaped concave polygon whose bounding-box center `(1.5, 0.0)` sits collinear with both
+        // vertical notch walls at `u = 1.5` (regression for H02 concave cylindrical faces).
+        let c_shape = vec![
+            Point3::new(0.0, -20.0, 0.0),
+            Point3::new(1.5, -20.0, 0.0),
+            Point3::new(1.5, -18.0, 0.0),
+            Point3::new(3.0, -18.0, 0.0),
+            Point3::new(3.0, 18.0, 0.0),
+            Point3::new(1.5, 18.0, 0.0),
+            Point3::new(1.5, 20.0, 0.0),
+            Point3::new(0.0, 20.0, 0.0),
+        ];
+        assert!(
+            ring_fill(&c_shape, RingRows::Chordal(8)).is_none(),
+            "concave polygon with collinear bbox center must defer to ear-clipping"
+        );
+
+        // Convex rectangle still succeeds cleanly.
+        let rect = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        assert!(ring_fill(&rect, RingRows::Chordal(4)).is_some());
+    }
 }

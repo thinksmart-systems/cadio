@@ -11,7 +11,9 @@ mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
 pub use projection::TrimProjection;
-pub(crate) use region::{PolarRim, Region, polar_axis, region};
+pub(crate) use region::{
+    PolarRim, Region, collapsed_side, is_full_collapsed_patch, polar_axis, region,
+};
 
 /// The knot spans a patch is smooth over.
 ///
@@ -148,78 +150,95 @@ pub fn invert(surface: &NurbsSurface, point: Point3, tolerance: f64) -> Option<(
         return None;
     }
     let target = Vector3::from(point);
-    // The coarse scan seeds Newton; a surface with a fold or a nearly parallel Jacobian can walk
-    // away from the right patch, so the best few seeds are tried in order.
-    const STEPS: usize = 8;
-    let mut seeds: Vec<(f64, f64, f64)> = Vec::new();
-    for i in 0..=STEPS {
-        for j in 0..=STEPS {
-            let u = u_low + (u_high - u_low) * i as f64 / STEPS as f64;
-            let v = v_low + (v_high - v_low) * j as f64 / STEPS as f64;
-            let (at, _, _) = evaluate(surface, u, v);
-            seeds.push(((Vector3::from(at) - target).length(), u, v));
-        }
-    }
-    seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut best: Option<(f64, f64, f64)> = None;
-    for (distance, u, v) in seeds.into_iter().take(4) {
-        if distance <= tolerance {
-            return Some((u, v));
-        }
-        if let Some((distance, u, v)) = refine(surface, target, (u, v), tolerance)
-            && best.is_none_or(|(closest, _, _)| distance < closest)
-        {
-            best = Some((distance, u, v));
-        }
-    }
-    best.filter(|(distance, _, _)| *distance <= tolerance)
-        .map(|(_, u, v)| (u, v))
-}
+    let tol_sq = tolerance * tolerance;
+    let exact_tol = (1e-12 * (1.0 + target.length())).min(tolerance);
 
-/// Newton on the two partials, from one seed, bounded by the surface's own limits.
-fn refine(
-    surface: &NurbsSurface,
-    target: Vector3,
-    seed: (f64, f64),
-    tolerance: f64,
-) -> Option<(f64, f64, f64)> {
-    let ([u_low, u_high], [v_low, v_high]) = surface.domain();
-    let (mut u, mut v) = seed;
-    for _ in 0..32 {
-        let (at, along_u, along_v) = evaluate(surface, u, v);
-        let residual = Vector3::from(at) - target;
-        let distance = residual.length();
-        if distance <= tolerance {
-            return Some((distance, u, v));
+    // Tier 1: fast 9x9 uniform grid (`81` position evaluations) resolves almost all ordinary
+    // NURBS queries in microseconds; Tier 2 adds knot-span stations only when Tier 1 misses
+    // (e.g. multi-turn helices or high-span sharp leading edges).
+    let mut best: Option<(f64, f64, f64)> = None;
+    let try_grid = |us: &[f64],
+                    vs: &[f64],
+                    max_seeds: usize,
+                    best: &mut Option<(f64, f64, f64)>|
+     -> Option<(f64, f64)> {
+        let mut seeds: Vec<(f64, f64, f64)> = Vec::with_capacity(us.len() * vs.len());
+        for &u in us {
+            for &v in vs {
+                let at = evaluate_point(surface, u, v);
+                let d = Vector3::from(at) - target;
+                seeds.push((d.dot(d), u, v));
+            }
         }
-        let (a, b, c) = (
-            along_u.dot(along_u),
-            along_u.dot(along_v),
-            along_v.dot(along_v),
-        );
-        let (p, q) = (-along_u.dot(residual), -along_v.dot(residual));
-        let determinant = a * c - b * b;
-        // A degenerate Jacobian is a point where the surface's parameterisation collapses; Newton
-        // has nothing to solve there, so the seed is abandoned rather than nudged.
-        if determinant.abs() <= 1e-18 {
-            return None;
+        seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (dist_sq, u, v) in seeds.into_iter().take(max_seeds) {
+            if dist_sq <= tol_sq {
+                let distance = dist_sq.sqrt();
+                if best.is_none_or(|(closest, _, _)| distance < closest) {
+                    *best = Some((distance, u, v));
+                }
+                if distance <= exact_tol {
+                    return Some((u, v));
+                }
+            }
+            if let Some((distance, ru, rv)) = crate::surface_eval::refine_spline(
+                surface,
+                target,
+                (u, v),
+                (u_low, u_high),
+                (v_low, v_high),
+            ) && best.is_none_or(|(closest, _, _)| distance < closest)
+            {
+                *best = Some((distance, ru, rv));
+                if distance <= exact_tol {
+                    return Some((ru, rv));
+                }
+            }
         }
-        let step_u = (p * c - q * b) / determinant;
-        let step_v = (a * q - b * p) / determinant;
-        if !step_u.is_finite() || !step_v.is_finite() {
-            return None;
-        }
-        // Clamp the Newton iterate to the surface's parameter domain.
-        let next_u = (u + step_u).clamp(u_low, u_high);
-        let next_v = (v + step_v).clamp(v_low, v_high);
-        let moved = (next_u - u).abs().max((next_v - v).abs());
-        (u, v) = (next_u, next_v);
-        if moved <= 1e-15 {
-            // Converged to a parameter whose point is still too far: not an inversion.
-            return None;
-        }
+        best.filter(|(distance, _, _)| *distance <= tolerance)
+            .map(|(_, u, v)| (u, v))
+    };
+
+    let mut fast_u = [0.0; 9];
+    let mut fast_v = [0.0; 9];
+    for i in 0..=8 {
+        let f = i as f64 / 8.0;
+        fast_u[i] = u_low + (u_high - u_low) * f;
+        fast_v[i] = v_low + (v_high - v_low) * f;
     }
-    None
+    if let Some(found) = try_grid(&fast_u, &fast_v, 4, &mut best) {
+        return Some(found);
+    }
+
+    let spans_u = spans(&surface.knots_u, u_low, u_high);
+    let spans_v = spans(&surface.knots_v, v_low, v_high);
+    if spans_u.len() <= 8 && spans_v.len() <= 8 {
+        return None;
+    }
+    let stations = |[lo, hi]: [f64; 2], span_list: Vec<(f64, f64)>| -> Vec<f64> {
+        let mut pts = Vec::with_capacity(span_list.len().min(64) + 10);
+        for i in 0..=8 {
+            pts.push(lo + (hi - lo) * (i as f64 / 8.0));
+        }
+        if span_list.len() <= 32 {
+            for (a, b) in span_list {
+                pts.push(a);
+                pts.push(0.5 * (a + b));
+            }
+        } else {
+            let stride = (span_list.len() / 48).max(1);
+            for (a, b) in span_list.into_iter().step_by(stride) {
+                pts.push(0.5 * (a + b));
+            }
+        }
+        pts.sort_by(f64::total_cmp);
+        let eps = 1e-12 * (hi - lo).abs().max(1.0);
+        pts.dedup_by(|a, b| (*a - *b).abs() <= eps);
+        pts
+    };
+    let us = stations([u_low, u_high], spans_u);
+    let vs = stations([v_low, v_high], spans_v);
+    try_grid(&us, &vs, 6, &mut best)
 }
 
 /// The unit normal, when the partials are not parallel.
@@ -410,36 +429,66 @@ impl BasisBuf {
 /// Basis values and first derivatives at `t`: `[value][j]` and `[derivative][j]`, one entry
 /// per non-zero basis function on the span.
 ///
-/// This is the standard triangular recurrence for the derivatives of a B-spline basis: the
-/// derivative of degree `p` is a difference of two degree `p−1` functions over knot spans.
+/// Computes both the degree-`p` basis and the degree-`(p - 1)` basis in a single triangular
+/// recurrence pass (Piegl & Tiller Algorithm A2.3), avoiding a second basis evaluation.
 fn basis_with_derivatives(
     knots: &[f64],
     degree: usize,
     span: usize,
     t: f64,
 ) -> (BasisBuf, BasisBuf) {
-    let values = degree_basis(knots, degree, span, t);
+    let mut values = BasisBuf::zeros(degree + 1);
     let mut derivatives = BasisBuf::zeros(degree + 1);
-    if degree > 0 {
-        let lower = degree_basis(knots, degree - 1, span, t);
-        let lower = lower.as_slice();
-        let deriv = derivatives.as_mut_slice();
-        for index in 0..=degree {
-            let i = span - degree + index;
-            // dN_{i,p} = p/(u_{i+p} - u_i) N_{i,p-1} - p/(u_{i+p+1} - u_{i+1}) N_{i+1,p-1},
-            // and the lower-basis entry for N_{i,p-1} is `index - 1`, for N_{i+1,p-1} it is
-            // `index` — the two indices are easy to swap, so they are named here.
-            if index >= 1 {
-                let denominator = knots[i + degree] - knots[i];
-                if denominator > 0.0 {
-                    deriv[index] += degree as f64 / denominator * lower[index - 1];
-                }
+    if degree == 0 {
+        values.as_mut_slice()[0] = 1.0;
+        return (values, derivatives);
+    }
+    let mut left = BasisBuf::zeros(degree + 1);
+    let mut right = BasisBuf::zeros(degree + 1);
+    let mut lower = BasisBuf::zeros(degree);
+    {
+        let vals = values.as_mut_slice();
+        let left = left.as_mut_slice();
+        let right = right.as_mut_slice();
+        let lower_slice = lower.as_mut_slice();
+        vals[0] = 1.0;
+        for j in 1..=degree {
+            if j == degree {
+                lower_slice[..degree].copy_from_slice(&vals[..degree]);
             }
-            if index < degree {
-                let denominator = knots[i + degree + 1] - knots[i + 1];
-                if denominator > 0.0 {
-                    deriv[index] -= degree as f64 / denominator * lower[index];
-                }
+            left[j] = t - knots[span + 1 - j];
+            right[j] = knots[span + j] - t;
+            let mut saved = 0.0;
+            for r in 0..j {
+                let denominator = right[r + 1] + left[j - r];
+                let temp = if denominator == 0.0 {
+                    0.0
+                } else {
+                    vals[r] / denominator
+                };
+                vals[r] = saved + right[r + 1] * temp;
+                saved = left[j - r] * temp;
+            }
+            vals[j] = saved;
+        }
+    }
+    let lower = lower.as_slice();
+    let deriv = derivatives.as_mut_slice();
+    for index in 0..=degree {
+        let i = span - degree + index;
+        // dN_{i,p} = p/(u_{i+p} - u_i) N_{i,p-1} - p/(u_{i+p+1} - u_{i+1}) N_{i+1,p-1},
+        // and the lower-basis entry for N_{i,p-1} is `index - 1`, for N_{i+1,p-1} it is
+        // `index` — the two indices are easy to swap, so they are named here.
+        if index >= 1 {
+            let denominator = knots[i + degree] - knots[i];
+            if denominator > 0.0 {
+                deriv[index] += degree as f64 / denominator * lower[index - 1];
+            }
+        }
+        if index < degree {
+            let denominator = knots[i + degree + 1] - knots[i + 1];
+            if denominator > 0.0 {
+                deriv[index] -= degree as f64 / denominator * lower[index];
             }
         }
     }
@@ -701,6 +750,170 @@ mod tests {
                     full_pt
                 );
             }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn single_pass_basis_with_derivatives_matches_finite_differences() {
+        for degree in 1..=5 {
+            let n = degree + 3;
+            let mut knots = vec![0.0; degree + 1];
+            for k in 1..(n - degree) {
+                knots.push(k as f64 / (n - degree) as f64);
+            }
+            knots.extend(std::iter::repeat_n(1.0, degree + 1));
+            let mut control = Vec::with_capacity(n);
+            let mut weights = Vec::with_capacity(n);
+            for i in 0..n {
+                let mut row = Vec::with_capacity(3);
+                let mut wrow = Vec::with_capacity(3);
+                for j in 0..3 {
+                    let u = i as f64 / (n - 1) as f64;
+                    let v = j as f64 / 2.0;
+                    row.push(Point3::new(
+                        10.0 * u,
+                        6.0 * v + (u * 2.5).sin(),
+                        2.0 * u * v + (u * 3.0).cos(),
+                    ));
+                    wrow.push(1.0 + 0.3 * ((i + j) % 3) as f64);
+                }
+                control.push(row);
+                weights.push(wrow);
+            }
+            let knots_v = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let surf = NurbsSurface::new(degree, 2, control, weights, knots, knots_v)
+                .expect("valid rational surface");
+            let h = 1e-6;
+            for &u in &[0.13, 0.41, 0.77] {
+                for &v in &[0.25, 0.65] {
+                    let (_, du, dv) = evaluate(&surf, u, v);
+                    let du_fd = (evaluate_point(&surf, u + h, v) - evaluate_point(&surf, u - h, v))
+                        * (0.5 / h);
+                    let dv_fd = (evaluate_point(&surf, u, v + h) - evaluate_point(&surf, u, v - h))
+                        * (0.5 / h);
+                    assert!(
+                        (du - du_fd).length() < 1e-5,
+                        "deg={degree} du mismatch at ({u},{v}): {du:?} vs {du_fd:?}"
+                    );
+                    assert!(
+                        (dv - dv_fd).length() < 1e-5,
+                        "deg={degree} dv mismatch at ({u},{v}): {dv:?} vs {dv_fd:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn collapsed_side_and_full_collapsed_patch_cover_all_four_sides() {
+        // Build a smooth non-periodic 3-sided bicubic patch collapsed along `(along_u, side)`.
+        let make_patch = |along_u: bool, side: usize| -> NurbsSurface {
+            let p0 = Point3::new(0.0, 0.0, 0.0);
+            let p1 = Point3::new(10.0, 0.0, 0.0);
+            let pole = Point3::new(5.0, 10.0, 2.0);
+            let mut net = vec![vec![Point3::new(0.0, 0.0, 0.0); 4]; 4];
+            for r in 0..4 {
+                let fr = r as f64 / 3.0; // 0 = base, 1 = pole
+                for c in 0..4 {
+                    let fc = c as f64 / 3.0;
+                    let base_x = p0.x + (p1.x - p0.x) * fc;
+                    let base_y = p0.y + (p1.y - p0.y) * fc;
+                    let base_z = 1.5 * (fc * std::f64::consts::PI).sin();
+                    let pt = Point3::new(
+                        base_x + (pole.x - base_x) * fr,
+                        base_y + (pole.y - base_y) * fr,
+                        base_z + (pole.z - base_z) * fr + 1.0 * fr * (1.0 - fr),
+                    );
+                    let trans = if side == 1 { r } else { 3 - r };
+                    let (iu, iv) = if along_u { (c, trans) } else { (trans, c) };
+                    net[iu][iv] = pt;
+                }
+            }
+            let weights = vec![vec![1.0; 4]; 4];
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            NurbsSurface::new(3, 3, net, weights, knots.clone(), knots).expect("valid patch")
+        };
+
+        for (along_u, side) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+            let surf = make_patch(along_u, side);
+            assert_eq!(collapsed_side(&surf), Some((along_u, side)));
+
+            // Sample full 3-sided boundary ring along base -> side1 -> pole -> side0.
+            let r_base = if side == 0 { 1.0 } else { 0.0 };
+            let r_pole = if side == 0 { 0.0 } else { 1.0 };
+            let eval_cr = |col: f64, row: f64| {
+                if along_u {
+                    evaluate_point(&surf, col, row)
+                } else {
+                    evaluate_point(&surf, row, col)
+                }
+            };
+            let mut ring = Vec::new();
+            for k in 0..8 {
+                ring.push(eval_cr(k as f64 / 8.0, r_base));
+            }
+            for k in 0..8 {
+                let row = r_base + (r_pole - r_base) * (k as f64 / 8.0);
+                ring.push(eval_cr(1.0, row));
+            }
+            ring.push(eval_cr(0.0, r_pole));
+            for k in 1..8 {
+                let row = r_pole + (r_base - r_pole) * (k as f64 / 8.0);
+                ring.push(eval_cr(0.0, row));
+            }
+            assert_eq!(
+                is_full_collapsed_patch(&surf, &ring, 1e-6),
+                Some((along_u, side)),
+                "full collapsed patch must be recognized for ({along_u}, {side})"
+            );
+
+            // A trimmed boundary cutting through the patch interior must be rejected.
+            let mut trimmed = ring.clone();
+            trimmed[4] = eval_cr(0.5, 0.5);
+            assert_eq!(
+                is_full_collapsed_patch(&surf, &trimmed, 1e-6),
+                None,
+                "interior trim cut must not classify as full collapsed patch"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::expect_used, reason = "unit test assertions")]
+    fn invert_tier2_recovers_high_span_helical_surface() {
+        // Multi-turn helical ribbon (degree 1 in u, degree 2 in v, 60 control rows along v):
+        // a 9x9 coarse grid jumps across turns, so Tier-2 knot-span stations must converge.
+        let nv = 60usize;
+        let deg_v = 2usize;
+        let mut control = vec![Vec::with_capacity(nv), Vec::with_capacity(nv)];
+        let weights = vec![vec![1.0; nv], vec![1.0; nv]];
+        for j in 0..nv {
+            let t = j as f64 / (nv - 1) as f64;
+            let theta = 5.0 * std::f64::consts::TAU * t;
+            let z = 10.0 * t;
+            control[0].push(Point3::new(4.0 * theta.cos(), 4.0 * theta.sin(), z));
+            control[1].push(Point3::new(6.0 * theta.cos(), 6.0 * theta.sin(), z + 0.2));
+        }
+        let knots_u = vec![0.0, 0.0, 1.0, 1.0];
+        let mut knots_v = vec![0.0; deg_v + 1];
+        let interior = nv - deg_v - 1;
+        for k in 1..=interior {
+            knots_v.push(k as f64 / (interior + 1) as f64);
+        }
+        knots_v.extend(std::iter::repeat_n(1.0, deg_v + 1));
+        let helix =
+            NurbsSurface::new(1, deg_v, control, weights, knots_u, knots_v).expect("valid helix");
+        for &(u, v) in &[(0.35, 0.17), (0.72, 0.53), (0.15, 0.89)] {
+            let pt = evaluate_point(&helix, u, v);
+            let (iu, iv) = invert(&helix, pt, 1e-6).expect("helix point must invert");
+            let back = evaluate_point(&helix, iu, iv);
+            assert!(
+                back.distance(pt) <= 1e-6,
+                "inverted ({iu}, {iv}) missed target by {}",
+                back.distance(pt)
+            );
         }
     }
 }

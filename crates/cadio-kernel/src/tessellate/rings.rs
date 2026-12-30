@@ -593,6 +593,11 @@ pub(super) fn band(
             high[j % high.len()]
         };
         let t = Triangle { a, b, c };
+        // Two rims meeting at a shared corner vertex (a 3-sided wedge band) produce a degenerate
+        // pinch triangle on the first/last step; emitting it would duplicate the adjacent rim edge.
+        if a == b || b == c || c == a {
+            continue;
+        }
         let offset = ((t.a - origin) + (t.b - origin) + (t.c - origin)) * (1. / 3.);
         agreement += t.area_vector().dot(offset - axis * offset.dot(axis));
         triangles.push(t);
@@ -895,6 +900,57 @@ mod tests {
         assert!(
             (got_vol - expected_vol).abs() / expected_vol < 1e-3,
             "mesh volume {got_vol} vs expected {expected_vol}"
+        );
+    }
+
+    #[test]
+    fn band_skips_degenerate_pinch_triangles_on_three_sided_wedge() {
+        // Two open cylinder rims meeting at the same start vertex (3-sided cylinder wedge).
+        // Emitting a pinch triangle `(p0, p1, p0)` duplicates `(p0, p1)` and breaks watertightness.
+        let r = 2.0;
+        let steps = 16usize;
+        let mut low = Vec::with_capacity(steps + 1);
+        let mut high = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let theta = 1.0 * (i as f64 / steps as f64);
+            let (y, z) = (r * theta.cos(), r * theta.sin());
+            low.push(Point3::new(0.0, y, z));
+            high.push(Point3::new(5.0 * (i as f64 / steps as f64), y, z));
+        }
+        let tris = band(
+            &low,
+            &high,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Sense::Forward,
+            false,
+        );
+        assert!(!tris.is_empty());
+        let key = |p: Point3| {
+            (
+                (p.x * 1e9).round() as i64,
+                (p.y * 1e9).round() as i64,
+                (p.z * 1e9).round() as i64,
+            )
+        };
+        let mut edge_counts: BTreeMap<_, usize> = BTreeMap::new();
+        for t in &tris {
+            assert!(
+                t.a != t.b && t.b != t.c && t.c != t.a,
+                "degenerate triangle"
+            );
+            let pts = [t.a, t.b, t.c];
+            for k in 0..3 {
+                let a = key(pts[k]);
+                let b = key(pts[(k + 1) % 3]);
+                *edge_counts
+                    .entry(if a < b { (a, b) } else { (b, a) })
+                    .or_default() += 1;
+            }
+        }
+        assert!(
+            edge_counts.values().all(|&c| c <= 2),
+            "pinched wedge band must have zero non-manifold duplicate edges"
         );
     }
 }

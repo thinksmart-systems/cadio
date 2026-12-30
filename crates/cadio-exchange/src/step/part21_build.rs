@@ -16,7 +16,8 @@ impl Part21 {
     /// The body the file states, in `unit`.
     pub(super) fn build(&self, unit: Unit) -> Result<Body, StepError> {
         self.require_single_part()?;
-        let body = self.build_shells_unchecked(unit, &self.solids)?;
+        let mut body = self.build_shells_unchecked(unit, &self.solids)?;
+        prune_unused_entities(&mut body);
         cadio_kernel::validate::validate(&body).map_err(|error| {
             StepError::Unsupported(format!(
                 "the file rebuilds a body that is not a closed solid: {}",
@@ -64,6 +65,7 @@ impl Part21 {
         if self.solids.is_empty() && !self.surface_models.is_empty() {
             let (mut body, import_warnings) =
                 self.build_shells_unchecked_with_warnings(unit, &self.surface_models)?;
+            prune_unused_entities(&mut body);
             body.kind = BodyKind::Sheet;
             let mut diag = self.diagnose(&body);
             diag.warnings.extend(import_warnings);
@@ -90,6 +92,7 @@ impl Part21 {
             if !direct_shells.is_empty() {
                 let (mut body, import_warnings) =
                     self.build_shells_unchecked_with_warnings(unit, &direct_shells)?;
+                prune_unused_entities(&mut body);
                 body.kind = BodyKind::Sheet;
                 let mut diag = self.diagnose(&body);
                 diag.warnings.extend(import_warnings);
@@ -125,6 +128,7 @@ impl Part21 {
         }
         let (mut body, import_warnings) =
             self.build_shells_unchecked_with_warnings(unit, &self.solids)?;
+        prune_unused_entities(&mut body);
         let mut diag = self.diagnose(&body);
         diag.warnings.extend(import_warnings);
         if diag.open_edges > 0 {
