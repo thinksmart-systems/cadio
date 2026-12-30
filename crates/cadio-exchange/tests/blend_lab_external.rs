@@ -13,22 +13,110 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cadio_exchange::step::{read_step, write_step};
+use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::blend_lab::housing::{
     SemanticEdgeSelector, build_unseen_clevis_lug, build_unseen_island_rib_block,
     build_unseen_manifold_block, build_unseen_stepped_pocket, check_protected_interfaces,
 };
-use cadio_kernel::blend_lab::measure::measure_blend_radii;
+use cadio_kernel::blend_lab::measure::{measure_blend_continuity, measure_blend_radii};
 use cadio_kernel::blend_lab::solvers::{SolveInput, run_strategy};
+use cadio_kernel::blend_lab::suite::build_frozen_v2_cases_filtered;
 use cadio_kernel::blend_lab::{
     BlendContract, BlendStrategy, ContinuityTarget, EvalBudget, EvalTolerances, sha256_hex,
 };
 use cadio_kernel::mass;
 use cadio_kernel::tessellate::{is_closed, tessellate};
 use cadio_kernel::validate::validate;
-use cadio_model::{Tolerance, Unit};
+use cadio_model::{Body, EntityId, Tolerance, Unit};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempStep(PathBuf);
+
+impl TempStep {
+    fn new(tag: &str) -> Self {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cadio-blend-lab-{tag}-{}-{seq}.step",
+            std::process::id()
+        ));
+        Self(path)
+    }
+}
+
+impl Drop for TempStep {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn verify_occt_if_available(step_path: &Path, expected_vol: f64) {
+    let Ok(reader) = std::env::var("CADIO_STEP_READER") else {
+        return;
+    };
+    let output = Command::new(&reader)
+        .arg(step_path)
+        .arg("--measure-solids")
+        .output()
+        .expect("invoke CADIO_STEP_READER");
+    assert!(
+        output.status.success(),
+        "OCCT readback failed for {}: {}",
+        step_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let solid_lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("SOLID ")).collect();
+    assert_eq!(
+        solid_lines.len(),
+        1,
+        "expected 1 solid in OCCT readback for {}",
+        step_path.display()
+    );
+    let vol: f64 = solid_lines[0]
+        .split_whitespace()
+        .nth(13)
+        .expect("volume column")
+        .parse()
+        .expect("parse volume");
+    let rel = (vol - expected_vol).abs() / expected_vol.abs().max(1e-9);
+    assert!(
+        rel <= 1e-3,
+        "OCCT readback volume {vol} diverged from expected {expected_vol} (rel={rel:.2e})"
+    );
+}
+
+fn round_trip_step_and_occt(body: &Body, tag: &str) {
+    validate(body).unwrap_or_else(|e| panic!("{tag}: pre-export validate failed: {e:?}"));
+    let mesh = tessellate(body, body.tolerance)
+        .unwrap_or_else(|e| panic!("{tag}: pre-export tessellate failed: {e:?}"));
+    assert!(is_closed(&mesh), "{tag}: pre-export mesh must be closed");
+    let v_before =
+        mass::try_volume(body).unwrap_or_else(|e| panic!("{tag}: pre-export volume failed: {e:?}"));
+    let tmp = TempStep::new(tag);
+    write_step(&tmp.0, body, Unit::Millimetre)
+        .unwrap_or_else(|e| panic!("{tag}: write_step failed: {e}"));
+    verify_occt_if_available(&tmp.0, v_before);
+    let (rt_body, unit) =
+        read_step(&tmp.0).unwrap_or_else(|e| panic!("{tag}: read_step failed: {e}"));
+    assert_eq!(unit, Unit::Millimetre);
+    validate(&rt_body).unwrap_or_else(|e| panic!("{tag}: round-trip validate failed: {e:?}"));
+    let rt_mesh = tessellate(&rt_body, rt_body.tolerance)
+        .unwrap_or_else(|e| panic!("{tag}: round-trip tessellate failed: {e:?}"));
+    assert!(is_closed(&rt_mesh), "{tag}: round-trip mesh must be closed");
+    let v_after = mass::try_volume(&rt_body)
+        .unwrap_or_else(|e| panic!("{tag}: round-trip volume failed: {e:?}"));
+    let rel = (v_before - v_after).abs() / v_before.abs().max(1e-9);
+    assert!(
+        rel <= 1e-3,
+        "{tag}: STEP round-trip volume drift before={v_before:.6} after={v_after:.6} (rel={rel:.2e})"
+    );
+}
 
 fn external_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -166,14 +254,7 @@ fn pinned_external_unseen_step_fixtures_verify_digest_import_and_transfer() {
 
                 // Round-trip re-export the blended STEP solid to temp path & re-read cleanly.
                 let blended_body = jo.body.as_ref().expect("blended body");
-                let tmp = std::env::temp_dir().join("cadio-blend-lab-stepped-rt.step");
-                write_step(&tmp, blended_body, Unit::Millimetre).expect("re-export blended STEP");
-                let (rt_body, _) = read_step(&tmp).expect("re-import blended STEP");
-                let _ = fs::remove_file(&tmp);
-                validate(&rt_body).expect("round-tripped blended STEP validates");
-                let v_before = mass::try_volume(blended_body).expect("vol before");
-                let v_after = mass::try_volume(&rt_body).expect("vol after");
-                assert!((v_before - v_after).abs() < 1e-2);
+                round_trip_step_and_occt(blended_body, "stepped-pocket-rt");
             }
             "unseen_clevis_lug.step" => {
                 // Spec Scenario 4 on REAL imported STEP: import succeeds, selector is ambiguous!
@@ -282,14 +363,134 @@ fn pinned_external_unseen_step_fixtures_verify_digest_import_and_transfer() {
                     tolerances: tols,
                     body_tol: tol,
                 };
-                let run = run_strategy(&input, BlendStrategy::JointOverlap);
+                let jo = run_strategy(&input, BlendStrategy::JointOverlap);
                 assert!(
-                    !run.built,
-                    "mid-face island ribs must honestly refuse on imported STEP"
+                    jo.built,
+                    "Phase 2: mid-face island ribs must build cleanly on imported STEP"
                 );
-                assert_eq!(run.failure_kind.as_deref(), Some("refused"));
+                assert_eq!(jo.attempts.len(), 1);
+                let blended = jo.body.as_ref().expect("blended island ribs body");
+                let rm = measure_blend_radii(&imported, blended, &jo.journal).expect("radii");
+                assert!(
+                    !rm.sampled,
+                    "island ribs must emit exact analytic cylinders"
+                );
+                assert_eq!(rm.curved_faces, 2);
+                assert!((rm.min_mm - 1.5).abs() < 1e-6 && (rm.max_mm - 1.5).abs() < 1e-6);
+                let cont =
+                    measure_blend_continuity(&imported, blended, &jo.journal, 9).expect("cont");
+                assert!(cont.g0_max_gap_mm < 1e-9 && cont.g1_max_angle_deg < 1e-6);
+                let rep = jo.replay.as_ref().expect("replay evidence");
+                assert!(rep.geometry_equal && rep.identities_equal);
+                round_trip_step_and_occt(blended, "unseen-island-ribs-rt");
+
+                // Negative colliding control on imported STEP (`r = 2.6 mm > 2.5 mm` half-gap).
+                let colliding_contract = BlendContract::StrictFillet {
+                    requested_mm: 2.6,
+                    linear_tol_mm: tols.linear_mm,
+                    protected_tol_mm: tols.protected_face_mm,
+                    min_wall_mm: Some(3.0),
+                };
+                let neg_input = SolveInput {
+                    stock: &imported,
+                    selectors: &sels,
+                    keep_selectors: &[],
+                    contract: &colliding_contract,
+                    protected: Some(&prot_spec),
+                    budget,
+                    tolerances: tols,
+                    body_tol: tol,
+                };
+                let neg_run = run_strategy(&neg_input, BlendStrategy::JointOverlap);
+                assert!(
+                    !neg_run.built,
+                    "colliding opposing island ribs on imported STEP must be refused"
+                );
             }
             _ => unreachable!(),
         }
     }
+}
+
+#[test]
+fn phase2_gearbox_fixes_round_trip_step_and_occt_readback() {
+    let budget = EvalBudget::default();
+    let tols = EvalTolerances::default();
+    let body_tol = Tolerance::default();
+
+    for (case_id, tag, expected_curved) in [
+        (
+            "gearbox_rib_to_boss_junction_strict_r1_50",
+            "gb-r2b",
+            1usize,
+        ),
+        (
+            "gearbox_boss_rim_and_ribs_strict_r1_50",
+            "gb-boss-rim",
+            4usize,
+        ),
+    ] {
+        let cases = build_frozen_v2_cases_filtered(Some(case_id)).expect("build gearbox case");
+        assert_eq!(cases.len(), 1);
+        let case = &cases[0];
+        let input = SolveInput {
+            stock: &case.stock,
+            selectors: &case.selectors,
+            keep_selectors: &case.keep_selectors,
+            contract: &case.contract,
+            protected: case.protected.as_ref(),
+            budget,
+            tolerances: tols,
+            body_tol,
+        };
+        let run = run_strategy(&input, BlendStrategy::JointOverlap);
+        assert!(run.built, "{case_id} must build under joint_overlap");
+        let blended = run.body.as_ref().expect("blended body");
+        let rm = measure_blend_radii(&case.stock, blended, &run.journal).expect("radii");
+        assert_eq!(rm.curved_faces, expected_curved);
+        assert!(!rm.sampled, "{case_id} must be exact analytic");
+        assert!((rm.min_mm - 1.5).abs() < 1e-6 && (rm.max_mm - 1.5).abs() < 1e-6);
+        round_trip_step_and_occt(blended, tag);
+    }
+}
+
+#[test]
+fn phase2_toroidal_elbow_rim_fillets_validate_close_and_round_trip_step() {
+    let wild_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("fixtures/exchange/wild-step");
+
+    // W16: 90-degree solid elbow pipe — both circular torus-plane rims fillet watertightly.
+    let (w16, unit) = read_step(&wild_dir.join("16_elbow_pipe_90deg.step")).expect("import W16");
+    assert_eq!(unit, Unit::Millimetre);
+    let w16_vol = mass::try_volume(&w16).expect("W16 stock volume");
+    for eid_val in [4u64, 6u64] {
+        let res = fillet_edges(&w16, &[EntityId::new(eid_val)], 0.5, w16.tolerance)
+            .unwrap_or_else(|e| panic!("W16 Edge({eid_val}) fillet failed: {e:?}"));
+        let blended_vol = mass::try_volume(&res.body).expect("W16 blended volume");
+        assert!(
+            blended_vol > 0.0 && blended_vol < w16_vol,
+            "W16 Edge({eid_val}) convex rim fillet must reduce volume: {blended_vol} vs {w16_vol}"
+        );
+        round_trip_step_and_occt(&res.body, &format!("w16-edge-{eid_val}"));
+    }
+
+    // W17: hollow elbow tube — both outer torus-plane rims and inner bore rim validate & close.
+    let (w17, unit) = read_step(&wild_dir.join("17_hollow_elbow_tube.step")).expect("import W17");
+    assert_eq!(unit, Unit::Millimetre);
+    let w17_vol = mass::try_volume(&w17).expect("W17 stock volume");
+    for eid_val in [6u64, 9u64, 11u64] {
+        let res = fillet_edges(&w17, &[EntityId::new(eid_val)], 0.5, w17.tolerance)
+            .unwrap_or_else(|e| panic!("W17 Edge({eid_val}) fillet failed: {e:?}"));
+        let blended_vol = mass::try_volume(&res.body).expect("W17 blended volume");
+        assert!(
+            blended_vol > 0.0 && blended_vol < w17_vol,
+            "W17 Edge({eid_val}) convex rim fillet must reduce volume: {blended_vol} vs {w17_vol}"
+        );
+        round_trip_step_and_occt(&res.body, &format!("w17-edge-{eid_val}"));
+    }
+    // W17 Edge(7) inner bore on reversed-sense planar cap validates cleanly.
+    let w17_e7 = fillet_edges(&w17, &[EntityId::new(7)], 0.5, w17.tolerance)
+        .expect("W17 Edge(7) inner bore fillet must build");
+    validate(&w17_e7.body).expect("W17 Edge(7) must validate");
 }

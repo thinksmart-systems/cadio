@@ -60,6 +60,11 @@ pub(super) fn sync_blend_pcurves(body: &mut Body) {
                             SurfaceDef::Sphere { centre, radius } => {
                                 (pt.distance(*centre) - *radius).abs()
                             }
+                            SurfaceDef::Torus { .. }
+                            | SurfaceDef::Revolution { .. }
+                            | SurfaceDef::Offset { .. } => surface
+                                .closest_point(pt, None, scale_tol.max(1e-7))
+                                .map_or(0.0, |pr| pr.distance),
                             _ => 0.0,
                         };
                         max_surf_dev = max_surf_dev.max(dev);
@@ -303,7 +308,38 @@ pub(super) fn is_closed_circular_rim(body: &Body, edge_id: EntityId) -> bool {
                     total_span += s2.abs();
                 }
             }
-            (total_span - TAU).abs() <= 1e-3
+            if (total_span - TAU).abs() <= 1e-3 {
+                return true;
+            }
+            // Also recognize a split circular rim shared with coaxial half-cylinder wall faces
+            // meeting one common planar face (handled analytically by `rims::rim`).
+            let mut shared_span = 0.0_f64;
+            for other in &body.edges {
+                let Some(CurveDef::Circle {
+                    centre: c2,
+                    normal: n2,
+                    radius: r2,
+                    span: s2,
+                    ..
+                }) = body.curve(other.curve)
+                else {
+                    continue;
+                };
+                let Some(n2) = n2.normalized() else {
+                    continue;
+                };
+                if c2.distance(*centre) > 1e-6 * (1.0 + radius)
+                    || (r2 - radius).abs() > 1e-6 * (1.0 + radius)
+                    || n2.dot(n0).abs() < 1.0 - 1e-6
+                {
+                    continue;
+                }
+                let f2 = index.faces_of_edge(other.id);
+                if f2.iter().any(|f| f0.contains(f)) {
+                    shared_span += s2.abs();
+                }
+            }
+            (shared_span - TAU).abs() <= 1e-3
         }
         CurveDef::Ellipse { span, .. } => {
             edge.vertices[0] == edge.vertices[1] || (span.abs() - TAU).abs() <= 1e-4
@@ -587,6 +623,94 @@ pub(super) fn relimit_face_preserving_holes(
     }
 
     Ok(res)
+}
+
+/// Directly relimit a closed single-edge `internal: true` hole loop on `face` by replacing it
+/// with `rail_curve` when the new closed rail remains strictly inside `face`'s outer loop and
+/// disjoint from all other loops (preserving untouched closed outer/hole boundaries verbatim).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_relimit_internal_hole_loop(
+    body: &Body,
+    face: &Face,
+    surf: &SurfaceDef,
+    dom: Option<Domain>,
+    edge_id: EntityId,
+    rail_curve: &CurveDef,
+    pc: &cadio_model::PCurve,
+    tolerance: Tolerance,
+) -> Option<(Face, Body)> {
+    let hole_idx = face
+        .loops
+        .iter()
+        .position(|l| l.internal && l.coedges.len() == 1 && l.coedges[0].edge == edge_id)?;
+    let outer_loop = face.loops.iter().find(|l| !l.internal)?;
+    let proj_tol = tolerance.linear().clamp(1e-9, 1e-6);
+    let clearance = (tolerance.linear() * 16.0).max(1e-4);
+    let (period_u, period_v) = surf.period();
+    let (outer_uv, outer_3d) = sample_loop_uv_and_3d(body, surf, dom, outer_loop, proj_tol);
+    if outer_uv.len() < 3 {
+        return None;
+    }
+    let outer_c = polygon_centroid(&outer_uv);
+    let (hole_uv, _) = sample_loop_uv_and_3d(body, surf, dom, &face.loops[hole_idx], proj_tol);
+    if hole_uv.len() < 3 {
+        return None;
+    }
+    let hole_c = polygon_centroid(&hole_uv);
+
+    let mut rail_uv = Vec::with_capacity(32);
+    for k in 0..32 {
+        let t = k as f64 / 32.0;
+        let pt = rail_curve.point_at(t);
+        if outer_3d.iter().any(|op| op.distance(pt) <= clearance) {
+            return None;
+        }
+        let uv = pc.point_at(t);
+        let q_outer = Point2::new(
+            unwrap_near(outer_c.x, uv.x, period_u),
+            unwrap_near(outer_c.y, uv.y, period_v),
+        );
+        if !point_in_polygon_2d(q_outer, &outer_uv) {
+            return None;
+        }
+        rail_uv.push(Point2::new(
+            unwrap_near(hole_c.x, uv.x, period_u),
+            unwrap_near(hole_c.y, uv.y, period_v),
+        ));
+    }
+    if !point_in_polygon_2d(hole_c, &rail_uv) {
+        return None;
+    }
+
+    let mut sheet = body.clone();
+    let base_id = first_free_id(&sheet) + 1000;
+    let rail_pt = rail_curve.point_at(0.0);
+    let new_v = EntityId::new(base_id);
+    sheet.vertices.push(Vertex {
+        id: new_v,
+        point: rail_pt,
+        tolerance,
+    });
+    let new_e = EntityId::new(base_id + 1);
+    let cref = CurveRef(sheet.curves.len());
+    sheet.curves.push(rail_curve.clone());
+    sheet.edges.push(Edge {
+        id: new_e,
+        curve: cref,
+        vertices: [new_v, new_v],
+        tolerance,
+    });
+    let mut new_face = face.clone();
+    new_face.loops[hole_idx] = Loop {
+        coedges: vec![cadio_model::Coedge {
+            edge: new_e,
+            sense: Sense::Forward,
+            pcurve: Some(pc.clone()),
+        }],
+        split: None,
+        internal: true,
+    };
+    Some((new_face, sheet))
 }
 
 fn hole_strictly_inside_subface(

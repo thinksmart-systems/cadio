@@ -38,6 +38,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         need_leg_a,
         need_leg_b,
         mid_face_end,
+        analytic_cyl,
     } = part_ribbon(body, edge_id, law, chord_width, continuity, tolerance)?;
     // Assemble & sew the kept subfaces + ribbon into a new closed Body
     let mut sink = Sink {
@@ -92,6 +93,21 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         let orig = find_face(body, orig_id).ok_or(KernelError::Degenerate {
             what: "missing original face",
         })?;
+        for l in &mut loops {
+            let needs_flip = l.coedges.iter().find_map(|c| {
+                orig.loops
+                    .iter()
+                    .flat_map(|ol| &ol.coedges)
+                    .find(|oc| oc.edge == c.edge)
+                    .map(|oc| oc.sense != c.sense)
+            });
+            if needs_flip == Some(true) {
+                l.coedges.reverse();
+                for c in &mut l.coedges {
+                    c.sense = c.sense.flipped();
+                }
+            }
+        }
         Ok(Face {
             id: orig_id,
             surface: orig.surface,
@@ -276,14 +292,21 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     let mut ribbon_coedges: Vec<Coedge> = Vec::new();
     let mut ra_sense = sense_in_face(&new_face_a, rail_edge_a);
     if closed && matches!(surf_b, SurfaceDef::Plane { .. }) {
-        // Align `ra_sense` with the outward CCW winding of `new_face_b` so `wind_outward`
-        // keeps `new_face_b` and the ribbon halves with opposite coedge senses on `eb0`/`eb1`.
+        // Align `ra_sense` with the outward winding of `new_face_b` (CCW for outer loops,
+        // CW for internal hole loops) so `wind_outward` keeps `new_face_b` and the ribbon halves
+        // with opposite coedge senses on `eb0`/`eb1`.
         let p0 = rail_b_curve.point_at(0.0);
         let p1 = rail_b_curve.point_at(0.25);
         let p2 = rail_b_curve.point_at(0.5);
         let area_n = (p1 - p0).cross(p2 - p0);
         let ccw_b = area_n.dot(n_b_mid) >= 0.0;
-        ra_sense = if ccw_b {
+        let is_internal_b = new_face_b.loops.iter().any(|l| {
+            l.internal
+                && l.coedges
+                    .iter()
+                    .any(|c| c.edge == rail_edge_b || c.edge.value() >= first_new_id)
+        });
+        ra_sense = if ccw_b ^ is_internal_b {
             Sense::Forward
         } else {
             Sense::Reversed
@@ -316,6 +339,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         CurveDef,
         Sense,
     );
+    let mut use_analytic_cyl: Option<AnalyticCyl> = None;
     let mut open_end_arcs: Vec<OpenEndArc> = Vec::new();
     let mut open_end_info: Option<[SetbackEndCapInfo; 2]> = None;
     if !closed {
@@ -414,20 +438,35 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         let pb0_snap = sink.point_of(vb0).unwrap_or(ctrl_b[0]);
         let pa1_snap = sink.point_of(va1).unwrap_or(ctrl_a[n_u - 1]);
         let pb1_snap = sink.point_of(vb1).unwrap_or(ctrl_b[n_u - 1]);
-        let end_arc_0_curve = make_cross_section_curve(
-            pa0_snap,
-            pb0_snap,
-            ctrl_mid[0],
-            w_mid[0],
-            g2_sections.as_ref().map(|s| &s[0]),
-        )?;
-        let end_arc_1_curve = make_cross_section_curve(
-            pa1_snap,
-            pb1_snap,
-            ctrl_mid[n_u - 1],
-            w_mid[n_u - 1],
-            g2_sections.as_ref().map(|s| &s[n_u - 1]),
-        )?;
+        let (end_arc_0_curve, end_arc_1_curve) = if let Some((cyl_info, a0, a1)) =
+            try_analytic_cyl_end_arcs(
+                analytic_cyl,
+                pa0_snap,
+                pb0_snap,
+                pa1_snap,
+                pb1_snap,
+                tolerance,
+            ) {
+            use_analytic_cyl = Some(cyl_info);
+            (a0, a1)
+        } else {
+            (
+                make_cross_section_curve(
+                    pa0_snap,
+                    pb0_snap,
+                    ctrl_mid[0],
+                    w_mid[0],
+                    g2_sections.as_ref().map(|s| &s[0]),
+                )?,
+                make_cross_section_curve(
+                    pa1_snap,
+                    pb1_snap,
+                    ctrl_mid[n_u - 1],
+                    w_mid[n_u - 1],
+                    g2_sections.as_ref().map(|s| &s[n_u - 1]),
+                )?,
+            )
+        };
         let end_arc_0 = sink.push_edge(end_arc_0_curve.clone(), [va0, vb0]);
         let end_arc_1 = sink.push_edge(end_arc_1_curve.clone(), [va1, vb1]);
         let ra_end = if ra_sense == Sense::Forward {
@@ -870,15 +909,17 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         }
         if f_b_has_eb0_sense == Some(ra_sense.flipped()) {
             for l in &mut new_face_b.loops {
-                l.coedges.reverse();
-                for c in &mut l.coedges {
-                    c.sense = c.sense.flipped();
+                if l.coedges.iter().any(|c| c.edge == eb0) {
+                    l.coedges.reverse();
+                    for c in &mut l.coedges {
+                        c.sense = c.sense.flipped();
+                    }
                 }
             }
         }
 
         if seam_a
-            && let Some((w1, pair_info)) = split_periodic_cyl_face(
+            && let Some((w1, pair_info)) = split_periodic_face(
                 body,
                 &mut sink,
                 &mut new_face_a,
@@ -943,7 +984,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         }
 
         if seam_b
-            && let Some((w1, pair_info)) = split_periodic_cyl_face(
+            && let Some((w1, pair_info)) = split_periodic_face(
                 body,
                 &mut sink,
                 &mut new_face_b,
@@ -1088,15 +1129,35 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                 .map(|c| c.sense);
             if fb_eb_sense == Some(f0_eb_sense) {
                 for l in &mut new_face_b.loops {
-                    l.coedges.reverse();
-                    for c in &mut l.coedges {
-                        c.sense = c.sense.flipped();
+                    if l.coedges.iter().any(|c| c.edge == eb0) {
+                        l.coedges.reverse();
+                        for c in &mut l.coedges {
+                            c.sense = c.sense.flipped();
+                        }
                     }
                 }
             }
         }
         extra_faces.push(f0);
         extra_faces.push(f1);
+    } else if let Some((o0, axis_u, cyl_r, cyl_sense)) = use_analytic_cyl {
+        for c in &mut ribbon_coedges {
+            c.pcurve = None;
+        }
+        let cyl_ref = sink.push_surface(SurfaceDef::cylinder(o0, axis_u, cyl_r));
+        let ribbon_face = Face {
+            id: sink.builder.id(),
+            surface: cyl_ref,
+            sense: cyl_sense,
+            loops: vec![Loop {
+                coedges: ribbon_coedges,
+                split: None,
+                internal: false,
+            }],
+            domain: None,
+            tolerance,
+        };
+        extra_faces.push(ribbon_face);
     } else {
         let ribbon_face = Face {
             id: sink.builder.id(),

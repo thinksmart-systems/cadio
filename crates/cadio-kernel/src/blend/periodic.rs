@@ -4,8 +4,57 @@ use super::*;
 // into two non-periodic 180° NURBS half-cylinder faces so `tessellate::trimmed_patch_cached`
 // stitches every edge from `edge_cache` watertightly.
 type SplitRimPair = (EntityId, [EntityId; 2], bool);
+/// Split a periodic 2-loop `Cylinder` or `Torus` face whose rail wraps `TAU` into two
+/// non-periodic 180° half-faces so `tessellate` and `validate` stitch every shared rim watertightly.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn split_periodic_cyl_face(
+pub(super) fn split_periodic_face(
+    body: &Body,
+    sink: &mut Sink,
+    face: &mut Face,
+    surf: &SurfaceDef,
+    excluded_edges: &[EntityId],
+    r0_nurbs: &cadio_model::NurbsCurve,
+    r1_nurbs: &cadio_model::NurbsCurve,
+    e0: EntityId,
+    e1: EntityId,
+    v0: EntityId,
+    v1: EntityId,
+    edge_sense_in_ribbon: Sense,
+) -> Option<(Face, SplitRimPair)> {
+    split_periodic_cyl_face(
+        body,
+        sink,
+        face,
+        surf,
+        excluded_edges,
+        r0_nurbs,
+        r1_nurbs,
+        e0,
+        e1,
+        v0,
+        v1,
+        edge_sense_in_ribbon,
+    )
+    .or_else(|| {
+        split_periodic_torus_face(
+            body,
+            sink,
+            face,
+            surf,
+            excluded_edges,
+            r0_nurbs,
+            r1_nurbs,
+            e0,
+            e1,
+            v0,
+            v1,
+            edge_sense_in_ribbon,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn split_periodic_cyl_face(
     body: &Body,
     sink: &mut Sink,
     face: &mut Face,
@@ -343,6 +392,325 @@ pub(super) fn split_periodic_cyl_face(
     };
     let w0 = make_cyl_half(sink, a0, da0, e_bot_0, e0, ew_0, ew_1)?;
     let w1 = make_cyl_half(sink, a0 + da0, da1, e_bot_1, e1, ew_1, ew_0)?;
+    let w0_bot_sense = w0
+        .loops
+        .iter()
+        .flat_map(|l| &l.coedges)
+        .find(|c| c.edge == e_bot_0)
+        .map_or(Sense::Forward, |c| c.sense);
+    let old_bot_sense = body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter(|f| f.id != face.id)
+        .flat_map(|f| f.loops.iter())
+        .flat_map(|l| l.coedges.iter())
+        .find(|c| c.edge == other_e_id)
+        .map_or(Sense::Forward, |c| c.sense);
+    let bot_flipped = old_bot_sense == w0_bot_sense;
+    *face = w0;
+    Some((w1, (other_e_id, [e_bot_0, e_bot_1], bot_flipped)))
+}
+
+/// Split a periodic 2-loop `SurfaceDef::Torus` face whose filleted tube-section rim wraps `v` by
+/// `TAU` into two non-periodic 180° analytic half-torus faces joined by exact constant-`v`
+/// circular seam arcs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn split_periodic_torus_face(
+    body: &Body,
+    sink: &mut Sink,
+    face: &mut Face,
+    surf: &SurfaceDef,
+    excluded_edges: &[EntityId],
+    r0_nurbs: &cadio_model::NurbsCurve,
+    r1_nurbs: &cadio_model::NurbsCurve,
+    e0: EntityId,
+    e1: EntityId,
+    v0: EntityId,
+    v1: EntityId,
+    edge_sense_in_ribbon: Sense,
+) -> Option<(Face, SplitRimPair)> {
+    let tolerance = sink.tolerance;
+    let SurfaceDef::Torus {
+        centre,
+        axis,
+        major_radius,
+        minor_radius,
+    } = *surf
+    else {
+        return None;
+    };
+    if major_radius <= minor_radius + tolerance.linear() * 16.0
+        || minor_radius <= tolerance.linear() * 16.0
+    {
+        return None;
+    }
+    let axis_u = axis.normalized()?;
+    let other_edges: Vec<EntityId> = face
+        .loops
+        .iter()
+        .flat_map(|l| &l.coedges)
+        .map(|c| c.edge)
+        .filter(|eid| !excluded_edges.contains(eid))
+        .collect();
+    if other_edges.len() != 1 {
+        return None;
+    }
+    let other_e_id = other_edges[0];
+    let other_idx = sink.edges.iter().position(|e| e.id == other_e_id)?;
+    if sink.edges[other_idx].vertices[0] != sink.edges[other_idx].vertices[1] {
+        return None;
+    }
+    let other_curve = sink.curves.get(sink.edges[other_idx].curve.0)?.clone();
+    let CurveDef::Circle {
+        centre: c_bot,
+        radius: r_bot,
+        ..
+    } = other_curve
+    else {
+        return None;
+    };
+
+    let (right, up) = CurveDef::basis(axis_u);
+    let uv_of = |p: Point3| -> (f64, f64) {
+        let d = p - centre;
+        let u = d.dot(up).atan2(d.dot(right));
+        let radial = right * u.cos() + up * u.sin();
+        let v = d.dot(axis_u).atan2(d.dot(radial) - major_radius);
+        (u, v)
+    };
+    let torus_pt = |u: f64, v: f64| -> Point3 {
+        let radial = right * u.cos() + up * u.sin();
+        let ring = major_radius + minor_radius * v.cos();
+        centre + radial * ring + axis_u * (minor_radius * v.sin())
+    };
+    let unwrap_near = |mut ang: f64, target: f64| -> f64 {
+        while ang - target > std::f64::consts::PI {
+            ang -= TAU;
+        }
+        while target - ang > std::f64::consts::PI {
+            ang += TAU;
+        }
+        ang
+    };
+
+    // Confirm the rim wraps the minor tube angle `v` by ~TAU while `u` stays within a partial arc.
+    let (u0_init, v0_init) = uv_of(r0_nurbs.point_at(0.0));
+    let mut prev_u = u0_init;
+    let mut prev_v = v0_init;
+    let mut u_rail_min = u0_init;
+    let mut u_rail_max = u0_init;
+    for curve_half in [r0_nurbs, r1_nurbs] {
+        for i in 1..=16 {
+            let (u_raw, v_raw) = uv_of(curve_half.point_at(i as f64 / 16.0));
+            let u = unwrap_near(u_raw, prev_u);
+            let v = unwrap_near(v_raw, prev_v);
+            u_rail_min = u_rail_min.min(u);
+            u_rail_max = u_rail_max.max(u);
+            prev_u = u;
+            prev_v = v;
+        }
+    }
+    let dv_total = (prev_v - v0_init).abs();
+    if (dv_total - TAU).abs() > 0.25 || (u_rail_max - u_rail_min) >= std::f64::consts::PI {
+        return None;
+    }
+
+    let (u_a0_raw, v_a0) = uv_of(r0_nurbs.point_at(0.0));
+    let (_, v_a_mid) = uv_of(r0_nurbs.point_at(0.5));
+    let (u_a1_raw, v_a1) = uv_of(r0_nurbs.point_at(1.0));
+    let d_to_mid = (v_a_mid - v_a0).rem_euclid(TAU);
+    let dv0 = if d_to_mid <= std::f64::consts::PI {
+        let mut d = (v_a1 - v_a0).rem_euclid(TAU);
+        if d < 1e-6 {
+            d = TAU;
+        }
+        d
+    } else {
+        let mut d = (v_a1 - v_a0).rem_euclid(TAU) - TAU;
+        if d > -1e-6 {
+            d = -TAU;
+        }
+        d
+    };
+    let dv1 = if dv0 > 0.0 { TAU - dv0 } else { -TAU - dv0 };
+    if dv0.abs() < 0.2 || dv0.abs() > TAU - 0.2 {
+        return None;
+    }
+
+    let u_other_raw = (c_bot - centre).dot(up).atan2((c_bot - centre).dot(right));
+    let u_other = if let Some(d) = face.domain {
+        unwrap_near(u_other_raw, 0.5 * (d.u0 + d.u1))
+    } else {
+        u_other_raw
+    };
+    let u_a0 = unwrap_near(u_a0_raw, u_other);
+    let u_a1 = unwrap_near(u_a1_raw, u_other);
+    let du0 = u_a0 - u_other;
+    let du1 = u_a1 - u_other;
+    if du0 * du1 <= 0.0
+        || du0.abs() <= 1e-5
+        || du1.abs() <= 1e-5
+        || du0.abs() >= std::f64::consts::PI
+        || du1.abs() >= std::f64::consts::PI
+    {
+        return None;
+    }
+
+    let tol_check = (tolerance.linear() * 64.0).max(1e-4);
+    let p_b0 = torus_pt(u_other, v_a0);
+    let p_b_mid = torus_pt(u_other, v_a0 + 0.5 * dv0);
+    let p_b1 = torus_pt(u_other, v_a0 + dv0);
+    if (p_b0.distance(c_bot) - r_bot).abs() > tol_check
+        || (p_b1.distance(c_bot) - r_bot).abs() > tol_check
+        || (p_b_mid.distance(c_bot) - r_bot).abs() > tol_check
+    {
+        return None;
+    }
+    let n_c = (p_b0 - c_bot).cross(p_b_mid - c_bot).normalized()?;
+    let (b_right, b_up) = CurveDef::basis(n_c);
+    let s_bot_0 = (p_b0 - c_bot).dot(b_up).atan2((p_b0 - c_bot).dot(b_right));
+    let c_bot_0 = CurveDef::Circle {
+        centre: c_bot,
+        normal: n_c,
+        radius: r_bot,
+        start: s_bot_0,
+        span: dv0.abs(),
+    };
+    let c_bot_1 = CurveDef::Circle {
+        centre: c_bot,
+        normal: n_c,
+        radius: r_bot,
+        start: s_bot_0 + dv0.abs(),
+        span: TAU - dv0.abs(),
+    };
+    if c_bot_0.point_at(0.0).distance(p_b0) > tol_check
+        || c_bot_0.point_at(1.0).distance(p_b1) > tol_check
+    {
+        return None;
+    }
+
+    let p_r0 = sink.point_of(v0).unwrap_or_else(|| r0_nurbs.point_at(0.0));
+    let p_r1 = sink.point_of(v1).unwrap_or_else(|| r0_nurbs.point_at(1.0));
+    let make_seam_arc = |v_ang: f64, du: f64, p_start: Point3, p_end: Point3| -> Option<CurveDef> {
+        let ring = major_radius + minor_radius * v_ang.cos();
+        if ring <= tolerance.linear() * 16.0 {
+            return None;
+        }
+        let c_seam = centre + axis_u * (minor_radius * v_ang.sin());
+        let n_seam = if du >= 0.0 { axis_u } else { axis_u * -1.0 };
+        let (sr, su) = CurveDef::basis(n_seam);
+        let s0 = (p_start - c_seam).dot(su).atan2((p_start - c_seam).dot(sr));
+        let arc = CurveDef::Circle {
+            centre: c_seam,
+            normal: n_seam,
+            radius: ring,
+            start: s0,
+            span: du.abs(),
+        };
+        if arc.point_at(0.0).distance(p_start) > tol_check
+            || arc.point_at(1.0).distance(p_end) > tol_check
+        {
+            return None;
+        }
+        Some(arc)
+    };
+    let seam_0 = make_seam_arc(v_a0, du0, p_b0, p_r0)?;
+    let seam_1 = make_seam_arc(v_a0 + dv0, du1, p_b1, p_r1)?;
+
+    let vb_0 = sink.vertex_at(p_b0);
+    let vb_1 = sink.vertex_at(p_b1);
+    let e_bot_0 = sink.push_edge(c_bot_0, [vb_0, vb_1]);
+    let e_bot_1 = sink.push_edge(c_bot_1, [vb_1, vb_0]);
+    let ew_0 = sink.push_edge(seam_0, [vb_0, v0]);
+    let ew_1 = sink.push_edge(seam_1, [vb_1, v1]);
+
+    let mut u_min = u_other.min(u_a0).min(u_a1);
+    let mut u_max = u_other.max(u_a0).max(u_a1);
+    for curve_half in [r0_nurbs, r1_nurbs] {
+        for i in 0..=64 {
+            let (u_raw, _) = uv_of(curve_half.point_at(i as f64 / 64.0));
+            let u = unwrap_near(u_raw, 0.5 * (u_min + u_max));
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+        }
+    }
+
+    let surf_ref = face.surface;
+    let face_sense = face.sense;
+    let make_torus_half = |sink: &mut Sink,
+                           v_start: f64,
+                           dv: f64,
+                           eb: EntityId,
+                           ea: EntityId,
+                           sw_a: EntityId,
+                           sw_b: EntityId|
+     -> Face {
+        let v_lo = v_start.min(v_start + dv);
+        let v_hi = v_start.max(v_start + dv);
+        let coedges = if edge_sense_in_ribbon == Sense::Forward {
+            vec![
+                Coedge {
+                    edge: eb,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: sw_b,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: ea,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: sw_a,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                },
+            ]
+        } else {
+            vec![
+                Coedge {
+                    edge: sw_a,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: ea,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: sw_b,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                },
+                Coedge {
+                    edge: eb,
+                    sense: Sense::Reversed,
+                    pcurve: None,
+                },
+            ]
+        };
+        Face {
+            id: sink.builder.id(),
+            surface: surf_ref,
+            sense: face_sense,
+            loops: vec![Loop {
+                coedges,
+                split: None,
+                internal: false,
+            }],
+            domain: Some(Domain::new(u_min, u_max, v_lo, v_hi)),
+            tolerance,
+        }
+    };
+
+    let w0 = make_torus_half(sink, v_a0, dv0, e_bot_0, e0, ew_0, ew_1);
+    let w1 = make_torus_half(sink, v_a0 + dv0, dv1, e_bot_1, e1, ew_1, ew_0);
     let w0_bot_sense = w0
         .loops
         .iter()

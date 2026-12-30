@@ -1,5 +1,8 @@
 use super::*;
 
+/// Exact analytic rolling-ball cylinder `(origin, axis, radius, sense)`.
+pub(super) type AnalyticCyl = (Point3, Vector3, f64, Sense);
+
 pub(super) struct PartedRibbon<'a> {
     pub(super) edge: &'a Edge,
     pub(super) face_a: &'a Face,
@@ -28,6 +31,9 @@ pub(super) struct PartedRibbon<'a> {
     pub(super) need_leg_a: [bool; 2],
     pub(super) need_leg_b: [bool; 2],
     pub(super) mid_face_end: [bool; 2],
+    /// Exact analytic cylinder when a straight edge between a cylinder and a plane parallel to
+    /// its axis is filleted at constant radius (`G1Circular`).
+    pub(super) analytic_cyl: Option<AnalyticCyl>,
 }
 
 pub(super) fn part_ribbon<'a>(
@@ -601,8 +607,36 @@ pub(super) fn part_ribbon<'a>(
     let ctx = parting::PartingContext::default();
     let dom_a = parting::PartingContext::face_domain(body, face_a);
     let dom_b = parting::PartingContext::face_domain(body, face_b);
-    let rail_a_curve = CurveDef::Nurbs(rail_a_nurbs);
-    let rail_b_curve = CurveDef::Nurbs(rail_b_nurbs);
+    let mut analytic_cyl: Option<AnalyticCyl> = None;
+    let (rail_a_curve, rail_b_curve) = if !closed
+        && chord_width.is_none()
+        && continuity == BlendContinuity::G1Circular
+        && matches!(law, RadiusLaw::Constant(_))
+        && let Some((o0, axis_u, cyl_r, cyl_sense, qa0, qa1, qb0, qb1)) =
+            solve_analytic_parallel_plane_cylinder(
+                body,
+                edge,
+                &curve,
+                face_a,
+                &surf_a,
+                face_b,
+                &surf_b,
+                p_mid,
+                qa_pts[n_samples / 2],
+                qb_pts[n_samples / 2],
+                convex,
+                radius,
+                tolerance,
+            ) {
+        analytic_cyl = Some((o0, axis_u, cyl_r, cyl_sense));
+        ctrl_a[0] = qa0;
+        ctrl_a[n_u - 1] = qa1;
+        ctrl_b[0] = qb0;
+        ctrl_b[n_u - 1] = qb1;
+        (line_between(qa0, qa1), line_between(qb0, qb1))
+    } else {
+        (CurveDef::Nurbs(rail_a_nurbs), CurveDef::Nurbs(rail_b_nurbs))
+    };
     let pc_a =
         parting::PartingContext::project_curve_pcurve(&surf_a, dom_a, &rail_a_curve, tolerance)
             .ok_or_else(|| {
@@ -714,6 +748,22 @@ pub(super) fn part_ribbon<'a>(
                 .flat_map(|l| &l.coedges)
                 .any(|c| !seen.insert(c.edge.value()))
         };
+        if closed
+            && !is_seam
+            && !face_has_seam
+            && let Some((kept, sheet)) = imported_fillet::try_relimit_internal_hole_loop(
+                &split_body,
+                face,
+                surf,
+                dom,
+                edge_id,
+                rail_curve,
+                pc,
+                tolerance,
+            )
+        {
+            return Ok((kept, Some(sheet), [false, false]));
+        }
         if !is_seam
             && !face_has_seam
             && let Ok(res) =
@@ -1063,9 +1113,17 @@ pub(super) fn part_ribbon<'a>(
             what: "rolling-ball blend missing sheet side",
         });
     };
+    let has_surviving_other_edge = |vk: EntityId| -> bool {
+        index.edges_of_vertex(vk).iter().any(|&eid| {
+            eid != edge_id && {
+                let ef = index.faces_of_edge(eid);
+                !ef.contains(&face_a.id) && !ef.contains(&face_b.id)
+            }
+        })
+    };
     let mid_face_end = [
-        !closed && (need_leg_a[0] || need_leg_b[0]),
-        !closed && (need_leg_a[1] || need_leg_b[1]),
+        !closed && (need_leg_a[0] || need_leg_b[0] || has_surviving_other_edge(edge.vertices[0])),
+        !closed && (need_leg_a[1] || need_leg_b[1] || has_surviving_other_edge(edge.vertices[1])),
     ];
 
     Ok(PartedRibbon {
@@ -1096,5 +1154,123 @@ pub(super) fn part_ribbon<'a>(
         need_leg_a,
         need_leg_b,
         mid_face_end,
+        analytic_cyl,
     })
+}
+
+/// Closed-form rolling-ball cylinder for a straight edge between a `Cylinder` (`face_a`) and a
+/// `Plane` (`face_b`) parallel to the cylinder's axis, filleted at constant `radius`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn solve_analytic_parallel_plane_cylinder(
+    body: &Body,
+    edge: &Edge,
+    curve: &CurveDef,
+    face_a: &Face,
+    surf_a: &SurfaceDef,
+    face_b: &Face,
+    surf_b: &SurfaceDef,
+    p_mid: Point3,
+    qa_mid_newton: Point3,
+    qb_mid_newton: Point3,
+    convex: bool,
+    radius: f64,
+    tolerance: Tolerance,
+) -> Option<(Point3, Vector3, f64, Sense, Point3, Point3, Point3, Point3)> {
+    let SurfaceDef::Cylinder {
+        origin: cyl_origin,
+        axis: cyl_axis,
+        radius: cyl_radius,
+    } = *surf_a
+    else {
+        return None;
+    };
+    let SurfaceDef::Plane {
+        origin: pl_origin,
+        normal: pl_normal,
+    } = *surf_b
+    else {
+        return None;
+    };
+    let axis_u = cyl_axis.normalized()?;
+    let pl_n = pl_normal.normalized()?;
+    let ang_tol = tolerance.angular().max(1e-5);
+    if pl_n.dot(axis_u).abs() > ang_tol {
+        return None;
+    }
+    let p0 = body.vertex(edge.vertices[0])?.point;
+    let p1 = body.vertex(edge.vertices[1])?.point;
+    let edge_dir = (p1 - p0).normalized()?;
+    if edge_dir.cross(axis_u).length() > ang_tol || !curve_is_straight(curve, tolerance) {
+        return None;
+    }
+    let sign = if convex { -1.0 } else { 1.0 };
+    let cyl_side = face_a.sense.sign();
+    let pl_out = pl_n * face_b.sense.sign();
+    let r_target = cyl_radius + sign * cyl_side * radius;
+    if !(r_target.is_finite() && r_target > tolerance.linear()) {
+        return None;
+    }
+    let c_cyl_mid = cyl_origin + axis_u * (p_mid - cyl_origin).dot(axis_u);
+    let d_pl = (pl_origin - c_cyl_mid).dot(pl_out) + sign * radius;
+    let s_sq = r_target * r_target - d_pl * d_pl;
+    if !(s_sq.is_finite() && s_sq > tolerance.linear() * tolerance.linear()) {
+        return None;
+    }
+    let t_pl = axis_u.cross(pl_out).normalized()?;
+    let s_mag = s_sq.sqrt();
+    let cand_pos = c_cyl_mid + pl_out * d_pl + t_pl * s_mag;
+    let cand_neg = c_cyl_mid + pl_out * d_pl + t_pl * (-s_mag);
+    let o_mid = if cand_pos.distance(p_mid) <= cand_neg.distance(p_mid) {
+        cand_pos
+    } else {
+        cand_neg
+    };
+    let u_rad = (o_mid - c_cyl_mid).normalized()?;
+    let qa_mid = c_cyl_mid + u_rad * cyl_radius;
+    let qb_mid = o_mid + pl_out * (-sign * radius);
+    let branch_tol = (radius * 0.05).max(1e-3);
+    if qa_mid.distance(qa_mid_newton) > branch_tol || qb_mid.distance(qb_mid_newton) > branch_tol {
+        return None;
+    }
+    let z0 = (p0 - c_cyl_mid).dot(axis_u);
+    let z1 = (p1 - c_cyl_mid).dot(axis_u);
+    let qa0 = qa_mid + axis_u * z0;
+    let qa1 = qa_mid + axis_u * z1;
+    let qb0 = qb_mid + axis_u * z0;
+    let qb1 = qb_mid + axis_u * z1;
+    let o0 = o_mid + axis_u * z0;
+    let cyl_sense = if convex {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some((o0, axis_u, radius, cyl_sense, qa0, qa1, qb0, qb1))
+}
+
+/// Build exact circular end arcs for an analytic cylinder ribbon when both snapped rail endpoints
+/// stay within tolerance of the cylinder axis and radius.
+pub(super) fn try_analytic_cyl_end_arcs(
+    analytic_cyl: Option<AnalyticCyl>,
+    pa0_snap: Point3,
+    pb0_snap: Point3,
+    pa1_snap: Point3,
+    pb1_snap: Point3,
+    tolerance: Tolerance,
+) -> Option<(AnalyticCyl, CurveDef, CurveDef)> {
+    let (o0, axis_u, cyl_r, cyl_sense) = analytic_cyl?;
+    let c0 = o0 + axis_u * (pa0_snap - o0).dot(axis_u);
+    let c1 = o0 + axis_u * (pa1_snap - o0).dot(axis_u);
+    let slack = tolerance.linear() * 16.0;
+    let ends_ok = (pa0_snap - pb0_snap).dot(axis_u).abs() <= slack
+        && (pa1_snap - pb1_snap).dot(axis_u).abs() <= slack
+        && (pa0_snap.distance(c0) - cyl_r).abs() <= slack
+        && (pb0_snap.distance(c0) - cyl_r).abs() <= slack
+        && (pa1_snap.distance(c1) - cyl_r).abs() <= slack
+        && (pb1_snap.distance(c1) - cyl_r).abs() <= slack;
+    if !ends_ok {
+        return None;
+    }
+    let a0 = arc_between(c0, axis_u, cyl_r, pa0_snap, pb0_snap)?;
+    let a1 = arc_between(c1, axis_u, cyl_r, pa1_snap, pb1_snap)?;
+    Some(((o0, axis_u, cyl_r, cyl_sense), a0, a1))
 }

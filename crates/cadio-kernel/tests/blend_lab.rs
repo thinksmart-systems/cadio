@@ -7,12 +7,15 @@
     reason = "integration tests fail fast with clear diagnostics"
 )]
 
+use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::blend_lab::housing::{
-    GearboxHousingSpec, SelectionOutcome, build_unseen_clevis_lug, build_unseen_island_rib_block,
-    build_unseen_manifold_block, build_unseen_stepped_pocket, check_protected_interfaces,
-    resolve_selector,
+    GearboxHousingSpec, SelectionOutcome, SemanticEdgeSelector, build_unseen_clevis_lug,
+    build_unseen_island_rib_block, build_unseen_manifold_block, build_unseen_stepped_pocket,
+    check_protected_interfaces, resolve_selector,
 };
-use cadio_kernel::blend_lab::measure::{canonical_body_digest, measure_blend_continuity};
+use cadio_kernel::blend_lab::measure::{
+    canonical_body_digest, measure_blend_continuity, measure_blend_radii,
+};
 use cadio_kernel::blend_lab::solvers::{
     SolveInput, cluster_overlapping_trim_regions, execute_recipe_in_process,
     run_strategy_with_executor,
@@ -858,5 +861,178 @@ fn protected_interface_check_detects_bore_axis_and_mounting_plane_tilt() {
     assert!(
         tilted_mount_res.mounting_dev_mm.is_none_or(|d| d > 0.1),
         "0.01 rad mounting plane tilt must fail 1e-6 mm tolerance: {tilted_mount_res:?}"
+    );
+}
+
+#[test]
+fn phase2_vertical_rib_to_boss_junction_is_exact_analytic_cylinder_and_valid() {
+    let cases = build_frozen_v2_cases_filtered(Some("gearbox_rib_to_boss_junction_strict_r1_50"))
+        .expect("build rib-to-boss case");
+    assert_eq!(cases.len(), 1);
+    let case = &cases[0];
+    let budget = EvalBudget::default();
+    let tols = EvalTolerances::default();
+
+    for strat in [
+        BlendStrategy::OneShot,
+        BlendStrategy::BoundedSearch,
+        BlendStrategy::JointOverlap,
+    ] {
+        let obs = evaluate_case(case, strat, budget, tols);
+        assert_eq!(obs["built"], true, "{strat:?} must build rib-to-boss");
+        assert_eq!(obs["valid"], true, "{strat:?} must validate");
+        assert_eq!(obs["mesh_closed"], true, "{strat:?} must tessellate closed");
+        assert_eq!(obs["curved_faces"], 1, "{strat:?} expects 1 cylinder face");
+        assert_eq!(obs["radius_sampled"], false, "{strat:?} must be analytic");
+        assert!(
+            (obs["radius_mm"][0].as_f64().unwrap() - 1.5).abs() < 1e-6
+                && (obs["radius_mm"][1].as_f64().unwrap() - 1.5).abs() < 1e-6,
+            "{strat:?} exact radius mismatch: {obs}"
+        );
+        assert!(
+            obs["continuity"]["g0_max_gap_mm"].as_f64().unwrap() < 1e-9
+                && obs["continuity"]["g1_max_angle_deg"].as_f64().unwrap() < 1e-6,
+            "{strat:?} continuity mismatch: {obs}"
+        );
+        assert_eq!(obs["topology_events"]["protected_mounting_dev_mm"], 0.0);
+        assert_eq!(obs["topology_events"]["protected_bore_dev_mm"], 0.0);
+        assert_eq!(obs["replay"]["geometry_equal"], true);
+        assert_eq!(obs["replay"]["identities_equal"], true);
+    }
+
+    // Verify both left and right vertical rib-to-boss junctions independently produce exact
+    // analytic cylinders with 4-face setback cap closure and zero G1 deviation.
+    let tol = Tolerance::default();
+    let spec = GearboxHousingSpec::default();
+    let stock = spec.build(tol).expect("build gearbox");
+    for sel in spec.rib_to_boss_junction_selectors() {
+        let SelectionOutcome::Unique(eid) = resolve_selector(&stock, &sel) else {
+            panic!("expected unique vertical rib-to-boss edge for {sel:?}");
+        };
+        let res = fillet_edges(&stock, &[eid], 1.5, tol).expect("fillet rib-to-boss");
+        validate(&res.body).expect("validate rib-to-boss");
+        let mesh = tessellate(&res.body, res.body.tolerance).expect("tessellate rib-to-boss");
+        assert!(is_closed(&mesh), "rib-to-boss mesh must be closed");
+        let rm = measure_blend_radii(&stock, &res.body, &res.journal).expect("radii");
+        assert_eq!(rm.curved_faces, 1);
+        assert!(!rm.sampled);
+        assert!((rm.min_mm - 1.5).abs() < 1e-6 && (rm.max_mm - 1.5).abs() < 1e-6);
+        let cont = measure_blend_continuity(&stock, &res.body, &res.journal, 9).expect("cont");
+        assert!(cont.g0_max_gap_mm < 1e-9 && cont.g1_max_angle_deg < 1e-6);
+    }
+}
+
+#[test]
+fn phase2_split_circle_boss_rim_produces_exact_analytic_torus_panels() {
+    let budget = EvalBudget::default();
+    let tols = EvalTolerances::default();
+
+    for case_id in [
+        "gearbox_boss_rim_and_ribs_strict_r1_50",
+        "gearbox_boss_rim_and_ribs_design_r1_50",
+    ] {
+        let cases = build_frozen_v2_cases_filtered(Some(case_id)).expect("build case");
+        assert_eq!(cases.len(), 1);
+        let jo = evaluate_case(&cases[0], BlendStrategy::JointOverlap, budget, tols);
+        assert_eq!(jo["built"], true, "{case_id} joint_overlap must build");
+        assert_eq!(jo["valid"], true);
+        assert_eq!(jo["mesh_closed"], true);
+        assert_eq!(jo["attempt_count"], 1);
+        assert_eq!(
+            jo["curved_faces"], 4,
+            "{case_id} expects 2 analytic torus panels + 2 rib cylinders"
+        );
+        assert_eq!(jo["radius_sampled"], false);
+        assert!(
+            (jo["radius_mm"][0].as_f64().unwrap() - 1.5).abs() < 1e-6
+                && (jo["radius_mm"][1].as_f64().unwrap() - 1.5).abs() < 1e-6
+        );
+        assert!(jo["continuity"]["g1_max_angle_deg"].as_f64().unwrap() < 1e-4);
+        assert!(
+            (jo["land_mm"].as_f64().unwrap() - 3.0).abs() < 1e-6,
+            "{case_id} land_mm mismatch: {}",
+            jo["land_mm"]
+        );
+        assert_eq!(jo["topology_events"]["protected_mounting_dev_mm"], 0.0);
+        assert_eq!(jo["topology_events"]["protected_bore_dev_mm"], 0.0);
+        assert_eq!(jo["replay"]["identities_equal"], true);
+
+        if case_id == "gearbox_boss_rim_and_ribs_strict_r1_50" {
+            let bs = evaluate_case(&cases[0], BlendStrategy::BoundedSearch, budget, tols);
+            assert_eq!(bs["built"], true);
+            assert_eq!(bs["curved_faces"], 4);
+            assert_eq!(bs["radius_sampled"], false);
+            assert_eq!(bs["attempt_count"], 2);
+            assert_eq!(bs["replay"]["identities_equal"], true);
+        }
+    }
+}
+
+#[test]
+fn phase2_midface_island_ribs_succeed_at_nominal_and_refuse_collision() {
+    let cases = build_frozen_v2_cases_filtered(Some("unseen_island_ribs_midface_strict_r1_50"))
+        .expect("build island ribs case");
+    assert_eq!(cases.len(), 1);
+    let budget = EvalBudget::default();
+    let tols = EvalTolerances::default();
+
+    for strat in [
+        BlendStrategy::OneShot,
+        BlendStrategy::BoundedSearch,
+        BlendStrategy::JointOverlap,
+    ] {
+        let obs = evaluate_case(&cases[0], strat, budget, tols);
+        assert_eq!(obs["built"], true, "{strat:?} must build island ribs");
+        assert_eq!(obs["valid"], true);
+        assert_eq!(obs["mesh_closed"], true);
+        assert_eq!(obs["attempt_count"], 1);
+        assert_eq!(obs["curved_faces"], 2);
+        assert_eq!(obs["radius_sampled"], false);
+        assert!(
+            (obs["radius_mm"][0].as_f64().unwrap() - 1.5).abs() < 1e-6
+                && (obs["radius_mm"][1].as_f64().unwrap() - 1.5).abs() < 1e-6
+        );
+        assert!(
+            (obs["land_mm"].as_f64().unwrap() - 2.0).abs() < 1e-6,
+            "{strat:?} land_mm mismatch: {}",
+            obs["land_mm"]
+        );
+        assert!(obs["continuity"]["g0_max_gap_mm"].as_f64().unwrap() < 1e-9);
+        assert!(obs["continuity"]["g1_max_angle_deg"].as_f64().unwrap() < 1e-6);
+        assert_eq!(obs["replay"]["identities_equal"], true);
+    }
+
+    // Colliding opposing island ribs (`r = 2.6 mm > 2.5 mm` half-gap) and outer-boundary-escaping
+    // radii (`r = 8.0 mm`) must both be cleanly refused with zero false acceptances.
+    let tol = Tolerance::default();
+    let (stock, _, _) = build_unseen_island_rib_block(tol).expect("build island stock");
+    let sels = [
+        SemanticEdgeSelector::LineTrack {
+            label: "island_l".to_string(),
+            anchor: [0.0, -2.5, 6.0],
+            axis: [1.0, 0.0, 0.0],
+            tol_mm: 1e-3,
+        },
+        SemanticEdgeSelector::LineTrack {
+            label: "island_r".to_string(),
+            anchor: [0.0, 2.5, 6.0],
+            axis: [1.0, 0.0, 0.0],
+            tol_mm: 1e-3,
+        },
+    ];
+    let eids: Vec<EntityId> = sels
+        .iter()
+        .map(|s| match resolve_selector(&stock, s) {
+            SelectionOutcome::Unique(id) => id,
+            other => panic!("expected unique island edge, got {other:?}"),
+        })
+        .collect();
+    assert!(
+        fillet_edges(&stock, &eids, 2.6, tol).is_err(),
+        "colliding opposing island ribs at r=2.6 mm must be refused"
+    );
+    assert!(
+        fillet_edges(&stock, &eids, 8.0, tol).is_err(),
+        "outer-boundary-escaping island rib fillet at r=8.0 mm must be refused"
     );
 }

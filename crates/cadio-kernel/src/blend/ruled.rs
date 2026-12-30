@@ -330,7 +330,116 @@ pub(super) fn ruled(
         check: error.check(),
     })?;
     crate::classify::validate_openings(&out, |id| model.affected.contains(&id.value()))?;
+    validate_rebuilt_planar_loops(&out, &model, tolerance.linear())?;
     Ok(BlendResult { body: out, journal })
+}
+
+/// Ensure rebuilt planar faces with multiple loops keep every internal loop strictly inside the
+/// outer boundary and mutually disjoint (preventing colliding opposing island-rib blends).
+fn validate_rebuilt_planar_loops(body: &Body, model: &Model, tol: f64) -> Result<(), KernelError> {
+    let slack = tol * 16.0;
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if !model.affected.contains(&face.id.value()) || face.loops.len() < 2 {
+            continue;
+        }
+        let Some(frame) = frame_of(body, face.id) else {
+            continue;
+        };
+        let mut outer_rings: Vec<Vec<Point2>> = Vec::new();
+        let mut inner_rings: Vec<Vec<Point2>> = Vec::new();
+        for loop_ in &face.loops {
+            let ring: Vec<Point2> = crate::tessellate::ring_of_loop(body, loop_, body.tolerance)
+                .into_iter()
+                .map(|p| frame.to_2d(p))
+                .collect();
+            if ring.len() < 3 {
+                continue;
+            }
+            if loop_.internal {
+                inner_rings.push(ring);
+            } else {
+                outer_rings.push(ring);
+            }
+        }
+        for i in 0..inner_rings.len() {
+            // Each internal loop must remain strictly inside the outer boundary.
+            if let Some(outer) = outer_rings.first()
+                && (rings_intersect_or_touch(&inner_rings[i], outer, slack)
+                    || !ring_contains_point(outer, inner_rings[i][0]))
+            {
+                return Err(refuse(
+                    "rebuilt internal loop intersects or escapes the face outer boundary",
+                ));
+            }
+            // Distinct internal loops on the same planar face must remain disjoint.
+            for j in (i + 1)..inner_rings.len() {
+                if rings_intersect_or_touch(&inner_rings[i], &inner_rings[j], slack)
+                    || ring_contains_point(&inner_rings[i], inner_rings[j][0])
+                    || ring_contains_point(&inner_rings[j], inner_rings[i][0])
+                {
+                    return Err(refuse(
+                        "opposing island blend trim loops collide on the shared support face",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rings_intersect_or_touch(a: &[Point2], b: &[Point2], slack: f64) -> bool {
+    let seg_dist = |p0: Point2, p1: Point2, q0: Point2, q1: Point2| -> f64 {
+        let cross =
+            |o: Point2, u: Point2, v: Point2| (u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x);
+        let c1 = cross(p0, p1, q0);
+        let c2 = cross(p0, p1, q1);
+        let c3 = cross(q0, q1, p0);
+        let c4 = cross(q0, q1, p1);
+        if ((c1 > 0.0 && c2 < 0.0) || (c1 < 0.0 && c2 > 0.0))
+            && ((c3 > 0.0 && c4 < 0.0) || (c3 < 0.0 && c4 > 0.0))
+        {
+            return 0.0;
+        }
+        let pt_seg = |p: Point2, s0: Point2, s1: Point2| -> f64 {
+            let dx = s1.x - s0.x;
+            let dy = s1.y - s0.y;
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 <= 0.0 {
+                0.0
+            } else {
+                (((p.x - s0.x) * dx + (p.y - s0.y) * dy) / len2).clamp(0.0, 1.0)
+            };
+            Point2::new(s0.x + dx * t, s0.y + dy * t).distance(p)
+        };
+        pt_seg(p0, q0, q1)
+            .min(pt_seg(p1, q0, q1))
+            .min(pt_seg(q0, p0, p1))
+            .min(pt_seg(q1, p0, p1))
+    };
+    for i in 0..a.len() {
+        let (p0, p1) = (a[i], a[(i + 1) % a.len()]);
+        for j in 0..b.len() {
+            let (q0, q1) = (b[j], b[(j + 1) % b.len()]);
+            if seg_dist(p0, p1, q0, q1) <= slack {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ring_contains_point(ring: &[Point2], at: Point2) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (one, other) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (one.y > at.y) != (other.y > at.y) {
+            let crossing = one.x + (at.y - one.y) / (other.y - one.y) * (other.x - one.x);
+            if crossing > at.x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 /// Make every loop run counter-clockwise seen from outside its face, the standard reading of a
