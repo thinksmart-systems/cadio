@@ -1094,3 +1094,63 @@ fn parallel_generators_stay_straight_through_the_interior_of_a_long_trace() {
         }
     }
 }
+
+#[test]
+fn a_grazing_rim_does_not_join_isolated_hits_into_a_section() {
+    let origin = Point3::default();
+    let ring = SurfaceDef::torus(origin, Vector3::new(0., 0., 1.), 6., 2.);
+    let quadrant = Domain::new(0., FRAC_PI_2, 0., TAU / 2.);
+    let tol = Tolerance::for_scale(20.);
+    // At z = 2 the torus reaches its highest circle. A vertical plane
+    // restricted to z >= 2 can meet it only at isolated points.
+    for y in [5.99995, 5.99999, 6., 6.00005] {
+        let plane = SurfaceDef::plane(Point3::new(0., y, 0.), Vector3::new(0., 1., 0.));
+        for bottom in [2., 1.9999] {
+            let patch = Domain::new(-4., -bottom, -y, y);
+            for (a, da, b, db) in [
+                (&ring, quadrant, &plane, patch),
+                (&plane, patch, &ring, quadrant),
+            ] {
+                let result = intersect_surfaces(a, da, b, db, tol).unwrap();
+                if bottom == 2. {
+                    assert!(matches!(result, SsiOutcome::Disjoint), "{result:?}");
+                } else {
+                    let arcs = branches(result);
+                    assert_eq!(arcs.len(), 1);
+                    let arc = &arcs[0].curve_3d;
+                    let r = 6. + (4. - bottom * bottom).sqrt();
+                    let reach = (r * r - y * y).sqrt();
+                    let mut ends = [arc.point_at(0.), arc.point_at(1.)];
+                    ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    assert!(ends[0].distance(Point3::new(-reach, y, bottom)) <= tol.linear());
+                    assert!(ends[1].x.abs() <= tol.linear());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_section_can_enter_and_leave_through_the_same_trim() {
+    // A narrow cap of the equator crosses the periodic seam. Both ends
+    // lie on y=1.99 but the arc between them is inside the planar trim.
+    let sphere = ball(Point3::default(), 2.);
+    let sheet = plane(Point3::default(), Vector3::new(0., 0., 1.));
+    let cap = Domain::new(1.99, 4., -2., 2.);
+    let tol = Tolerance::for_scale(4.);
+    for (a, da, b, db) in [
+        (&sphere, ball_domain(), &sheet, cap),
+        (&sheet, cap, &sphere, ball_domain()),
+    ] {
+        let arcs = branches(intersect_surfaces(a, da, b, db, tol).unwrap());
+        assert_eq!(arcs.len(), 1);
+        let arc = &arcs[0].curve_3d;
+        let half = (4. - 1.99_f64.powi(2)).sqrt();
+        let mut ends = [arc.point_at(0.), arc.point_at(1.)];
+        ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for (p, x) in ends.into_iter().zip([-half, half]) {
+            assert!(p.distance(Point3::new(x, 1.99, 0.)) < tol.linear());
+        }
+        assert!(arc.point_at(0.5).y > 1.99);
+    }
+}

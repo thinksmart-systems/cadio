@@ -84,9 +84,68 @@ pub(super) fn trace_branch(
         }
         deduped.push(*sample);
     }
+    if outside_shared_trim(&deduped, a, domain_a, b, domain_b, tolerance) {
+        deduped.clear();
+    }
     Ok(Trace {
         samples: deduped,
         closed: false,
+    })
+}
+
+/// Near a grazing trim, agreement within the distance tolerance cannot
+/// distinguish a real arc from isolated hits joined outside the patch.
+/// Discard a trail only if every interior station, refined to parameter
+/// convergence, falls beyond the same rim that holds both endpoints.
+fn outside_shared_trim(
+    samples: &[Sample],
+    a: &SurfaceDef,
+    domain_a: Domain,
+    b: &SurfaceDef,
+    domain_b: Domain,
+    tolerance: Tolerance,
+) -> bool {
+    let [first, inner @ .., last] = samples else {
+        return false;
+    };
+    let from = first.params();
+    let to = last.params();
+    (0..4).any(|i| {
+        let bound = limits(i, a, domain_a, b, domain_b);
+        if wraps(bound) {
+            return false;
+        }
+        let at = |p: Params| fold(p.get(i), bound);
+        let both = |v: f64| {
+            [from, to]
+                .iter()
+                .all(|p| (at(*p) - v).abs() <= slack(bound))
+        };
+        let low = both(bound.low);
+        if !low && !both(bound.high) {
+            return false;
+        }
+        let outside = |p| {
+            let (_, columns, sa, sb) = agreement(a, b, p);
+            let rates = parameter_rates(&sa, &sb, sa.normal.cross(sb.normal));
+            let held = fastest(&rates, columns.map(|v| v.length()));
+            correct_holding_to_boundary(a, b, p, held, tolerance).is_some_and(|q| {
+                if low {
+                    at(q) < bound.low - slack(bound)
+                } else {
+                    at(q) > bound.high + slack(bound)
+                }
+            })
+        };
+        if inner.is_empty() {
+            // For a single step, solve at its midpoint in a continuous chart.
+            let end = unwrap_against(to, from, a, b);
+            outside(Params(std::array::from_fn(|k| {
+                0.5 * (from.get(k) + end.get(k))
+            })))
+        } else {
+            inner.iter().all(|sample| outside(sample.params()))
+        }
     })
 }
 
