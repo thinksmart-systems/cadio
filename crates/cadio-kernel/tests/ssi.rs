@@ -1168,3 +1168,41 @@ fn a_section_can_enter_and_leave_through_the_same_trim() {
         assert!(arc.point_at(0.5).y > 1.99);
     }
 }
+
+#[test]
+fn shallow_sections_end_on_the_first_trim_at_each_scale() {
+    // On a horizontal slice of the ring the two radii are R ± sqrt(r²-z²).
+    // Both cut this quadrant, so the section begins and ends on the floor
+    // of the wall. Even a tiny undershoot can extend it all the way to x=0.
+    for scale in [0.125, 1., 19., 32.] {
+        let ring = SurfaceDef::torus(
+            Point3::default(),
+            Vector3::new(0., 0., 1.),
+            6. * scale,
+            2. * scale,
+        );
+        let quadrant = Domain::new(0., FRAC_PI_2, 0., TAU / 2.);
+        let tol = Tolerance::for_scale(20. * scale);
+        for (y, floor) in [(5.98, 1.9999_f64), (5.865, 1.999942), (5.934, 1.999942)] {
+            let wall = SurfaceDef::plane(Point3::new(0., y * scale, 0.), Vector3::new(0., 1., 0.));
+            let patch = Domain::new(-4. * scale, -floor * scale, -y * scale, y * scale);
+            let dr = (4. - floor * floor).sqrt();
+            let expected = [6. + dr, 6. - dr]
+                .map(|r| Point3::new(-(r * r - y * y).sqrt() * scale, y * scale, floor * scale));
+            for (a, da, b, db) in [
+                (&ring, quadrant, &wall, patch),
+                (&wall, patch, &ring, quadrant),
+            ] {
+                let arcs =
+                    branches(intersect_surfaces(a, da, b, db, tol).expect("bounded section"));
+                assert_eq!(arcs.len(), 1, "scale {scale}, offset {y}");
+                check_branch(&arcs[0], a, b, tol, 20. * scale);
+                let mut ends = [0., 1.].map(|t| arcs[0].curve_3d.point_at(t));
+                ends.sort_by(|p, q| p.x.total_cmp(&q.x));
+                for (end, want) in ends.into_iter().zip(expected) {
+                    assert!(end.distance(want) <= tol.linear(), "{end:?} vs {want:?}");
+                }
+            }
+        }
+    }
+}
