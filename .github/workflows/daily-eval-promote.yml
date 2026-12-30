@@ -387,12 +387,24 @@ jobs:
   promote:
     name: Auto-Promote Verified Beta to Stable
     needs: [prepare, eval]
-    if: ${{ needs.prepare.outputs.should_eval == 'true' && needs.eval.outputs.passed == 'true' }}
+    if: ${{ needs.prepare.outputs.should_eval == 'true' && needs.prepare.outputs.dry_run != 'true' && needs.eval.outputs.passed == 'true' }}
     uses: ./.github/workflows/promote-stable.yml
     secrets: inherit
     with:
       version: ${{ needs.prepare.outputs.next_stable_version }}
       source_beta_version: ${{ needs.prepare.outputs.beta_version }}
-      dry_run: ${{ needs.prepare.outputs.dry_run == 'true' }}
+      dry_run: false
       eval_receipt_artifact: ${{ needs.eval.outputs.receipt_artifact }}
       require_eval_receipt: true
+
+  promote-dry-run:
+    name: Validate Promotion Bundle (dry-run, no publish)
+    needs: [prepare, eval]
+    if: ${{ needs.prepare.outputs.should_eval == 'true' && needs.prepare.outputs.dry_run == 'true' }}
+    uses: ./.github/workflows/promote-stable.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.next_stable_version }}
+      source_beta_version: ${{ needs.prepare.outputs.beta_version }}
+      dry_run: true
+      require_eval_receipt: false

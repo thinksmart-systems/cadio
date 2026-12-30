@@ -189,12 +189,17 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("exact-SHA blend_lab binary missing or non-executable", daily)
         self.assertIn("CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL || 'gpt-5.4' }}", daily)
 
-        # Handoff to promote-stable.yml with require_eval_receipt: true.
+        # Real publication handoff requires passing Eval receipt and dry_run != true;
+        # dry runs exercise promote-stable.yml via a separate non-publishing job.
         self.assertRegex(
             daily,
-            r"promote:\n\s+name:.*\n\s+needs:\s*\[prepare, eval\]\n\s+if:\s*\$\{\{\s*needs\.prepare\.outputs\.should_eval == 'true' && needs\.eval\.outputs\.passed == 'true'\s*\}\}\n\s+uses:\s*\.\/\.github\/workflows\/promote-stable\.yml",
+            r"promote:\n\s+name:.*\n\s+needs:\s*\[prepare, eval\]\n\s+if:\s*\$\{\{\s*needs\.prepare\.outputs\.should_eval == 'true' && needs\.prepare\.outputs\.dry_run != 'true' && needs\.eval\.outputs\.passed == 'true'\s*\}\}\n\s+uses:\s*\.\/\.github\/workflows\/promote-stable\.yml",
         )
         self.assertIn("require_eval_receipt: true", daily)
+        self.assertRegex(
+            daily,
+            r"promote-dry-run:\n\s+name:.*\n\s+needs:\s*\[prepare, eval\]\n\s+if:\s*\$\{\{\s*needs\.prepare\.outputs\.should_eval == 'true' && needs\.prepare\.outputs\.dry_run == 'true'\s*\}\}\n\s+uses:\s*\.\/\.github\/workflows\/promote-stable\.yml[\s\S]*?dry_run:\s*true\n\s+require_eval_receipt:\s*false",
+        )
 
     def test_ci_yml_preserves_required_check_name_and_enforces_zero_work_and_fail_closed_push_diff(self):
         ci = self._assert_valid_workflow(WORKFLOW_CI)
