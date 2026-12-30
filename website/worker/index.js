@@ -11,16 +11,25 @@ const LATEST_MANIFEST_UPSTREAM = `${REPO_URL}/releases/latest/download/latest.js
 const BETA_MANIFEST_UPSTREAM = `${REPO_URL}/releases/download/beta/beta-v2.json`
 const BETA_MANIFEST_FALLBACK_UPSTREAM = `${REPO_URL}/releases/download/beta/beta.json`
 const WEB_APP_UPSTREAM_BASE = `${REPO_URL}/releases/download/web-app`
+const WEB_APP_RELEASES_DOWNLOAD_BASE = `${REPO_URL}/releases/download`
+const WEB_APP_BUNDLE_TAG_RE = /^web-app-[0-9a-f]{7,40}(?:-[0-9a-f]{8,16})?$/
 const RELEASES_URL = `${REPO_URL}/releases`
 const LANG_COOKIE = 'cadio_lang'
 const ROOT_VARY = 'Accept-Language, Cookie, User-Agent'
 const MANIFEST_STALE_RETENTION_SECONDS = 86400
 const CACHED_AT_HEADER = 'x-cadio-cached-at'
+const WEB_APP_IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 const WEB_APP_ASSETS = {
-  'cadio_app.wasm': { contentType: 'application/wasm', maxAge: 3600 },
-  'nsh.js': { contentType: 'text/javascript; charset=utf-8', maxAge: 3600 },
-  'nsh-bindgen.js': { contentType: 'text/javascript; charset=utf-8', maxAge: 3600 },
-  'web-manifest.json': { contentType: 'application/json; charset=utf-8', maxAge: 300 },
+  'cadio_app.wasm': { contentType: 'application/wasm', cacheControl: 'public, max-age=0, must-revalidate' },
+  'nsh.js': { contentType: 'text/javascript; charset=utf-8', cacheControl: 'public, max-age=0, must-revalidate' },
+  'nsh-bindgen.js': {
+    contentType: 'text/javascript; charset=utf-8',
+    cacheControl: 'public, max-age=0, must-revalidate',
+  },
+  'web-manifest.json': {
+    contentType: 'application/json; charset=utf-8',
+    cacheControl: 'public, max-age=60, must-revalidate',
+  },
 }
 
 const ANSI_BANNER = `
@@ -74,7 +83,7 @@ function withWebAppHeaders(headers) {
   return headers
 }
 
-function resolveWebAppUpstreamBase(env) {
+function resolveCustomWebAppOrigin(env) {
   const configured = typeof env?.CADIO_WEB_APP_ORIGIN === 'string' ? env.CADIO_WEB_APP_ORIGIN.trim() : ''
   if (configured) {
     try {
@@ -83,10 +92,20 @@ function resolveWebAppUpstreamBase(env) {
         return parsed.toString().replace(/\/+$/, '')
       }
     } catch {
-      /* Ignore malformed override and use default GitHub Releases web-app base. */
+      /* Ignore malformed override and use default GitHub Releases base. */
     }
   }
-  return WEB_APP_UPSTREAM_BASE
+  return null
+}
+
+function resolveWebAppUpstreamUrl(env, assetName, bundleTag) {
+  const customOrigin = resolveCustomWebAppOrigin(env)
+  if (bundleTag) {
+    return customOrigin
+      ? `${customOrigin}/v/${bundleTag}/${assetName}`
+      : `${WEB_APP_RELEASES_DOWNLOAD_BASE}/${bundleTag}/${assetName}`
+  }
+  return `${customOrigin ?? WEB_APP_UPSTREAM_BASE}/${assetName}`
 }
 
 async function serveWebApp(request, env, url) {
@@ -141,29 +160,41 @@ async function serveWebApp(request, env, url) {
   }
 
   const rel = url.pathname.slice('/app/'.length)
-  if (!Object.hasOwn(WEB_APP_ASSETS, rel)) {
+  let bundleTag = null
+  let assetName = rel
+  if (rel.startsWith('v/')) {
+    const parts = rel.slice('v/'.length).split('/')
+    if (parts.length !== 2 || !WEB_APP_BUNDLE_TAG_RE.test(parts[0]) || !Object.hasOwn(WEB_APP_ASSETS, parts[1])) {
+      return notFound()
+    }
+    bundleTag = parts[0]
+    assetName = parts[1]
+  } else if (!Object.hasOwn(WEB_APP_ASSETS, rel)) {
     return notFound()
   }
-  const { contentType, maxAge } = WEB_APP_ASSETS[rel]
+  const { contentType, cacheControl: rollingCacheControl } = WEB_APP_ASSETS[assetName]
+  const cacheControl = bundleTag ? WEB_APP_IMMUTABLE_CACHE_CONTROL : rollingCacheControl
 
-  const staticUrl = new URL(`/app/${rel}`, url.origin)
-  const assetRes = await env.ASSETS.fetch(
-    new Request(staticUrl.toString(), { method: request.method, headers: request.headers }),
-  )
-  if (assetRes.ok || assetRes.status === 304) {
-    const headers = withWebAppHeaders(new Headers(assetRes.headers))
-    headers.set('content-type', contentType)
-    headers.set('cache-control', `public, max-age=${maxAge}`)
-    headers.set('x-cadio-web-origin', 'static')
-    if (isHead || assetRes.status === 304) {
-      assetRes.body?.cancel?.()
-      return new Response(null, { status: assetRes.status, headers })
+  if (!bundleTag) {
+    const staticUrl = new URL(`/app/${assetName}`, url.origin)
+    const assetRes = await env.ASSETS.fetch(
+      new Request(staticUrl.toString(), { method: request.method, headers: request.headers }),
+    )
+    if (assetRes.ok || assetRes.status === 304) {
+      const headers = withWebAppHeaders(new Headers(assetRes.headers))
+      headers.set('content-type', contentType)
+      headers.set('cache-control', cacheControl)
+      headers.set('x-cadio-web-origin', 'static')
+      if (isHead || assetRes.status === 304) {
+        assetRes.body?.cancel?.()
+        return new Response(null, { status: assetRes.status, headers })
+      }
+      return new Response(assetRes.body, { status: assetRes.status, headers })
     }
-    return new Response(assetRes.body, { status: assetRes.status, headers })
+    assetRes.body?.cancel?.()
   }
-  assetRes.body?.cancel?.()
 
-  const upstreamUrl = `${resolveWebAppUpstreamBase(env)}/${rel}`
+  const upstreamUrl = resolveWebAppUpstreamUrl(env, assetName, bundleTag)
   let upstream
   try {
     upstream = await fetch(upstreamUrl, {
@@ -214,8 +245,9 @@ async function serveWebApp(request, env, url) {
 
   const headers = withWebAppHeaders(new Headers())
   headers.set('content-type', contentType)
-  headers.set('cache-control', `public, max-age=${maxAge}`)
+  headers.set('cache-control', cacheControl)
   headers.set('x-cadio-web-origin', 'upstream')
+  if (bundleTag) headers.set('x-cadio-web-bundle', bundleTag)
   const etag = upstream.headers.get('etag')
   if (etag) headers.set('etag', etag)
   if (!upstream.headers.has('content-encoding')) {

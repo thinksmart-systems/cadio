@@ -426,6 +426,7 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
       const wasm = await worker.fetch(new Request('https://usecad.io/app/cadio_app.wasm'), canonicalEnv, ctx)
       assert.equal(wasm.status, 200)
       assert.equal(wasm.headers.get('content-type'), 'application/wasm')
+      assert.equal(wasm.headers.get('cache-control'), 'public, max-age=0, must-revalidate')
       assert.equal(wasm.headers.get('content-length'), '8')
       assert.equal(wasm.headers.get('etag'), '"wasm-v1"')
       assert.equal(wasm.headers.get('cross-origin-opener-policy'), 'same-origin')
@@ -481,6 +482,86 @@ test('/app canonical redirect, COOP/COEP headers, static serving, and upstream C
       )
       assert.equal(post.status, 405)
       assert.equal(post.headers.get('allow'), 'GET, HEAD')
+    },
+  )
+})
+
+test('/app/v/<bundle_tag>/<asset> streams immutable versioned releases with 1-year immutable cache and rejects invalid tags', async () => {
+  const upstreamCalls = []
+  const tag = 'web-app-dc18dae01234-a1b2c3d4'
+  await withMockEnv(
+    {
+      assets: {
+        '/app/cadio_app.wasm': 'stale-static-copy',
+      },
+      fetchImpl: async (url, init) => {
+        upstreamCalls.push({ url, method: init?.method })
+        if (url === `https://github.com/thinksmart-systems/cadio/releases/download/${tag}/cadio_app.wasm`) {
+          return new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]), {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream', 'content-length': '8' },
+          })
+        }
+        if (url === `https://github.com/thinksmart-systems/cadio/releases/download/${tag}/nsh-bindgen.js`) {
+          return new Response('export function __nsh_imports() {}', { status: 200 })
+        }
+        if (url === `https://cdn.usecad.io/web-app/v/${tag}/nsh.js`) {
+          return new Response('export async function createPlayer() {}', { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    },
+    async ({ env, ctx }) => {
+      // Versioned /app/v/<bundle_tag>/ bypasses static unversioned fallback and streams immutable release.
+      const wasm = await worker.fetch(
+        new Request(`https://usecad.io/app/v/${tag}/cadio_app.wasm`),
+        env,
+        ctx,
+      )
+      assert.equal(wasm.status, 200)
+      assert.equal(wasm.headers.get('content-type'), 'application/wasm')
+      assert.equal(wasm.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+      assert.equal(wasm.headers.get('x-cadio-web-origin'), 'upstream')
+      assert.equal(wasm.headers.get('x-cadio-web-bundle'), tag)
+      assert.equal(wasm.headers.get('cross-origin-opener-policy'), 'same-origin')
+      assert.equal(wasm.headers.get('cross-origin-embedder-policy'), 'credentialless')
+      assert.equal(wasm.headers.get('cross-origin-resource-policy'), 'same-origin')
+
+      const glue = await worker.fetch(
+        new Request(`https://usecad.io/app/v/${tag}/nsh-bindgen.js`),
+        env,
+        ctx,
+      )
+      assert.equal(glue.status, 200)
+      assert.equal(glue.headers.get('content-type'), 'text/javascript; charset=utf-8')
+      assert.equal(glue.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+      assert.equal(glue.headers.get('x-cadio-web-bundle'), tag)
+
+      // Custom CADIO_WEB_APP_ORIGIN resolves versioned bundles under /v/<bundle_tag>/<asset>.
+      const customEnv = { ...env, CADIO_WEB_APP_ORIGIN: 'https://cdn.usecad.io/web-app/' }
+      const nsh = await worker.fetch(
+        new Request(`https://usecad.io/app/v/${tag}/nsh.js`),
+        customEnv,
+        ctx,
+      )
+      assert.equal(nsh.status, 200)
+      assert.equal(nsh.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+      assert.equal(nsh.headers.get('x-cadio-web-bundle'), tag)
+
+      // Reject non-web-app tags, traversal segments, extra nesting, and unlisted files with 404.
+      const callsBefore = upstreamCalls.length
+      for (const badPath of [
+        '/app/v/v0.1.0/cadio_app.wasm',
+        '/app/v/beta/cadio_app.wasm',
+        '/app/v/web-app-NOTHEX/cadio_app.wasm',
+        `/app/v/${tag}/secret.txt`,
+        `/app/v/${tag}/nested/cadio_app.wasm`,
+        '/app/v/web-app-dc18dae01234-a1b2c3d4',
+      ]) {
+        const res = await worker.fetch(new Request(`https://usecad.io${badPath}`), env, ctx)
+        assert.equal(res.status, 404, `expected 404 for ${badPath}`)
+      }
+      assert.equal(upstreamCalls.length, callsBefore)
     },
   )
 })

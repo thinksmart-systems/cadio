@@ -1,0 +1,228 @@
+name: Release Web App
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "examples/gallery/**"
+      - "fixtures/exchange/assembly-two-plates.step"
+      - "scripts/build-web-nsh.py"
+      - ".github/workflows/release-web-app.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify WebAssembly bundle without publishing rolling web-app release"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  BINARYEN_VERSION: version_133
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
+jobs:
+  build:
+    name: Build & Verify WebAssembly Workbench
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    concurrency:
+      group: release-web-app-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve release metadata and pinned wasm-bindgen version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          wasm_bindgen_version="$(python3 scripts/build-web-nsh.py --print-wasm-bindgen-version)"
+          python3 - "$wasm_bindgen_version" <<'PY'
+          import os, sys
+
+          event_name = os.environ["EVENT_NAME"]
+          ref = os.environ["REF"]
+          target_sha = os.environ["GITHUB_SHA"].strip()
+          wasm_bindgen_version = sys.argv[1].strip()
+
+          if event_name == "push":
+              should_publish = True
+          elif event_name == "workflow_dispatch":
+              should_publish = os.environ.get("INPUT_DRY_RUN", "true").lower() != "true"
+          else:
+              raise SystemExit(f"Unsupported trigger: {event_name}")
+
+          if should_publish and ref != "refs/heads/main":
+              raise SystemExit(f"Publish the rolling web-app release from main (got {ref!r}).")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"should_publish={'true' if should_publish else 'false'}\n")
+              fh.write(f"target_sha={target_sha}\n")
+              fh.write(f"short_sha={target_sha[:7]}\n")
+              fh.write(
+                  f"artifact_name=cadio-web-app-{target_sha[:7]}-{os.environ['RUN_ATTEMPT'].strip()}\n"
+              )
+              fh.write(f"wasm_bindgen_version={wasm_bindgen_version}\n")
+
+          print(
+              f"Resolved web-app build: commit={target_sha[:7]} "
+              f"wasm-bindgen={wasm_bindgen_version} should_publish={should_publish}"
+          )
+          PY
+
+      - name: Run offline web-build script tests
+        run: python3 -m unittest scripts/tests/test_web_nsh_build.py -v
+
+      - name: Set up Rust toolchain (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies and wasm-release artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-web-app-wasm32
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Prefetch Cargo dependencies
+        env:
+          CARGO_NET_OFFLINE: "false"
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --offline || cargo fetch --locked
+
+      - name: Install wasm-bindgen-cli (matched to Cargo.lock)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.meta.outputs.wasm_bindgen_version }}
+
+      - name: Verify wasm-bindgen version matches Cargo.lock
+        env:
+          EXPECTED_WASM_BINDGEN: ${{ steps.meta.outputs.wasm_bindgen_version }}
+        run: |
+          set -euo pipefail
+          actual="$(wasm-bindgen --version | awk '{print $2}')"
+          if [[ "$actual" != "$EXPECTED_WASM_BINDGEN" ]]; then
+            echo "error: wasm-bindgen version mismatch: got '$actual', expected '$EXPECTED_WASM_BINDGEN'" >&2
+            exit 1
+          fi
+          echo "Verified wasm-bindgen $actual"
+
+      - name: Install Binaryen (wasm-opt) and brotli
+        run: |
+          set -euo pipefail
+          bash scripts/tests/install-ubuntu-packages.sh brotli
+          archive="$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          url="https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o "$archive" "$url"
+          printf '%s  %s\n' "$BINARYEN_SHA256" "$archive" | sha256sum -c -
+          install_dir="$RUNNER_TEMP/binaryen"
+          mkdir -p "$install_dir"
+          tar -xzf "$archive" -C "$install_dir"
+          bin_dir="$install_dir/binaryen-${BINARYEN_VERSION}/bin"
+          test -x "$bin_dir/wasm-opt"
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          "$bin_dir/wasm-opt" --version
+          brotli --version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Build optimized WebAssembly workbench bundle
+        run: |
+          set -euo pipefail
+          python3 scripts/build-web-nsh.py \
+            --out dist/web-app \
+            --profile wasm-release \
+            --require-tools
+
+      - name: Verify WebAssembly bundle and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          python3 scripts/build-web-nsh.py \
+            --out dist/web-app \
+            --verify-only \
+            --require-wasm-opt \
+            --write-checksums
+          (cd dist/web-app && sha256sum -c SHA256SUMS.txt)
+          cat dist/web-app/SHA256SUMS.txt
+          cat dist/web-app/web-manifest.json
+
+      - name: Upload WebAssembly bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: dist/web-app/
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Publish Rolling web-app Release
+    needs: [build]
+    if: needs.build.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-web-app-publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.target_sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Download verified WebAssembly bundle artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist/web-app
+
+      - name: Stage private draft and publish rolling web-app release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.build.outputs.target_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          (cd dist/web-app && sha256sum -c SHA256SUMS.txt)
+          python3 scripts/build-web-nsh.py \
+            --out dist/web-app \
+            --publish-release \
+            --require-wasm-opt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target-sha "$TARGET_SHA" \
+            --release-tag web-app \
+            --run-url "$RUN_URL"
