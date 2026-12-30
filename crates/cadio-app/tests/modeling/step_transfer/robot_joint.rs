@@ -718,21 +718,37 @@ fn robot_joint_manufacturing_pack_covers_mass_meshes_cnc_gcode_and_a3_drawings()
             assert!(nc_text.contains("G21"));
             assert!(nc_text.contains("G83"));
             assert!(nc_text.contains("M30"));
-            // Verify central shaft bore machining through full part thickness at X0.000 Y0.000.
-            let expected_bore_peck = format!("G98 G83 X0.000 Y0.000 Z{z_bot:.3}");
+            // Verify raw Cadio kernel CAM emits central shaft bore cycles at X0.000 Y0.000 down to
+            // the bore exit plane `z_bot` (full-diameter drill-tip / H7 reamer breakthrough
+            // overtravel into under-part fixture clearance is added and verified by
+            // `scripts/robot_joint_mfg_pack.py::apply_through_hole_breakthrough`).
+            let bore_cycle_depth = |prefix: &str| -> Option<f64> {
+                nc_text.lines().find_map(|line| {
+                    let rest = line.trim().strip_prefix(prefix)?;
+                    let z_tok = rest
+                        .split_whitespace()
+                        .find_map(|tok| tok.strip_prefix('Z'))?;
+                    z_tok.parse::<f64>().ok()
+                })
+            };
+            let peck_z = bore_cycle_depth("G98 G83 X0.000 Y0.000 ").unwrap_or_else(|| {
+                panic!("{variant}/{part_id}: G-code missing central bore G83 cycle at X0 Y0:\n{nc_text}")
+            });
             assert!(
-                nc_text.contains(&expected_bore_peck),
-                "{variant}/{part_id}: G-code must machine central shaft bore ({expected_bore_peck}):\n{nc_text}"
+                peck_z <= z_bot + 1e-3,
+                "{variant}/{part_id}: central bore G83 Z={peck_z:.3} must reach at least z_bot={z_bot:.3}"
             );
             assert!(
                 nc_text.contains("T3 M06") && nc_text.contains("T4 M06"),
                 "{variant}/{part_id}: expected central-bore pilot (T3) and finish/pre-ream (T4) tool changes"
             );
             if is_h7 {
-                let expected_h7_ream = format!("G98 G81 X0.000 Y0.000 Z{z_bot:.3}");
+                let ream_z = bore_cycle_depth("G98 G81 X0.000 Y0.000 ").unwrap_or_else(|| {
+                    panic!("{variant}/{part_id}: output flange G-code missing H7 G81 finish ream at X0 Y0:\n{nc_text}")
+                });
                 assert!(
-                    nc_text.contains("T5 M06") && nc_text.contains(&expected_h7_ream),
-                    "{variant}/{part_id}: output flange G-code must include H7 finish ream pass ({expected_h7_ream})"
+                    nc_text.contains("T5 M06") && ream_z <= z_bot + 1e-3,
+                    "{variant}/{part_id}: output flange H7 G81 ream Z={ream_z:.3} must reach at least z_bot={z_bot:.3}"
                 );
             }
         }

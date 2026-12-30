@@ -102,24 +102,29 @@ plate)** to eliminate the `90°` internal ceiling overhang without support mater
 
 Each machined 6061-T6 aluminum part (`f35`, `f36`, `f37`) receives a deterministic pure-ASCII ISO
 6983 RS-274 G-code program (`G21` mm) machining all features from solid billet stock with B-Rep
-gouge-verified operations:
+gouge-verified base operations (`observe.cam_verify` `0` gouges down to `z_bot`) followed by
+tool-specific full-diameter through-hole breakthrough overtravel into under-part fixture clearance
+(`118°` twist-drill tip height `(D/2)/tan(59°) + 1.0 mm` exit margin; `+2.0 mm` lead-chamfer
+overtravel for the `T5` H7 reamer, with flute-length reach checks on every tool):
 - `T1` Ø6.0 mm flat end mill: top facing + climb outer `contour_25d`,
-- `T2` Ø5.2 mm twist drill: 4× M5 clearance bolt holes (`G83` 4.0 mm peck cycle),
-- `T3` pilot twist drill (`0.5 × bore_d`): central shaft bore pilot (`G83` at `X0.000 Y0.000`),
-- `T4` bore drill: finish clearance bore (`G83` Ø16/20 mm on `f35`, Ø14/18 mm on `f36`) or pre-ream
-  drill (`G83` Ø11.8/15.8 mm on `f37`, leaving `0.20 mm`/side reaming allowance),
+- `T2` Ø5.2 mm twist drill: 4× M5 clearance bolt holes (`G83`, `+2.562 mm` breakthrough),
+- `T3` pilot twist drill (`0.5 × bore_d`): central shaft bore pilot (`G83` at `X0.000 Y0.000`,
+  `+2.833–4.004 mm` breakthrough),
+- `T4` bore drill: finish clearance bore (`G83` Ø16/20 mm on `f35`, Ø14/18 mm on `f36`,
+  `+5.206–7.009 mm` breakthrough) or pre-ream drill (`G83` Ø11.8/15.8 mm on `f37`,
+  `+4.545–5.747 mm` breakthrough, leaving `0.20 mm`/side reaming allowance),
 - `T5` H7 chucking reamer (`f37` only): straight-feed `G81` finish ream (`1,200 RPM`, `80 mm/min`,
-  Ø12.20 mm `Standard` / Ø16.20 mm `HeavyDuty`) holding ISO 286-2 `H7` (`+0.000/+0.018 mm`) for
-  `CTQ-02`.
+  Ø12.20 mm `Standard` / Ø16.20 mm `HeavyDuty`, `+2.000 mm` lead breakthrough) holding ISO 286-2
+  `H7` (`+0.000/+0.018 mm`) for `CTQ-02`.
 
-| Config | Part | Program | File | Ops | Central Bore (`mm`) | Lines | Bytes | Cutting Length (`mm`) | Est. Cycle Time (`s`) | `observe.cam_verify` |
-| --- | --- | :---: | --- | :---: | --- | ---: | ---: | ---: | ---: | :---: |
-| `Standard` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø16.00` (pilot + finish `G83`) | `98` | `2,895` | `2,786.50` | `238.68` | **PASS** (`5/5` ops, `0` gouges) |
-| `Standard` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø14.00` (pilot + finish `G83`) | `107` | `3,418` | `3,515.55` | `316.41` | **PASS** (`5/5` ops, `0` gouges) |
-| `Standard` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø12.20 H7` (pilot + pre-ream + `T5` `G81` ream) | `99` | `2,984` | `2,182.72` | `202.61` | **PASS** (`6/6` ops, `0` gouges) |
-| `HeavyDuty` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø20.00` (pilot + finish `G83`) | `102` | `3,035` | `3,226.50` | `271.68` | **PASS** (`5/5` ops, `0` gouges) |
-| `HeavyDuty` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø18.00` (pilot + finish `G83`) | `111` | `3,562` | `4,018.19` | `356.01` | **PASS** (`5/5` ops, `0` gouges) |
-| `HeavyDuty` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø16.20 H7` (pilot + pre-ream + `T5` `G81` ream) | `103` | `3,128` | `2,582.49` | `232.59` | **PASS** (`6/6` ops, `0` gouges) |
+| Config | Part | Program | File | Ops | Central Bore (`mm`) | Min Fixture Clearance | Lines | Bytes | Base Cut Length (`mm`) | Base Cycle (`s`) | `observe.cam_verify` |
+| --- | --- | :---: | --- | :---: | --- | :---: | ---: | ---: | ---: | ---: | :---: |
+| `Standard` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø16.00` (`+5.807 mm` `G83`) | `>= 8.0 mm` | `102` | `3,248` | `2,786.50` | `238.68` | **PASS** (`5/5` ops, `0` gouges) |
+| `Standard` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø14.00` (`+5.206 mm` `G83`) | `>= 8.0 mm` | `111` | `3,768` | `3,515.55` | `316.41` | **PASS** (`5/5` ops, `0` gouges) |
+| `Standard` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø12.20 H7` (`+4.545` `G83` + `+2.000` `G81`) | `>= 7.0 mm` | `104` | `3,410` | `2,182.72` | `202.61` | **PASS** (`6/6` ops, `0` gouges) |
+| `HeavyDuty` | `f35` Mounting bracket | `O0035` | `f35_mounting_bracket.nc` | `5` | `Ø20.00` (`+7.009 mm` `G83`) | `>= 10.0 mm` | `106` | `3,392` | `3,226.50` | `271.68` | **PASS** (`5/5` ops, `0` gouges) |
+| `HeavyDuty` | `f36` Reducer housing | `O0036` | `f36_reducer_housing.nc` | `5` | `Ø18.00` (`+6.408 mm` `G83`) | `>= 9.0 mm` | `115` | `3,912` | `4,018.19` | `356.01` | **PASS** (`5/5` ops, `0` gouges) |
+| `HeavyDuty` | `f37` Output flange | `O0037` | `f37_output_flange.nc` | `6` | `Ø16.20 H7` (`+5.747` `G83` + `+2.000` `G81`) | `>= 8.0 mm` | `108` | `3,554` | `2,582.49` | `232.59` | **PASS** (`6/6` ops, `0` gouges) |
 
 **CNC DFM (`observe.lint`: `min_wall = 1.0 mm`, `min_internal_fillet = 0.5 mm`, `max_pocket_aspect_ratio = 6.0`, `tool_axes = ["z", "-z"]`)**:
 - `0` thin-wall violations (`f35` min wall `8.00 mm`, `f36` `7.40 mm`, `f37` `2.40 mm`),

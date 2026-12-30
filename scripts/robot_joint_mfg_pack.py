@@ -1166,6 +1166,180 @@ def _select_cam_faces(
     )
 
 
+def twist_drill_breakthrough_mm(
+    diameter_mm: float,
+    point_angle_deg: float = 118.0,
+    exit_margin_mm: float = 1.0,
+) -> tuple[float, float]:
+    """Return `(tip_length_mm, total_breakthrough_mm)` for full-diameter exit of a twist drill."""
+    if diameter_mm <= 0.0 or not (60.0 <= point_angle_deg < 180.0) or exit_margin_mm < 0.0:
+        raise ValueError(
+            f"invalid twist drill breakthrough parameters: d={diameter_mm}, angle={point_angle_deg}, exit={exit_margin_mm}"
+        )
+    half_angle_rad = math.radians(point_angle_deg * 0.5)
+    tip_length_mm = (diameter_mm * 0.5) / math.tan(half_angle_rad)
+    return (round(tip_length_mm, 3), round(tip_length_mm + exit_margin_mm, 3))
+
+
+def reamer_breakthrough_mm(lead_chamfer_mm: float = 1.0, exit_margin_mm: float = 1.0) -> float:
+    """Return total axial overtravel (mm) for an H7 chucking reamer lead chamfer to clear exit."""
+    if lead_chamfer_mm < 0.0 or exit_margin_mm < 0.0:
+        raise ValueError("reamer breakthrough margins must be non-negative")
+    return round(lead_chamfer_mm + exit_margin_mm, 3)
+
+
+def apply_through_hole_breakthrough(
+    gcode_text: str,
+    *,
+    z_top: float,
+    z_bot: float,
+    tool_breakthroughs: dict[int, dict[str, float]],
+) -> tuple[str, float]:
+    """Extend through-hole `G81`/`G83` Z depths below `z_bot` for full-diameter tool breakthrough.
+
+    Cadio's kernel `CamOperation::DrillCycle` currently terminates at `z_bot` (the cylindrical
+    face's `z_min`), leaving a conical drill-point restriction at the exit of solid stock. This
+    post-pass adds tool-specific tip/chamfer overtravel below `z_bot` into open under-part
+    fixture clearance and validates flute-length reach on every through-hole tool.
+    """
+    part_depth = z_top - z_bot
+    if part_depth <= 0.0:
+        raise ValueError(f"invalid part Z span [{z_bot}, {z_top}]")
+    if not tool_breakthroughs:
+        raise ValueError("tool_breakthroughs must not be empty")
+
+    max_bt = 0.0
+    for tool_num, spec in sorted(tool_breakthroughs.items()):
+        bt = float(spec["breakthrough_mm"])
+        flute = float(spec["flute_length_mm"])
+        if bt <= 0.0:
+            raise ValueError(f"T{tool_num} breakthrough_mm must be > 0 (got {bt})")
+        if part_depth + bt > flute - 1e-6:
+            raise RuntimeError(
+                f"T{tool_num} total depth with breakthrough ({part_depth + bt:.3f} mm) exceeds "
+                f"flute_length_mm ({flute:.3f} mm)"
+            )
+        max_bt = max(max_bt, bt)
+
+    # Require at least 2.0 mm clearance beneath the deepest drill tip (rounded up to whole mm).
+    min_fixture_clearance_mm = float(math.ceil(max_bt + 2.0))
+    z_word_re = re.compile(r"\bZ(-?\d+(?:\.\d+)?)\b")
+    tool_re = re.compile(r"^T(\d+)\s+M06\b")
+
+    out_lines: list[str] = []
+    current_tool: int | None = None
+    rewritten_counts: dict[int, int] = {t: 0 for t in tool_breakthroughs}
+    inserted_setup = False
+
+    for line in gcode_text.splitlines():
+        stripped = line.strip()
+        tool_match = tool_re.match(stripped)
+        if tool_match:
+            current_tool = int(tool_match.group(1))
+            out_lines.append(line)
+            if current_tool in tool_breakthroughs:
+                spec = tool_breakthroughs[current_tool]
+                bt = float(spec["breakthrough_mm"])
+                z_final = z_bot - bt
+                out_lines.append(
+                    f"(T{current_tool} THROUGH-HOLE BREAKTHROUGH: +{bt:.3f} MM "
+                    f"TO Z{z_final:.3f}; FIXTURE CLEARANCE >= {min_fixture_clearance_mm:.1f} MM)"
+                )
+            continue
+
+        if (
+            current_tool in tool_breakthroughs
+            and (stripped.startswith("G98 G83 ") or stripped.startswith("G98 G81 "))
+        ):
+            z_match = z_word_re.search(line)
+            if not z_match:
+                raise RuntimeError(f"canned cycle line missing Z coordinate: {line!r}")
+            z_orig = float(z_match.group(1))
+            if abs(z_orig - z_bot) > 1e-2:
+                raise RuntimeError(
+                    f"T{current_tool} canned cycle Z={z_orig:.3f} does not match expected "
+                    f"through-hole exit plane z_bot={z_bot:.3f}: {line!r}"
+                )
+            bt = float(tool_breakthroughs[current_tool]["breakthrough_mm"])
+            z_final = z_bot - bt
+            new_line = z_word_re.sub(f"Z{z_final:.3f}", line, count=1)
+            out_lines.append(new_line)
+            rewritten_counts[current_tool] += 1
+            continue
+
+        out_lines.append(line)
+        if not inserted_setup and stripped == "(CADIO RS-274 G-CODE)":
+            out_lines.append(
+                f"(SETUP: MOUNT BILLET ON >= {min_fixture_clearance_mm:.1f} MM PARALLELS "
+                f"OR CLEARANCE SUB-PLATE FOR THROUGH-HOLE BREAKTHROUGH)"
+            )
+            inserted_setup = True
+
+    for tool_num, count in sorted(rewritten_counts.items()):
+        if count == 0:
+            raise RuntimeError(
+                f"through-hole breakthrough pass found 0 G81/G83 cycles for T{tool_num}"
+            )
+
+    return "\n".join(out_lines) + "\n", min_fixture_clearance_mm
+
+
+def verify_through_hole_breakthrough(
+    gcode_text: str,
+    *,
+    z_bot: float,
+    expected_cycles: dict[int, dict[str, Any]],
+) -> None:
+    """Verify every through-hole G81/G83 cycle achieves full-diameter breakthrough past `z_bot`."""
+    tool_re = re.compile(r"^T(\d+)\s+M06\b")
+    x_re = re.compile(r"\bX(-?\d+(?:\.\d+)?)\b")
+    y_re = re.compile(r"\bY(-?\d+(?:\.\d+)?)\b")
+    z_re = re.compile(r"\bZ(-?\d+(?:\.\d+)?)\b")
+
+    current_tool: int | None = None
+    observed: dict[int, list[tuple[str, float, float, float]]] = {t: [] for t in expected_cycles}
+
+    for line in gcode_text.splitlines():
+        stripped = line.strip()
+        tm = tool_re.match(stripped)
+        if tm:
+            current_tool = int(tm.group(1))
+            continue
+        if stripped.startswith("G98 G83 ") or stripped.startswith("G98 G81 "):
+            cycle = "G83" if stripped.startswith("G98 G83 ") else "G81"
+            xm, ym, zm = x_re.search(line), y_re.search(line), z_re.search(line)
+            if not (xm and ym and zm):
+                raise RuntimeError(f"malformed canned cycle line: {line!r}")
+            if current_tool in observed:
+                observed[current_tool].append(
+                    (cycle, float(xm.group(1)), float(ym.group(1)), float(zm.group(1)))
+                )
+
+    for tool_num, exp in sorted(expected_cycles.items()):
+        rows = observed[tool_num]
+        if len(rows) != int(exp["count"]):
+            raise RuntimeError(
+                f"T{tool_num}: expected {exp['count']} canned cycles, found {len(rows)}"
+            )
+        min_bt = float(exp["min_breakthrough_mm"])
+        max_z_allowed = z_bot - min_bt + 1e-3
+        for cycle, x_val, y_val, z_val in rows:
+            if cycle != exp["cycle"]:
+                raise RuntimeError(
+                    f"T{tool_num}: expected {exp['cycle']} cycle, got {cycle}"
+                )
+            if z_val > max_z_allowed:
+                raise RuntimeError(
+                    f"T{tool_num}: insufficient breakthrough at ({x_val:.3f}, {y_val:.3f}): "
+                    f"Z={z_val:.3f} exceeds max allowed {z_bot - min_bt:.3f} "
+                    f"(z_bot={z_bot:.3f}, required breakthrough={min_bt:.3f} mm)"
+                )
+            if exp.get("central_bore") and (abs(x_val) > 1e-3 or abs(y_val) > 1e-3):
+                raise RuntimeError(
+                    f"T{tool_num}: central bore cycle off-center at ({x_val:.3f}, {y_val:.3f})"
+                )
+
+
 def _generate_cnc_gcode_for_part(
     *,
     cadio_bin: Path,
@@ -1221,11 +1395,22 @@ def _generate_cnc_gcode_for_part(
         "plunge_mm_min": 200.0,
     }
 
+    bolt_tip_mm, bolt_bt_mm = twist_drill_breakthrough_mm(5.2)
+    pilot_tip_mm, pilot_bt_mm = twist_drill_breakthrough_mm(pilot_dia)
+
     tool_table: list[dict[str, Any]] = [
-        {"tool_number": 1, "diameter_mm": 6.0, "kind": "flat_end_mill", "role": "Top facing & outer 2.5D contour"},
-        {"tool_number": 2, "diameter_mm": 5.2, "kind": "drill", "role": "4x M5 clearance bolt holes (G83)"},
-        {"tool_number": 3, "diameter_mm": pilot_dia, "kind": "drill", "role": f"Central bore pilot peck drill (G83, Ø{pilot_dia:.2f} mm)"},
+        {"tool_number": 1, "diameter_mm": 6.0, "kind": "flat_end_mill", "flute_length_mm": 30.0, "breakthrough_mm": 0.0, "role": "Top facing & outer 2.5D contour"},
+        {"tool_number": 2, "diameter_mm": 5.2, "kind": "drill", "flute_length_mm": 35.0, "tip_length_mm": bolt_tip_mm, "breakthrough_mm": bolt_bt_mm, "role": f"4x M5 clearance bolt holes (G83, +{bolt_bt_mm:.3f} mm breakthrough)"},
+        {"tool_number": 3, "diameter_mm": pilot_dia, "kind": "drill", "flute_length_mm": 40.0, "tip_length_mm": pilot_tip_mm, "breakthrough_mm": pilot_bt_mm, "role": f"Central bore pilot peck drill (G83, Ø{pilot_dia:.2f} mm, +{pilot_bt_mm:.3f} mm breakthrough)"},
     ]
+    tool_breakthroughs: dict[int, dict[str, float]] = {
+        2: {"breakthrough_mm": bolt_bt_mm, "flute_length_mm": 35.0, "tip_length_mm": bolt_tip_mm},
+        3: {"breakthrough_mm": pilot_bt_mm, "flute_length_mm": 40.0, "tip_length_mm": pilot_tip_mm},
+    }
+    expected_cycles: dict[int, dict[str, Any]] = {
+        2: {"cycle": "G83", "count": 4, "min_breakthrough_mm": bolt_bt_mm, "central_bore": False},
+        3: {"cycle": "G83", "count": 1, "min_breakthrough_mm": pilot_bt_mm, "central_bore": True},
+    }
 
     steps: list[dict[str, Any]] = [
         {"id": "doc.open", "params": {"path": str(source_path.resolve())}},
@@ -1318,19 +1503,49 @@ def _generate_cnc_gcode_for_part(
             "feed_mm_min": 80.0,
             "plunge_mm_min": 80.0,
         }
+        preream_tip_mm, preream_bt_mm = twist_drill_breakthrough_mm(preream_dia)
+        reamer_bt_mm = reamer_breakthrough_mm()
+        tool_breakthroughs[4] = {
+            "breakthrough_mm": preream_bt_mm,
+            "flute_length_mm": 40.0,
+            "tip_length_mm": preream_tip_mm,
+        }
+        tool_breakthroughs[5] = {
+            "breakthrough_mm": reamer_bt_mm,
+            "flute_length_mm": 40.0,
+            "tip_length_mm": 1.0,
+        }
+        expected_cycles[4] = {
+            "cycle": "G83",
+            "count": 1,
+            "min_breakthrough_mm": preream_bt_mm,
+            "central_bore": True,
+        }
+        expected_cycles[5] = {
+            "cycle": "G81",
+            "count": 1,
+            "min_breakthrough_mm": reamer_bt_mm,
+            "central_bore": True,
+        }
         tool_table.extend(
             [
                 {
                     "tool_number": 4,
                     "diameter_mm": preream_dia,
                     "kind": "drill",
-                    "role": f"Central bore pre-ream drill (G83, Ø{preream_dia:.2f} mm, 0.20 mm/side stock)",
+                    "flute_length_mm": 40.0,
+                    "tip_length_mm": preream_tip_mm,
+                    "breakthrough_mm": preream_bt_mm,
+                    "role": f"Central bore pre-ream drill (G83, Ø{preream_dia:.2f} mm, +{preream_bt_mm:.3f} mm breakthrough)",
                 },
                 {
                     "tool_number": 5,
                     "diameter_mm": central_bore_d,
                     "kind": "chucking_reamer_h7",
-                    "role": f"Central bore ISO 286-2 H7 finish reamer (G81, Ø{central_bore_d:.2f} mm +0.000/+0.018)",
+                    "flute_length_mm": 40.0,
+                    "lead_chamfer_mm": 1.0,
+                    "breakthrough_mm": reamer_bt_mm,
+                    "role": f"Central bore ISO 286-2 H7 finish reamer (G81, Ø{central_bore_d:.2f} mm +0.000/+0.018, +{reamer_bt_mm:.3f} mm lead breakthrough)",
                 },
             ]
         )
@@ -1378,12 +1593,27 @@ def _generate_cnc_gcode_for_part(
             "feed_mm_min": 140.0,
             "plunge_mm_min": 140.0,
         }
+        bore_tip_mm, bore_bt_mm = twist_drill_breakthrough_mm(central_bore_d)
+        tool_breakthroughs[4] = {
+            "breakthrough_mm": bore_bt_mm,
+            "flute_length_mm": 40.0,
+            "tip_length_mm": bore_tip_mm,
+        }
+        expected_cycles[4] = {
+            "cycle": "G83",
+            "count": 1,
+            "min_breakthrough_mm": bore_bt_mm,
+            "central_bore": True,
+        }
         tool_table.append(
             {
                 "tool_number": 4,
                 "diameter_mm": central_bore_d,
                 "kind": "drill",
-                "role": f"Central clearance bore finish drill (G83, Ø{central_bore_d:.2f} mm ISO 2768-m)",
+                "flute_length_mm": 40.0,
+                "tip_length_mm": bore_tip_mm,
+                "breakthrough_mm": bore_bt_mm,
+                "role": f"Central clearance bore finish drill (G83, Ø{central_bore_d:.2f} mm ISO 2768-m, +{bore_bt_mm:.3f} mm breakthrough)",
             }
         )
         steps.append(
@@ -1434,21 +1664,31 @@ def _generate_cnc_gcode_for_part(
         if int(entry["gouge_count"]) != 0:
             raise RuntimeError(f"non-zero gouge detected for {part.part_id}: {entry}")
 
-    gcode_text = out_nc.read_text(encoding="ascii")
+    raw_gcode = out_nc.read_text(encoding="ascii")
+    gcode_text, min_fixture_clearance_mm = apply_through_hole_breakthrough(
+        raw_gcode,
+        z_top=z_top,
+        z_bot=z_bot,
+        tool_breakthroughs=tool_breakthroughs,
+    )
+    out_nc.write_text(gcode_text, encoding="ascii")
+
     if (
         f"O{part.program_number:04d}" not in gcode_text
         or "G21" not in gcode_text
         or "M30" not in gcode_text
-        or "G98 G83 X0.000 Y0.000" not in gcode_text
     ):
         raise RuntimeError(
-            f"exported RS-274 G-code {out_nc} missing expected program or central-bore markers"
+            f"exported RS-274 G-code {out_nc} missing expected program markers"
         )
-    if is_h7_bore and ("T5 M06" not in gcode_text or "G98 G81 X0.000 Y0.000" not in gcode_text):
-        raise RuntimeError(
-            f"exported RS-274 G-code {out_nc} missing H7 finish ream pass (T5 M06 / G81 at X0 Y0)"
-        )
+    verify_through_hole_breakthrough(
+        gcode_text,
+        z_bot=z_bot,
+        expected_cycles=expected_cycles,
+    )
 
+    line_count = len(gcode_text.splitlines())
+    byte_count = out_nc.stat().st_size
     total_cycle_sec = sum(float(e["estimated_cycle_time_sec"]) for e in verify["entries"])
     total_cut_mm = sum(float(e["total_cutting_length_mm"]) for e in verify["entries"])
     return {
@@ -1457,12 +1697,14 @@ def _generate_cnc_gcode_for_part(
         "file": out_nc.name,
         "program_number": int(gcode_meta["program_number"]),
         "unit": gcode_meta["unit"],
-        "line_count": int(gcode_meta["line_count"]),
-        "bytes": int(gcode_meta["bytes"]),
+        "line_count": line_count,
+        "bytes": byte_count,
         "sha256": sha256_file(out_nc),
         "central_bore_face_id": central_bore_face_id,
         "central_bore_diameter_mm": central_bore_d,
         "h7_finish_ream_included": is_h7_bore,
+        "min_fixture_clearance_mm": min_fixture_clearance_mm,
+        "breakthrough_applied": True,
         "tool_table": tool_table,
         "all_passed": bool(verify["all_passed"]),
         "gouge_count": sum(int(e["gouge_count"]) for e in verify["entries"]),

@@ -586,10 +586,11 @@ class RobotJointMfgPackTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             mfg._select_cam_faces(without_bore, "f36")
 
-    def test_cnc_gcode_generator_schedules_central_bore_and_h7_ream_and_fails_if_missing(self) -> None:
-        """Regression test (Codex P1): _generate_cnc_gcode_for_part must schedule central-bore
-        drilling on f35/f36 and pilot + pre-ream + H7 G81 finish ream on f37, refusing any
-        G-code file that omits central-bore cycles."""
+    def test_cnc_gcode_generator_schedules_central_bore_h7_ream_and_breakthrough(self) -> None:
+        """Regression test (Codex P1 #1 & #2): _generate_cnc_gcode_for_part must schedule
+        central-bore drilling on f35/f36 and pilot + pre-ream + H7 G81 finish ream on f37,
+        carry full cutting diameters through z_bot with tool-specific breakthrough overtravel and
+        fixture clearance, and fail closed if breakthrough is missing or flute length is exceeded."""
         faces_f37 = [
             {"face_id": 224, "surface": "plane", "normal": [0.0, 0.0, -1.0], "bbox": [[-27, -27, 22], [27, 27, 22]]},
             {"face_id": 226, "surface": "plane", "normal": [0.0, 0.0, 1.0], "bbox": [[-27, -27, 32], [27, 27, 32]]},
@@ -607,15 +608,30 @@ class RobotJointMfgPackTests(unittest.TestCase):
             captured_steps.clear()
             captured_steps.extend(steps)
             out_nc = Path(steps[-1]["params"]["path"])
-            nc_lines = ["%", "O0037", "G21", "T1 M06", "T2 M06", "G98 G83 X22.000 Y0.000 Z22.000 R37.000 Q4.000 F220.0"]
+            nc_lines = [
+                "%",
+                "O0037",
+                "(CADIO RS-274 G-CODE)",
+                "G21",
+                "T1 M06",
+                "T2 M06",
+                "G98 G83 X-22.000 Y0.000 Z22.000 R37.000 Q4.000 F220.0",
+                "G98 G83 X0.000 Y-22.000 Z22.000 R37.000 Q4.000 F220.0",
+                "G98 G83 X0.000 Y22.000 Z22.000 R37.000 Q4.000 F220.0",
+                "G98 G83 X22.000 Y0.000 Z22.000 R37.000 Q4.000 F220.0",
+                "G80",
+            ]
             if emit_bore:
                 nc_lines.extend([
                     "T3 M06",
                     "G98 G83 X0.000 Y0.000 Z22.000 R37.000 Q4.000 F200.0",
+                    "G80",
                     "T4 M06",
                     "G98 G83 X0.000 Y0.000 Z22.000 R37.000 Q4.000 F160.0",
+                    "G80",
                     "T5 M06",
                     "G98 G81 X0.000 Y0.000 Z22.000 R37.000 F80.0",
+                    "G80",
                 ])
             nc_lines.extend(["M05", "M30", "%"])
             text = "\n".join(nc_lines) + "\n"
@@ -644,18 +660,21 @@ class RobotJointMfgPackTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix="cadio-cam-unit-") as td:
                 tdp = Path(td)
                 mfg.run_cadio_plan = lambda **kw: _fake_run(**kw, emit_bore=True)
+                nc_path = tdp / "f37.nc"
                 summary = mfg._generate_cnc_gcode_for_part(
                     cadio_bin=Path("/bin/true"),
                     source_path=mfg.DEFAULT_SOURCE,
                     configuration="Standard",
                     part=f37_part,
                     faces=faces_f37,
-                    out_nc=tdp / "f37.nc",
+                    out_nc=nc_path,
                     scratch_dir=tdp,
                 )
                 self.assertEqual(summary["central_bore_face_id"], 227)
                 self.assertAlmostEqual(summary["central_bore_diameter_mm"], 12.2, places=4)
                 self.assertTrue(summary["h7_finish_ream_included"])
+                self.assertTrue(summary["breakthrough_applied"])
+                self.assertGreaterEqual(summary["min_fixture_clearance_mm"], 7.0)
                 toolpath_steps = [s for s in captured_steps if s["id"] == "doc.generate_toolpath"]
                 self.assertEqual(len(toolpath_steps), 6)
                 bore_ops = [
@@ -664,6 +683,44 @@ class RobotJointMfgPackTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(bore_ops), 3)
                 self.assertNotIn("peck_depth_mm", bore_ops[-1]["params"]["operation"])
+
+                # Verify final G-code carries every tool past z_bot=22.0 by full tip/lead breakthrough.
+                nc_text = nc_path.read_text(encoding="ascii")
+                self.assertIn("SETUP: MOUNT BILLET ON >=", nc_text)
+                self.assertNotIn("Z22.000", nc_text)  # No drill/reamer stops flush at z_bot!
+                _, t2_bt = mfg.twist_drill_breakthrough_mm(5.2)
+                _, t3_bt = mfg.twist_drill_breakthrough_mm(6.1)
+                _, t4_bt = mfg.twist_drill_breakthrough_mm(11.8)
+                t5_bt = mfg.reamer_breakthrough_mm()
+                self.assertIn(f"Z{22.0 - t2_bt:.3f}", nc_text)
+                self.assertIn(f"Z{22.0 - t3_bt:.3f}", nc_text)
+                self.assertIn(f"Z{22.0 - t4_bt:.3f}", nc_text)
+                self.assertIn(f"Z{22.0 - t5_bt:.3f}", nc_text)
+
+                # Raw G-code stopping flush at z_bot=22.0 must fail breakthrough verification!
+                raw_no_bt = (
+                    "%\nO0037\nG21\nT4 M06\n"
+                    "G98 G83 X0.000 Y0.000 Z22.000 R37.000 Q4.000 F160.0\nM30\n%\n"
+                )
+                with self.assertRaises(RuntimeError):
+                    mfg.verify_through_hole_breakthrough(
+                        raw_no_bt,
+                        z_bot=22.0,
+                        expected_cycles={
+                            4: {"cycle": "G83", "count": 1, "min_breakthrough_mm": t4_bt, "central_bore": True}
+                        },
+                    )
+
+                # Tool whose depth + breakthrough exceeds flute length must fail closed!
+                with self.assertRaises(RuntimeError):
+                    mfg.apply_through_hole_breakthrough(
+                        raw_no_bt,
+                        z_top=32.0,
+                        z_bot=22.0,
+                        tool_breakthroughs={
+                            4: {"breakthrough_mm": t4_bt, "flute_length_mm": 12.0}
+                        },
+                    )
 
                 # Omitting central bore cycles from G-code must fail closed.
                 mfg.run_cadio_plan = lambda **kw: _fake_run(**kw, emit_bore=False)
