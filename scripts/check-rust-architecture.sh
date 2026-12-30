@@ -257,9 +257,9 @@ ui_gpu_crates = (
 for core_crate in core_crates:
     check_forbidden_deps(core_crate, ui_gpu_crates)
 
-# 5. Core crates stay free of cloud/network runtimes and HTTP clients (AGENTS.md).
+# 5. Core crates stay free of cloud/network runtimes, HTTP clients, and Wasm plugin engines (AGENTS.md).
 for core_crate in core_crates:
-    check_forbidden_deps(core_crate, ("reqwest", "hyper", "tokio"))
+    check_forbidden_deps(core_crate, ("reqwest", "hyper", "tokio", "wasmi", "wasmtime", "wasmer"))
 
 sys.exit(1 if failed else 0)
 PY

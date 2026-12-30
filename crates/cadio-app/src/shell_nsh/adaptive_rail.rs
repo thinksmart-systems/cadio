@@ -594,67 +594,77 @@ pub(in crate::shell_nsh) fn actions_for_selection(wb: &Workbench) -> Option<Rail
             let shell_params = json!({"command": "doc.shell", "params": {"id": id}});
             let mirror_params = json!({"id": id});
             let pattern_params = json!({"definition": id});
-            (
-                SelectionKind::Body,
-                vec![
-                    RailAction::new(
-                        "move",
-                        "Move",
-                        "G",
-                        "ui.gizmo_mode",
-                        move_params.clone(),
-                        wb.gizmo().mode == crate::manipulator::GizmoMode::Move,
-                        wb.control_available("ui.gizmo_mode", Some(&move_params)),
-                    ),
-                    RailAction::new(
-                        "fillet",
-                        "Fillet",
-                        "F",
-                        "ui.task",
-                        fillet_params.clone(),
-                        active_task_cmd == Some("doc.fillet"),
-                        wb.control_available("ui.task", Some(&fillet_params)),
-                    ),
-                    RailAction::new(
-                        "shell",
-                        "Shell",
-                        "H",
-                        "ui.task",
-                        shell_params.clone(),
-                        active_task_cmd == Some("doc.shell"),
-                        wb.control_available("ui.task", Some(&shell_params)),
-                    ),
-                    RailAction::new(
-                        "mirror",
-                        "Mirror",
-                        "",
-                        "ui.begin_mirror",
-                        mirror_params.clone(),
-                        active_typed_cmd == Some("ui.begin_mirror"),
-                        wb.control_available("ui.begin_mirror", Some(&mirror_params)),
-                    ),
-                    RailAction::new(
-                        "pattern",
-                        "Pattern",
-                        "",
-                        "ui.begin_pattern",
-                        pattern_params.clone(),
-                        active_typed_cmd == Some("ui.begin_pattern"),
-                        wb.control_available("ui.begin_pattern", Some(&pattern_params)),
-                    ),
-                    RailAction::new(
-                        "material",
-                        "Material",
-                        "",
-                        "view.material",
-                        json!({"entity": id}),
-                        false,
-                        wb.control_available("view.material", None),
-                    ),
-                    measure_action(wb, measure_active),
-                    agent_action(agent_active),
-                ],
-            )
+            let mut body_actions = Vec::with_capacity(9);
+            if session.custom_feature_owner(id).is_some() {
+                body_actions.push(RailAction::new(
+                    "custom_params",
+                    "Edit Feature",
+                    "",
+                    "system.press",
+                    json!({"name": "focus:rail:custom_params"}),
+                    wb.focus_parameters_open(),
+                    true,
+                ));
+            }
+            body_actions.extend([
+                RailAction::new(
+                    "move",
+                    "Move",
+                    "G",
+                    "ui.gizmo_mode",
+                    move_params.clone(),
+                    wb.gizmo().mode == crate::manipulator::GizmoMode::Move,
+                    wb.control_available("ui.gizmo_mode", Some(&move_params)),
+                ),
+                RailAction::new(
+                    "fillet",
+                    "Fillet",
+                    "F",
+                    "ui.task",
+                    fillet_params.clone(),
+                    active_task_cmd == Some("doc.fillet"),
+                    wb.control_available("ui.task", Some(&fillet_params)),
+                ),
+                RailAction::new(
+                    "shell",
+                    "Shell",
+                    "H",
+                    "ui.task",
+                    shell_params.clone(),
+                    active_task_cmd == Some("doc.shell"),
+                    wb.control_available("ui.task", Some(&shell_params)),
+                ),
+                RailAction::new(
+                    "mirror",
+                    "Mirror",
+                    "",
+                    "ui.begin_mirror",
+                    mirror_params.clone(),
+                    active_typed_cmd == Some("ui.begin_mirror"),
+                    wb.control_available("ui.begin_mirror", Some(&mirror_params)),
+                ),
+                RailAction::new(
+                    "pattern",
+                    "Pattern",
+                    "",
+                    "ui.begin_pattern",
+                    pattern_params.clone(),
+                    active_typed_cmd == Some("ui.begin_pattern"),
+                    wb.control_available("ui.begin_pattern", Some(&pattern_params)),
+                ),
+                RailAction::new(
+                    "material",
+                    "Material",
+                    "",
+                    "view.material",
+                    json!({"entity": id}),
+                    false,
+                    wb.control_available("view.material", None),
+                ),
+                measure_action(wb, measure_active),
+                agent_action(agent_active),
+            ]);
+            (SelectionKind::Body, body_actions)
         } else {
             return None;
         }

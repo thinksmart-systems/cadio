@@ -621,6 +621,7 @@ fn reviewed_scoped_commands() -> std::collections::BTreeSet<String> {
         "doc.import_dxf",
         "doc.import_svg",
         "doc.import_drawing",
+        "doc.register_custom_feature",
         "design.open",
         "design.add",
         "design.append",

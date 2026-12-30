@@ -35,6 +35,7 @@ mod drawing_actions;
 pub mod ely;
 mod focus;
 mod focus_create;
+mod focus_custom_feature_params;
 mod focus_dock;
 mod focus_feature_params;
 mod focus_material_popover;

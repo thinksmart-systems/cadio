@@ -1,9 +1,19 @@
-//! Custom feature application, parameter re-evaluation, and suppression on [`Session`].
+//! Custom feature application, parameter re-evaluation, suppression, and unified package host
+//! wiring (`.rs` DSL packages + optional `.wasm` compute modules + built-in Rust features)
+//! on [`Session`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use cadio_model::{CustomFeatureInstance, CustomFeatureSchema, Record, Unit};
+use cadio_model::{
+    CustomFeatureInstance, CustomFeatureParamKind, CustomFeatureSchema, Record, Unit,
+    is_valid_custom_feature_id,
+};
 use serde_json::Value;
+
+use crate::plugins::{
+    CustomFeaturePackageInfo, CustomFeaturePluginHost, PackageRuntime, PluginError,
+    WasmSandboxLimits,
+};
 
 use super::program::{ReplayLocation, replay_editable, save};
 use super::{Registry, Session};
@@ -22,19 +32,115 @@ impl Session {
         self.document.custom_features = instances;
     }
 
-    /// Read-only access to the session's registered custom features.
+    /// Read-only access to the session's compiled-in custom feature registry.
     pub fn custom_feature_registry(&self) -> &cadio_design::CustomFeatureRegistry {
         &self.custom_feature_registry
     }
 
-    /// Mutable access so callers or plugins can register additional custom features.
+    /// Mutable access so callers or tests can register additional Rust custom features.
     pub fn custom_feature_registry_mut(&mut self) -> &mut cadio_design::CustomFeatureRegistry {
         &mut self.custom_feature_registry
     }
 
-    /// Schemas of all registered custom features in deterministic `type_id` order.
+    /// Read-only access to the unified `.rs` DSL + `.wasm` custom feature package host.
+    pub fn custom_feature_plugin_host(&self) -> &CustomFeaturePluginHost {
+        &self.plugin_host
+    }
+
+    /// Mutable access to the unified `.rs` DSL + `.wasm` custom feature package host.
+    pub fn custom_feature_plugin_host_mut(&mut self) -> &mut CustomFeaturePluginHost {
+        &mut self.plugin_host
+    }
+
+    /// Register an open-source `.rs` DSL custom feature package from source text.
+    pub fn register_custom_feature_dsl(
+        &mut self,
+        source: &str,
+    ) -> Result<CustomFeaturePackageInfo, PluginError> {
+        self.plugin_host.register_dsl_source(source)
+    }
+
+    /// Register a zero-import sandboxed `.wasm` custom feature compute module from bytes.
+    pub fn register_custom_feature_wasm(
+        &mut self,
+        wasm_bytes: &[u8],
+        limits: WasmSandboxLimits,
+    ) -> Result<CustomFeaturePackageInfo, PluginError> {
+        self.plugin_host.register_wasm_bytes(wasm_bytes, limits)
+    }
+
+    /// Look up the [`CustomFeatureSchema`] for `type_id` across `.rs` DSL, `.wasm`, and built-ins.
+    pub fn custom_feature_schema(&self, type_id: &str) -> Option<CustomFeatureSchema> {
+        self.plugin_host.schema(type_id).or_else(|| {
+            self.custom_feature_registry
+                .get(type_id)
+                .map(|f| f.schema())
+        })
+    }
+
+    /// Look up the execution backend (`Dsl`, `Wasm`, or `Builtin`) for `type_id`.
+    pub fn custom_feature_runtime(&self, type_id: &str) -> Option<PackageRuntime> {
+        self.plugin_host.runtime_of(type_id).or_else(|| {
+            self.custom_feature_registry
+                .get(type_id)
+                .map(|_| PackageRuntime::Builtin)
+        })
+    }
+
+    /// Look up an explicit unit string declared by a `.rs` DSL or `.wasm` package for a parameter.
+    pub fn custom_feature_param_unit(&self, type_id: &str, param_name: &str) -> Option<String> {
+        self.plugin_host.param_unit(type_id, param_name)
+    }
+
+    /// Schemas of all registered custom features (`.rs` DSL, `.wasm`, and built-ins) in
+    /// deterministic `type_id` order.
     pub fn list_custom_feature_schemas(&self) -> Vec<CustomFeatureSchema> {
-        self.custom_feature_registry.schemas()
+        let mut by_id: BTreeMap<String, CustomFeatureSchema> = BTreeMap::new();
+        for schema in self.custom_feature_registry.schemas() {
+            by_id.insert(schema.type_id.clone(), schema);
+        }
+        for schema in self.plugin_host.schemas() {
+            by_id.insert(schema.type_id.clone(), schema);
+        }
+        by_id.into_values().collect()
+    }
+
+    /// Package summaries for all registered custom features (`.rs` DSL, `.wasm`, and built-ins)
+    /// in deterministic `type_id` order.
+    pub fn list_custom_feature_packages(&self) -> Vec<CustomFeaturePackageInfo> {
+        let mut by_id: BTreeMap<String, CustomFeaturePackageInfo> = BTreeMap::new();
+        for schema in self.custom_feature_registry.schemas() {
+            let units = schema
+                .params
+                .iter()
+                .map(|p| {
+                    let u = match p.kind {
+                        CustomFeatureParamKind::Length => "mm".to_owned(),
+                        CustomFeatureParamKind::Angle => "deg".to_owned(),
+                        _ => String::new(),
+                    };
+                    (p.name.clone(), u)
+                })
+                .collect();
+            by_id.insert(
+                schema.type_id.clone(),
+                CustomFeaturePackageInfo {
+                    type_id: schema.type_id,
+                    version: schema.version,
+                    display_name: schema.display_name,
+                    category: schema.category,
+                    runtime: PackageRuntime::Builtin,
+                    sha256: String::new(),
+                    units,
+                    limits: None,
+                    source: None,
+                },
+            );
+        }
+        for info in self.plugin_host.package_infos() {
+            by_id.insert(info.type_id.clone(), info);
+        }
+        by_id.into_values().collect()
     }
 
     /// Look up a custom feature instance by its id.
@@ -51,6 +157,23 @@ impl Session {
             .custom_features
             .iter()
             .find(|inst| inst.member_records.iter().any(|m| m == record_id))
+    }
+
+    /// Return the primary active (non-suppressed) solid output feature id for `instance_id`,
+    /// falling back to the last member feature id when all members are suppressed.
+    pub fn custom_feature_primary_output(&self, instance_id: &str) -> Option<String> {
+        let inst = self.custom_feature_by_id(instance_id)?;
+        let active = inst.member_records.iter().rev().find(|member| {
+            self.document_feature(member)
+                .is_some_and(|f| f.body.is_some() && !f.suppressed)
+        });
+        active.cloned().or_else(|| {
+            inst.member_records
+                .iter()
+                .rev()
+                .find(|member| self.document_feature(member).is_some())
+                .cloned()
+        })
     }
 
     fn next_custom_feature_id(&self) -> String {
@@ -70,6 +193,24 @@ impl Session {
         }
     }
 
+    fn lower_any_custom_feature(
+        &self,
+        type_id: &str,
+        instance_id: &str,
+        params: &Value,
+    ) -> Result<(CustomFeatureInstance, Vec<Record>), String> {
+        if !is_valid_custom_feature_id(instance_id) {
+            return Err(format!("invalid custom feature id `{instance_id}`"));
+        }
+        if self.plugin_host.contains(type_id) {
+            self.plugin_host
+                .lower(type_id, instance_id, params)
+                .map_err(|err| err.to_string())
+        } else {
+            lower_custom_feature(&self.custom_feature_registry, type_id, instance_id, params)
+        }
+    }
+
     /// Lower a registered custom feature into atomic records and apply it atomically.
     pub fn apply_custom_feature(
         &mut self,
@@ -86,8 +227,7 @@ impl Session {
             return Err(format!("custom feature id `{id}` already exists"));
         }
 
-        let (instance, lowered_records) =
-            lower_custom_feature(&self.custom_feature_registry, type_id, &id, &params)?;
+        let (instance, lowered_records) = self.lower_any_custom_feature(type_id, &id, &params)?;
 
         let mut doc = save(self);
         for rec in lowered_records {
@@ -113,6 +253,10 @@ impl Session {
             .ok_or_else(|| format!("unknown custom feature instance `{instance_id}`"))?
             .clone();
 
+        let was_selected_member = self
+            .selected_feature_id()
+            .is_some_and(|sel| existing.member_records.iter().any(|m| m == sel));
+
         let mut merged = serde_json::Map::new();
         for (k, v) in &existing.params {
             merged.insert(k.clone(), v.clone());
@@ -127,12 +271,8 @@ impl Session {
             _ => return Err("params must be a JSON object".to_owned()),
         }
 
-        let (mut updated, mut new_records) = lower_custom_feature(
-            &self.custom_feature_registry,
-            &existing.type_id,
-            instance_id,
-            &Value::Object(merged),
-        )?;
+        let (mut updated, mut new_records) =
+            self.lower_any_custom_feature(&existing.type_id, instance_id, &Value::Object(merged))?;
         updated.suppressed = existing.suppressed;
 
         let mut doc = save(self);
@@ -154,6 +294,24 @@ impl Session {
         let replayed = replay_editable(registry, &doc, ReplayLocation::of(self))
             .map_err(|err| err.to_string())?;
         self.replace_with(replayed);
+
+        // Preserve selection on the regenerated custom feature output when the previously
+        // selected member disappeared or became a boolean-consumed operand.
+        if was_selected_member {
+            let selection_ok = self.selected_feature_id().is_some_and(|sel| {
+                updated.member_records.iter().any(|m| m == sel)
+                    && self
+                        .document_feature(sel)
+                        .is_some_and(|f| !f.suppressed || updated.suppressed)
+            });
+            if !selection_ok
+                && let Some(primary) = self.custom_feature_primary_output(instance_id)
+                && let Some(pick) = self.pick_entity(&primary)
+            {
+                self.view_mut().selection_mut().hover(Some(pick));
+                self.view_mut().selection_mut().click(false);
+            }
+        }
         Ok(updated)
     }
 

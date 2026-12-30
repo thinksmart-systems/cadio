@@ -40,8 +40,10 @@ schemars.workspace = true
 serde.workspace = true
 # Command schemas declare UI field order. The native workbench retains it.
 serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic", "prefer-btree-collections", "portable-dispatch"] }
 
 [target.'cfg(unix)'.dependencies]
 alan-app-sdk = { git = "https://github.com/thinksmart-systems/alan", rev = "49327adec9757009b652f38cc822b03fed44ba18" }

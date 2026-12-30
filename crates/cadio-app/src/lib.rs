@@ -34,6 +34,7 @@ pub mod mcp;
 pub(crate) mod mcp_catalog_fallback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp_facade;
+pub mod plugins;
 pub(crate) mod refusal;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod review;

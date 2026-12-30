@@ -442,6 +442,7 @@ fn wave25_import_subassembly_cadio_step_policy_and_scoped_allowlist() {
         "doc.open",
         "doc.patch",
         "doc.recover",
+        "doc.register_custom_feature",
         "doc.save",
         "observe.review_sheet",
         "view.material",

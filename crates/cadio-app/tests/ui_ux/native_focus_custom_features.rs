@@ -1,0 +1,245 @@
+//! Behavior-driven Focus UI tests verifying the full mouse-only Custom Feature workflow for BOTH:
+//! - First-class open-source `.rs` DSL feature packages (`cadio.dsl/mounting_gusset`), and
+//! - Optional zero-import `.wasm` compute modules (`cadio.wasm/finned_heatsink`).
+//!
+//! Covers Focus Create -> One-click Insert -> Adaptive Context Rail (`Edit Feature`) -> Focus
+//! Inspector live numeric/angle/count/bool editing & inline bounds validation -> Undo / Redo.
+
+use crate::native_gestures::Mounted;
+use cadio_app::shell_nsh::state::Workbench;
+use cadio_kernel::mass;
+use serde_json::json;
+
+fn primary_cf_volume(a: &Mounted, inst_id: &str) -> f64 {
+    let wb = a.state.borrow();
+    let doc = wb.session();
+    let primary = doc
+        .custom_feature_primary_output(inst_id)
+        .expect("primary custom feature output");
+    let body = doc
+        .document_feature(&primary)
+        .and_then(|f| f.body.as_ref())
+        .expect("primary output solid");
+    mass::volume(body)
+}
+
+#[test]
+fn focus_create_insert_edit_bounds_and_undo_redo_for_dsl_package() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+
+    // 1. Open mid-left `+` Focus Create popover and confirm both `.rs` DSL & `.wasm` packages show up.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    assert!(
+        a.handle("focus:create:cf:cadio.dsl/mounting_gusset").width > 0.0,
+        "Focus Create popover must expose bundled `.rs` DSL Mounting Gusset"
+    );
+    assert!(
+        a.handle("focus:create:cf:cadio.wasm/finned_heatsink").width > 0.0,
+        "Focus Create popover must expose bundled `.wasm` Finned Heatsink"
+    );
+
+    // 2. Insert `Mounting Gusset` (`.rs` DSL package) with one click via SDK semantics.
+    let insert = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:cf:cadio.dsl/mounting_gusset", "action": "press"}]}),
+        )
+        .expect("one-click insert Mounting Gusset");
+    assert_eq!(insert["ok"], json!(true), "insert: {insert}");
+    a.frame();
+
+    // Popover auto-closes, solid is selected (showing Adaptive Context Rail with Edit Feature),
+    // and Focus Inspector (`focus:parameters_drawer` + `focus:custom_feature_params`) is open.
+    assert!(!a.has("focus:create_popover"));
+    assert!(a.has("focus:adaptive_rail"));
+    assert!(
+        a.handle("focus:rail:custom_params").width > 0.0,
+        "Adaptive Context Rail must expose `Edit Feature` for a selected custom feature solid"
+    );
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(a.has("focus:custom_feature_params"));
+    assert!(
+        a.text_count("DSL") > 0,
+        "Focus Inspector must show DSL badge"
+    );
+    assert!(
+        a.handle("focus:cf_param:base_length").width > 0.0
+            && a.handle("focus:cf_param:rib_angle").width > 0.0
+            && a.handle("focus:cf_param:bolt_count").width > 0.0
+            && a.handle("focus:cf_param:lightening_hole:toggle").width > 0.0,
+        "Focus Inspector must render length, angle, count, and bool parameters"
+    );
+
+    let vol_initial = primary_cf_volume(&a, "cf_1");
+    let rev_initial = a.state.borrow().session().revision();
+
+    // 3. Bounds validation & integer validation reject invalid inputs with zero mutation.
+    let oob = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:base_length:input", "action": "setValue", "args": ["999"]}]}),
+        )
+        .expect("sdk_act out-of-bounds input");
+    assert_eq!(
+        oob["ok"],
+        json!(false),
+        "out-of-bounds value must be rejected"
+    );
+    a.frame();
+    assert_eq!(a.state.borrow().session().revision(), rev_initial);
+    assert!((primary_cf_volume(&a, "cf_1") - vol_initial).abs() < 1e-4);
+
+    let non_int = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:bolt_count:input", "action": "setValue", "args": ["2.5"]}]}),
+        )
+        .expect("sdk_act non-integer count input");
+    assert_eq!(non_int["ok"], json!(false), "float count must be rejected");
+    assert_eq!(a.state.borrow().session().revision(), rev_initial);
+
+    // 4. Live valid edits in Focus Inspector: numeric length input, count `+` stepper, and bool toggle.
+    let edit_len = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:base_length:input", "action": "setValue", "args": ["72"]}]}),
+        )
+        .expect("edit base_length");
+    assert_eq!(edit_len["ok"], json!(true), "edit_len: {edit_len}");
+    a.frame();
+    let vol_after_len = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_after_len > vol_initial + 100.0,
+        "increasing base_length must enlarge gusset volume: {vol_initial} -> {vol_after_len}"
+    );
+
+    let inc_bolts = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:bolt_count:inc", "action": "press"}]}),
+        )
+        .expect("step bolt_count +1");
+    assert_eq!(inc_bolts["ok"], json!(true), "inc_bolts: {inc_bolts}");
+    a.frame();
+    let vol_after_bolts = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_after_bolts < vol_after_len - 10.0,
+        "adding a bolt hole must reduce gusset volume: {vol_after_len} -> {vol_after_bolts}"
+    );
+
+    let toggle_wall_hole = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:lightening_hole:toggle", "action": "press"}]}),
+        )
+        .expect("toggle lightening_hole off");
+    assert_eq!(toggle_wall_hole["ok"], json!(true));
+    a.frame();
+    let vol_after_toggle = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_after_toggle > vol_after_bolts + 10.0,
+        "disabling wall bolt hole must increase gusset volume: {vol_after_bolts} -> {vol_after_toggle}"
+    );
+    assert!(
+        a.has("focus:custom_feature_params"),
+        "Focus Inspector must remain locked onto cf_1 even when bool toggle changes member record ids"
+    );
+
+    // 5. Undo and Redo revert and reapply the latest Focus Inspector edit atomically.
+    a.call("doc.undo", json!({})).unwrap();
+    a.frame();
+    assert!(
+        (primary_cf_volume(&a, "cf_1") - vol_after_bolts).abs() < 1e-3,
+        "doc.undo must restore pre-toggle gusset volume"
+    );
+
+    a.call("doc.redo", json!({})).unwrap();
+    a.frame();
+    assert!(
+        (primary_cf_volume(&a, "cf_1") - vol_after_toggle).abs() < 1e-3,
+        "doc.redo must reapply toggled gusset volume"
+    );
+}
+
+#[test]
+fn focus_create_insert_edit_and_undo_redo_for_wasm_compute_module() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+
+    // 1. Open Focus Create and insert `Finned Heatsink` (`.wasm` sandboxed module) with one click.
+    a.click("focus:create_trigger");
+    assert!(a.has("focus:create_popover"));
+    let insert = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:cf:cadio.wasm/finned_heatsink", "action": "press"}]}),
+        )
+        .expect("one-click insert Finned Heatsink");
+    assert_eq!(insert["ok"], json!(true), "insert: {insert}");
+    a.frame();
+
+    assert!(!a.has("focus:create_popover"));
+    assert!(a.has("focus:parameters_drawer"));
+    assert!(a.has("focus:custom_feature_params"));
+    assert!(
+        a.text_count("WASM") > 0,
+        "Focus Inspector must show WASM badge"
+    );
+    assert!(a.handle("focus:cf_param:fin_count").width > 0.0);
+    assert!(a.handle("focus:cf_param:fin_taper_angle").width > 0.0);
+    assert!(a.handle("focus:cf_param:mounting_holes:toggle").width > 0.0);
+
+    // Close Focus Parameters and verify clicking `Edit Feature` in the Adaptive Context Rail reopens it.
+    a.press("focus:parameters:close").unwrap();
+    a.frame();
+    assert!(!a.has("focus:parameters_drawer"));
+    a.click("focus:rail:custom_params");
+    assert!(
+        a.has("focus:parameters_drawer") && a.has("focus:custom_feature_params"),
+        "Adaptive Rail `Edit Feature` must reopen Focus Inspector on the custom feature"
+    );
+
+    let vol_initial = primary_cf_volume(&a, "cf_1");
+
+    // 2. Edit `fin_count` via Focus Inspector numeric input and toggle `mounting_holes`.
+    let edit_fins = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:fin_count:input", "action": "setValue", "args": ["8"]}]}),
+        )
+        .expect("edit fin_count to 8");
+    assert_eq!(edit_fins["ok"], json!(true), "edit_fins: {edit_fins}");
+    a.frame();
+    let vol_more_fins = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_more_fins > vol_initial + 1000.0,
+        "increasing fin_count from 5 to 8 must enlarge heatsink volume: {vol_initial} -> {vol_more_fins}"
+    );
+
+    let toggle_holes = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:mounting_holes:toggle", "action": "press"}]}),
+        )
+        .expect("toggle mounting_holes off");
+    assert_eq!(toggle_holes["ok"], json!(true));
+    a.frame();
+    let vol_no_holes = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_no_holes > vol_more_fins + 10.0,
+        "disabling mounting_holes must increase heatsink volume: {vol_more_fins} -> {vol_no_holes}"
+    );
+
+    // 3. Undo and Redo round-trip cleanly on the Wasm custom feature.
+    a.call("doc.undo", json!({})).unwrap();
+    a.frame();
+    assert!((primary_cf_volume(&a, "cf_1") - vol_more_fins).abs() < 1e-3);
+
+    a.call("doc.undo", json!({})).unwrap();
+    a.frame();
+    assert!((primary_cf_volume(&a, "cf_1") - vol_initial).abs() < 1e-3);
+
+    a.call("doc.redo", json!({})).unwrap();
+    a.frame();
+    assert!((primary_cf_volume(&a, "cf_1") - vol_more_fins).abs() < 1e-3);
+}

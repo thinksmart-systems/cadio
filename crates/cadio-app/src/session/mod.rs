@@ -910,6 +910,7 @@ pub struct Session {
     /// trusted in this session, keyed by directory -> exact builder command string.
     trusted_design_builders: std::collections::BTreeMap<std::path::PathBuf, String>,
     custom_feature_registry: cadio_design::CustomFeatureRegistry,
+    plugin_host: crate::plugins::CustomFeaturePluginHost,
     /// The source line the last finding press landed on: file, line, and what it says.
     design_reveal: Option<(String, usize, String)>,
     /// The source text before each action this session wrote, newest last: one entry per action,

@@ -66,6 +66,7 @@ impl Session {
             design: None,
             trusted_design_builders: std::collections::BTreeMap::new(),
             custom_feature_registry: cadio_design::CustomFeatureRegistry::with_builtins(),
+            plugin_host: crate::plugins::CustomFeaturePluginHost::with_defaults(),
             design_reveal: None,
             design_history: Vec::new(),
             design_replay_note: None,
@@ -211,6 +212,8 @@ impl Session {
         copy.revision = self.revision;
         copy.path = self.path.clone();
         copy.location = self.location.clone();
+        copy.custom_feature_registry = self.custom_feature_registry.clone();
+        copy.plugin_host = self.plugin_host.clone();
         copy.brep_scope = self.brep_scope.clone();
         copy.mass_cache = self.mass_cache.clone_live();
         copy.recording = false;

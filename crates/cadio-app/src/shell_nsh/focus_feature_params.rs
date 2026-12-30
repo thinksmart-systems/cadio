@@ -7,12 +7,21 @@ use nsh_ui_sdk::{ButtonPartsConfig, InputPartsConfig, use_button_parts, use_inpu
 use serde_json::Value;
 
 use super::controls::{Window, named, pane, ui};
+use super::focus_custom_feature_params::{
+    CustomFeatureParamSnapshot, collect_custom_feature_params,
+};
 use super::focus_panels::clean_name;
 use super::state::Workbench;
 use crate::session::params::{ParamRow, feature_rows_selected};
 
 #[derive(Clone, PartialEq)]
-pub(super) struct FeatureParamSnapshot {
+pub(super) enum FeatureParamSnapshot {
+    Standard(StandardFeatureParamSnapshot),
+    CustomFeature(CustomFeatureParamSnapshot),
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct StandardFeatureParamSnapshot {
     pub id: String,
     pub title: String,
     pub unit: &'static str,
@@ -52,6 +61,9 @@ pub(super) fn collect_feature_params(
     has_doc_params: bool,
 ) -> Option<FeatureParamSnapshot> {
     let id = target_feature_id(wb, has_doc_params)?;
+    if let Some(cf) = collect_custom_feature_params(wb, &id) {
+        return Some(FeatureParamSnapshot::CustomFeature(cf));
+    }
     let doc = wb.session();
     let feature = doc.document_feature(&id)?;
     let rows = feature_rows_selected(&wb.registry, feature, doc.selected_vertical_edges(&id));
@@ -74,13 +86,15 @@ pub(super) fn collect_feature_params(
     if dimensions.is_empty() && transforms.is_empty() {
         return None;
     }
-    Some(FeatureParamSnapshot {
-        title: clean_name(&feature.name, &id),
-        id,
-        unit: doc.unit().as_str(),
-        dimensions,
-        transforms,
-    })
+    Some(FeatureParamSnapshot::Standard(
+        StandardFeatureParamSnapshot {
+            title: clean_name(&feature.name, &id),
+            id,
+            unit: doc.unit().as_str(),
+            dimensions,
+            transforms,
+        },
+    ))
 }
 
 fn step_for_feature_row(row: &ParamRow) -> f32 {
@@ -442,6 +456,12 @@ pub(super) fn section(
     show_divider_top: bool,
     transform_open: Signal<bool>,
 ) -> View {
+    let snap = match snap {
+        FeatureParamSnapshot::CustomFeature(cf) => {
+            return super::focus_custom_feature_params::section(w, cf, show_divider_top);
+        }
+        FeatureParamSnapshot::Standard(std_snap) => std_snap,
+    };
     let t = w.colors();
     let mut col = view()
         .flex()

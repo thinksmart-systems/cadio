@@ -1,0 +1,516 @@
+//! First-class open-source `.rs` DSL Custom Feature Package loader and evaluator.
+//!
+//! A `.rs` DSL feature package is a readable, diffable, Agent-editable Rust source file
+//! declaring `//! @cadio-feature` metadata and `@param` typed schema descriptors alongside
+//! standard `cadio-design` Rust DSL code. It evaluates directly through
+//! [`cadio_design::eval_rust_dsl`] with zero compile step and zero opaque binaries.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cadio_model::{Record, SourceLocation};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::abi::{
+    MAX_DSL_SOURCE_BYTES, MAX_PACKAGE_OPS, PackageParamKind, PackageParamSchema, PackageSchema,
+    PluginError, WASM_ABI_VERSION, is_allowed_package_command, scoped_id,
+};
+
+/// Validated open-source `.rs` DSL custom feature package cached in [`super::CustomFeaturePluginHost`].
+#[derive(Clone, Debug)]
+pub struct DslFeaturePackage {
+    pub schema: PackageSchema,
+    pub source: String,
+    pub sha256: String,
+}
+
+impl DslFeaturePackage {
+    /// Parse, validate metadata & parameter schema, and dry-run default evaluation of a `.rs`
+    /// custom feature package source string.
+    pub fn from_source(source: &str) -> Result<Self, PluginError> {
+        if source.len() > MAX_DSL_SOURCE_BYTES {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "DSL package source size {} bytes exceeds limit {MAX_DSL_SOURCE_BYTES} bytes",
+                source.len()
+            )));
+        }
+        let schema = parse_dsl_header_schema(source)?;
+        schema.validate()?;
+
+        let sha256 = sha256_hex(source.as_bytes());
+        let pkg = Self {
+            schema,
+            source: source.to_owned(),
+            sha256,
+        };
+
+        // Dry-run default parameters upfront so broken DSL packages refuse cleanly on registration.
+        let defaults = pkg
+            .schema
+            .to_custom_feature_schema()
+            .validate_params(&json!({}))
+            .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
+        let _ = pkg.lower("__validate__", &defaults)?;
+        Ok(pkg)
+    }
+
+    /// Substitute validated parameters into the `.rs` source, evaluate via `cadio_design`,
+    /// verify the pure-modeling command allowlist, and return scoped [`Record`] entries.
+    pub fn lower(
+        &self,
+        instance_id: &str,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<Vec<Record>, PluginError> {
+        let specialized = specialize_dsl_source(&self.source, &self.schema, params)?;
+        let evaluated = cadio_design::eval_rust_dsl(&specialized)
+            .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+
+        let mut doc = evaluated.document;
+        if doc.program.is_empty() {
+            return Err(PluginError::InvalidRecipe(
+                "DSL feature package produced zero modeling records".to_owned(),
+            ));
+        }
+        if doc.program.len() > MAX_PACKAGE_OPS {
+            return Err(PluginError::InvalidRecipe(format!(
+                "DSL feature package emitted {} records (max {MAX_PACKAGE_OPS})",
+                doc.program.len()
+            )));
+        }
+        if !doc.links.is_empty() {
+            return Err(PluginError::InvalidRecipe(
+                "DSL feature packages cannot declare external document links".to_owned(),
+            ));
+        }
+
+        // Resolve all parameter/binding expressions into concrete finite literals before scoping.
+        let _ = doc
+            .evaluate_parameters()
+            .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+        let _ = doc
+            .resolve_bindings()
+            .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+
+        // Build deterministic old_id -> `{instance_id}__{local}` rewrite map.
+        let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+        let mut used_local: BTreeSet<String> = BTreeSet::new();
+        for (idx, rec) in doc.program.iter().enumerate() {
+            if !is_allowed_package_command(&rec.command) {
+                return Err(PluginError::InvalidRecipe(format!(
+                    "disallowed command `{}` inside DSL feature package `{}`",
+                    rec.command, self.schema.type_id
+                )));
+            }
+            let base_local = rec
+                .id
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("op");
+            let mut local = base_local.to_owned();
+            if !used_local.insert(local.clone()) {
+                local = format!("{base_local}_{idx}");
+                used_local.insert(local.clone());
+            }
+            id_map.insert(rec.id.clone(), scoped_id(instance_id, &local));
+        }
+
+        let mut records = Vec::with_capacity(doc.program.len());
+        for mut rec in doc.program {
+            let new_id = id_map
+                .get(&rec.id)
+                .cloned()
+                .unwrap_or_else(|| scoped_id(instance_id, &rec.id));
+            rec.id = new_id;
+            rewrite_ids_in_value(&mut rec.params, &id_map);
+            for ids in rec.resolved.values_mut() {
+                for entry in ids.iter_mut() {
+                    if let Some(mapped) = id_map.get(entry.as_str()) {
+                        *entry = mapped.clone();
+                    }
+                }
+            }
+            rec.at = Some(SourceLocation::new(
+                format!("dsl:{}", self.schema.type_id),
+                1,
+            ));
+            records.push(rec);
+        }
+        Ok(records)
+    }
+}
+
+fn parse_dsl_header_schema(source: &str) -> Result<PackageSchema, PluginError> {
+    let mut saw_marker = false;
+    let mut type_id = None;
+    let mut version = None;
+    let mut display_name = None;
+    let mut category = None;
+    let mut summary = None;
+    let mut params = Vec::new();
+
+    for (line_idx, raw_line) in source.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        let Some(comment) = trimmed.strip_prefix("//!") else {
+            if !trimmed.is_empty() && !trimmed.starts_with("//") {
+                break;
+            }
+            continue;
+        };
+        let body = comment.trim();
+        if body.is_empty() {
+            continue;
+        }
+        if body == "@cadio-feature" {
+            saw_marker = true;
+            continue;
+        }
+        if !saw_marker {
+            continue;
+        }
+        if let Some(rest) = body.strip_prefix("@param") {
+            let param = parse_param_line(rest.trim(), line_idx + 1)?;
+            params.push(param);
+            continue;
+        }
+        if let Some((key, val)) = body.split_once(':') {
+            let key = key.trim();
+            let val = val.trim();
+            match key {
+                "type_id" => type_id = Some(val.to_owned()),
+                "version" => version = Some(val.to_owned()),
+                "display_name" => display_name = Some(val.to_owned()),
+                "category" => category = Some(val.to_owned()),
+                "summary" => summary = Some(val.to_owned()),
+                other => {
+                    return Err(PluginError::InvalidDslPackage(format!(
+                        "line {}: unknown @cadio-feature header key `{other}`",
+                        line_idx + 1
+                    )));
+                }
+            }
+        }
+    }
+
+    if !saw_marker {
+        return Err(PluginError::InvalidDslPackage(
+            "missing `//! @cadio-feature` header block at top of .rs package".to_owned(),
+        ));
+    }
+
+    let type_id = type_id
+        .ok_or_else(|| PluginError::InvalidDslPackage("missing `type_id:` in header".to_owned()))?;
+    let version = version.unwrap_or_else(|| "1.0.0".to_owned());
+    let display_name = display_name.ok_or_else(|| {
+        PluginError::InvalidDslPackage("missing `display_name:` in header".to_owned())
+    })?;
+    let category = category.unwrap_or_else(|| "custom".to_owned());
+    let summary = summary.unwrap_or_else(|| display_name.clone());
+
+    // If no explicit `@param` directives were provided, synthesize typed parameters from
+    // `#[param(range = ...)]` declarations parsed by `cadio_design::eval_rust_dsl`.
+    if params.is_empty() {
+        let probe = cadio_design::eval_rust_dsl(source)
+            .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+        for decl in probe.declared_params {
+            let kind = if decl.is_integer {
+                PackageParamKind::Count
+            } else if decl.unit == "°" {
+                PackageParamKind::Angle
+            } else {
+                PackageParamKind::Length
+            };
+            let default = if decl.is_integer {
+                json!(decl.value.round() as i64)
+            } else {
+                json!(decl.value)
+            };
+            let unit = if decl.unit.is_empty() {
+                None
+            } else if decl.unit == "°" {
+                Some("deg".to_owned())
+            } else {
+                Some(decl.unit)
+            };
+            params.push(PackageParamSchema {
+                label: title_case_param(&decl.name),
+                id: decl.name,
+                kind,
+                min: decl.range.map(|(lo, _)| lo),
+                max: decl.range.map(|(_, hi)| hi),
+                default,
+                unit,
+                description: None,
+            });
+        }
+    }
+
+    Ok(PackageSchema {
+        abi_version: WASM_ABI_VERSION,
+        type_id,
+        version,
+        display_name,
+        category,
+        summary,
+        params,
+    })
+}
+
+fn parse_param_line(line: &str, line_no: usize) -> Result<PackageParamSchema, PluginError> {
+    let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+    if parts.len() < 4 {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @param requires `id | label | kind | default=...` separated by `|`"
+        )));
+    }
+    let id = parts[0].to_owned();
+    let label = parts[1].to_owned();
+    let kind = match parts[2] {
+        "length" => PackageParamKind::Length,
+        "angle" => PackageParamKind::Angle,
+        "count" | "integer" => PackageParamKind::Count,
+        "bool" => PackageParamKind::Bool,
+        other => {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "line {line_no}: unsupported @param kind `{other}` (expected length, angle, count, or bool)"
+            )));
+        }
+    };
+
+    let mut min = None;
+    let mut max = None;
+    let mut default = None;
+    let mut unit = None;
+    let mut description = None;
+
+    for token in &parts[3..] {
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = token.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            match k {
+                "min" => {
+                    let parsed = v.parse::<f64>().map_err(|_| {
+                        PluginError::InvalidDslPackage(format!(
+                            "line {line_no}: invalid min `{v}` for `{id}`"
+                        ))
+                    })?;
+                    min = Some(parsed);
+                }
+                "max" => {
+                    let parsed = v.parse::<f64>().map_err(|_| {
+                        PluginError::InvalidDslPackage(format!(
+                            "line {line_no}: invalid max `{v}` for `{id}`"
+                        ))
+                    })?;
+                    max = Some(parsed);
+                }
+                "default" => {
+                    default = Some(parse_param_default(kind, v, &id, line_no)?);
+                }
+                "unit" => {
+                    unit = Some(v.to_owned());
+                }
+                "description" => {
+                    description = Some(v.to_owned());
+                }
+                other => {
+                    return Err(PluginError::InvalidDslPackage(format!(
+                        "line {line_no}: unknown @param attribute `{other}`"
+                    )));
+                }
+            }
+        } else if description.is_none() {
+            description = Some((*token).to_owned());
+        } else {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "line {line_no}: unexpected @param trailing segment `{token}`"
+            )));
+        }
+    }
+
+    let default = default.ok_or_else(|| {
+        PluginError::InvalidDslPackage(format!(
+            "line {line_no}: @param `{id}` is missing `default=...`"
+        ))
+    })?;
+
+    Ok(PackageParamSchema {
+        id,
+        label,
+        kind,
+        min,
+        max,
+        default,
+        unit,
+        description,
+    })
+}
+
+fn parse_param_default(
+    kind: PackageParamKind,
+    raw: &str,
+    id: &str,
+    line_no: usize,
+) -> Result<Value, PluginError> {
+    match kind {
+        PackageParamKind::Length | PackageParamKind::Angle => {
+            let v = raw.parse::<f64>().map_err(|_| {
+                PluginError::InvalidDslPackage(format!(
+                    "line {line_no}: default `{raw}` for `{id}` must be a finite number"
+                ))
+            })?;
+            if !v.is_finite() {
+                return Err(PluginError::InvalidDslPackage(format!(
+                    "line {line_no}: default for `{id}` must be finite"
+                )));
+            }
+            Ok(json!(v))
+        }
+        PackageParamKind::Count => {
+            let v = raw.parse::<i64>().map_err(|_| {
+                PluginError::InvalidDslPackage(format!(
+                    "line {line_no}: default `{raw}` for `{id}` must be an integer"
+                ))
+            })?;
+            Ok(json!(v))
+        }
+        PackageParamKind::Bool => match raw {
+            "true" => Ok(json!(true)),
+            "false" => Ok(json!(false)),
+            _ => Err(PluginError::InvalidDslPackage(format!(
+                "line {line_no}: default `{raw}` for `{id}` must be `true` or `false`"
+            ))),
+        },
+    }
+}
+
+fn specialize_dsl_source(
+    source: &str,
+    schema: &PackageSchema,
+    params: &BTreeMap<String, Value>,
+) -> Result<String, PluginError> {
+    let mut current = source.to_owned();
+    for spec in &schema.params {
+        let val = params.get(&spec.id).unwrap_or(&spec.default);
+        match spec.kind {
+            PackageParamKind::Length | PackageParamKind::Angle => {
+                let num = val.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                    PluginError::DslEvaluation(format!("parameter `{}` must be finite", spec.id))
+                })?;
+                current = cadio_design::rewrite_param_literal(&current, &spec.id, num)
+                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+            }
+            PackageParamKind::Count => {
+                let n = val.as_i64().ok_or_else(|| {
+                    PluginError::DslEvaluation(format!(
+                        "count parameter `{}` must be an integer",
+                        spec.id
+                    ))
+                })?;
+                current = cadio_design::rewrite_param_literal(&current, &spec.id, n as f64)
+                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+            }
+            PackageParamKind::Bool => {
+                let flag = val.as_bool().ok_or_else(|| {
+                    PluginError::DslEvaluation(format!(
+                        "bool parameter `{}` must be a boolean",
+                        spec.id
+                    ))
+                })?;
+                current = rewrite_bool_const(&current, &spec.id, flag)?;
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn rewrite_bool_const(source: &str, name: &str, value: bool) -> Result<String, PluginError> {
+    let mut out = Vec::new();
+    let mut replaced = false;
+    let literal = if value { "true" } else { "false" };
+
+    for line in source.lines() {
+        let code_only = line.split_once("//").map_or(line, |(head, _)| head).trim();
+        let code_no_pub = code_only.strip_prefix("pub ").map_or(code_only, str::trim);
+        let prefix = format!("const {name}");
+        if !replaced && code_no_pub.starts_with(&prefix) {
+            let after_name = &code_no_pub[prefix.len()..];
+            let valid_boundary = after_name
+                .bytes()
+                .next()
+                .is_some_and(|b| b == b':' || b.is_ascii_whitespace());
+            if valid_boundary && code_no_pub.contains("bool") && code_no_pub.ends_with(';') {
+                let indent_len = line.len() - line.trim_start().len();
+                let indent = &line[..indent_len];
+                let vis = if code_only.starts_with("pub ") {
+                    "pub "
+                } else {
+                    ""
+                };
+                out.push(format!("{indent}{vis}const {name}: bool = {literal};"));
+                replaced = true;
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+
+    if !replaced {
+        return Err(PluginError::InvalidDslPackage(format!(
+            "declared bool parameter `{name}` has no matching `const {name}: bool = ...;` in .rs source"
+        )));
+    }
+    let mut joined = out.join("\n");
+    if source.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok(joined)
+}
+
+fn rewrite_ids_in_value(value: &mut Value, id_map: &BTreeMap<String, String>) {
+    match value {
+        Value::String(s) => {
+            if let Some(mapped) = id_map.get(s.as_str()) {
+                *s = mapped.clone();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_ids_in_value(item, id_map);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                rewrite_ids_in_value(val, id_map);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn title_case_param(name: &str) -> String {
+    name.split('_')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| {
+            let mut chars = seg.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
