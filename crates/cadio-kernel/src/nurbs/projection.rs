@@ -22,13 +22,11 @@ impl<'a> TrimProjection<'a> {
             points.dedup();
             points
         };
-        let mut samples = Vec::new();
+        let us = stations(us, &surface.knots_u);
         let vs = stations(vs, &surface.knots_v);
-        for u in stations(us, &surface.knots_u) {
-            for &v in &vs {
-                samples.push((u, v, evaluate(surface, u, v).0));
-            }
-        }
+        let samples = super::projection_grid(surface, &us, &vs)
+            .map(|(u, v)| (u, v, evaluate(surface, u, v).0))
+            .collect();
         Self { surface, samples }
     }
 

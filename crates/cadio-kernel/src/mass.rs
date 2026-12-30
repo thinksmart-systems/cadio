@@ -532,9 +532,7 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, Ke
                     nurbs_volume_term(surface, origin)
                         + sign * origin.dot(vector_area(body, face)) / 3.
                 }
-                Region::Trimmed => trimmed_terms(body, face, surface)
-                    .map(|(_, term)| term)
-                    .unwrap_or(0.0),
+                Region::Trimmed => trimmed_terms(body, face, surface)?.1,
             }
         }
         SurfaceDef::Cylinder {
@@ -615,9 +613,7 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, K
             if !matches!(patch_region(body, face, surface), Region::Trimmed) {
                 nurbs_area(surface)
             } else {
-                trimmed_terms(body, face, surface)
-                    .map(|(area, _)| area)
-                    .unwrap_or(0.0)
+                trimmed_terms(body, face, surface)?.0
             }
         }
         SurfaceDef::Sphere { radius, .. } if face.is_pure_seam_loop() => {
@@ -1071,26 +1067,24 @@ fn nurbs_area(surface: &cadio_model::NurbsSurface) -> f64 {
     area
 }
 
-/// `(1/3) ∫∫ S · (S_u × S_v) du dv` over the patch's own domain.
-/// A free-form face's area and its share of the divergence integral, taken over the **trimmed**
-/// region.
-///
-/// The whole-patch quadrature is exact for a face whose loop traces its patch; it is silently wrong
-/// for one whose loop covers part of it, which is what a trimmed free-form face is. The region meshed
-/// here is the same one the tessellator draws, so the picture and the number cannot disagree.
 fn trimmed_terms(
     body: &Body,
     face: &Face,
     surface: &cadio_model::NurbsSurface,
-) -> Option<(f64, f64)> {
-    if let Some(terms) = polar::terms(body, face, surface) {
-        return Some(terms);
+) -> Result<(f64, f64), KernelError> {
+    if let Some(axis) = crate::nurbs::polar_axis(surface) {
+        return polar::terms(body, face, surface, axis).ok_or_else(|| {
+            KernelError::unsupported(
+                Capability::MassProperties,
+                "cannot integrate the boundary of a trimmed polar patch",
+            )
+        });
     }
     // Pass `face.sense` so `trimmed_patch` (specifically `patch_band`) selects the face's
     // own side of the trim, then undo `face.sense` once because `mass::volume` applies
     // `face.sense` uniformly to every `volume_term` result.
     let triangles =
-        crate::tessellate::trimmed_patch(body, face, surface, face.sense, body.tolerance).ok()?;
+        crate::tessellate::trimmed_patch(body, face, surface, face.sense, body.tolerance)?;
     let mut area = 0.0;
     let mut term = 0.0;
     for triangle in triangles {
@@ -1108,7 +1102,7 @@ fn trimmed_terms(
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,
     };
-    Some((area, sign * term))
+    Ok((area, sign * term))
 }
 
 fn patch_region(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -> Region {

@@ -157,3 +157,41 @@ fn a_large_spherical_end_keeps_its_area_and_volume_across_step() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_cut_across_both_poles_keeps_its_volume_after_step_transfer() {
+    use cadio_kernel::{Limit, capability::BooleanOperation, extrude, fuse::general_fuse, mass};
+    use cadio_model::{Profile, Tolerance, Unit};
+    use std::f64::consts::PI;
+
+    let (ball, _) = read_step(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/exchange/rational-sphere.step"
+    )))
+    .expect("rational sphere");
+    let stock = extrude(
+        &Profile::rectangle(6., 6.),
+        Limit::offset(3.),
+        Limit::offset(3.),
+        Tolerance::default(),
+    )
+    .expect("stock ends at the centre of the ball");
+    let part = general_fuse(
+        &stock,
+        &ball,
+        BooleanOperation::Intersection,
+        Tolerance::for_scale(20.),
+    )
+    .expect("cut at x = 3")
+    .body;
+    let file = scratch("hemisphere.step");
+    cadio_exchange::write_step(&file, &part, Unit::Millimetre).expect("export");
+    let (back, _) = read_step(&file).expect("strict read");
+    std::fs::remove_file(file).unwrap();
+    for body in [&back, &part] {
+        let volume = mass::try_volume(body).expect("half a sphere");
+        let area = mass::try_area(body).expect("half a sphere and one disk");
+        assert!((volume - 2.25 * PI).abs() < 1e-5, "{volume}");
+        assert!((area - 6.75 * PI).abs() < 1e-5, "{area}");
+    }
+}

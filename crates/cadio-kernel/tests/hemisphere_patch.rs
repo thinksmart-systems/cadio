@@ -494,3 +494,57 @@ fn the_spline_equator_of_a_patched_sphere_keeps_its_vector_area() {
         assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
     }
 }
+
+#[test]
+fn collapsed_rows_do_not_hide_points_near_the_pole() {
+    use cadio_kernel::nurbs::{evaluate, invert};
+    use cadio_kernel::surface_eval::SurfaceEval;
+
+    let tolerance = 1e-7;
+    for up in [true, false] {
+        let patch = hemisphere(1.5, up);
+        let surface = SurfaceDef::nurbs(patch.clone());
+        for v in [1., 0.999, 0.97] {
+            for u in [0., 0.157, 0.5, 0.997] {
+                let point = evaluate(&patch, u, v).0;
+                let (s, t) = invert(&patch, point, tolerance).expect("on the hemisphere");
+                assert!(evaluate(&patch, s, t).0.distance(point) <= tolerance);
+                let outside =
+                    cadio_model::Point3::default() + cadio_model::Vector3::from(point) * 1.001;
+                assert!(invert(&patch, outside, tolerance).is_none());
+                assert!(surface.invert(point, None, tolerance).is_some());
+                assert!(surface.invert(outside, None, tolerance).is_none());
+                let projected = surface
+                    .closest_point(outside, None, tolerance)
+                    .expect("nearest point");
+                assert!(projected.point.distance(point) <= tolerance);
+                assert!((projected.distance - 0.0015).abs() <= tolerance);
+            }
+        }
+    }
+}
+
+#[test]
+fn trim_projection_follows_a_meridian_all_the_way_to_the_pole() {
+    use cadio_kernel::nurbs::{TrimProjection, evaluate};
+    use cadio_model::{CurveDef, Point3, Vector3};
+
+    let centre = Point3::new(31., -26., 8.);
+    let patch = hemisphere_at(1.5, true, centre);
+    let meridian = CurveDef::arc_between(
+        centre,
+        Vector3::new(0., -1., 0.),
+        1.5,
+        centre + Vector3::new(1.5, 0., 0.),
+        centre + Vector3::new(0., 0., 1.5),
+        true,
+    );
+    let (gap, points) = TrimProjection::new(&patch)
+        .curve(&meridian)
+        .expect("meridian");
+    assert!(gap <= 1e-7, "gap {gap}");
+    for (i, &(u, v)) in points.iter().enumerate() {
+        let t = i as f64 / (points.len() - 1) as f64;
+        assert!(evaluate(&patch, u, v).0.distance(meridian.point_at(t)) <= 1e-7);
+    }
+}

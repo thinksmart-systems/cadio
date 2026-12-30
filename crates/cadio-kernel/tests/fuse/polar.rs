@@ -18,6 +18,63 @@ fn shared_rim_ball(centre: Point3, r: f64) -> Body {
 }
 
 #[test]
+fn a_displaced_polar_support_cannot_supply_the_missing_volume() {
+    let stock = boxed(Point3::default(), vector(6., 6., 6.));
+    let ball = shared_rim_ball(Point3::new(3., 0., 0.), 1.5);
+    let mut half = general_fuse(
+        &stock,
+        &ball,
+        BooleanOperation::Intersection,
+        Tolerance::for_scale(20.),
+    )
+    .expect("section through both poles")
+    .body;
+    let volume = 2. * PI * 1.5_f64.powi(3) / 3.;
+    let area = 3. * PI * 1.5_f64.powi(2);
+    assert!((mass::try_volume(&half).unwrap() - volume).abs() <= 1e-6);
+    assert!((mass::try_area(&half).unwrap() - area).abs() <= 1e-6);
+    for surface in &mut half.surfaces {
+        if let SurfaceDef::Nurbs(patch) = surface {
+            for point in patch.control.iter_mut().flatten() {
+                point.y += 0.01;
+            }
+        }
+    }
+    assert!(mass::try_volume(&half).is_err());
+    assert!(mass::try_area(&half).is_err());
+}
+
+#[test]
+fn polar_lens_matches_two_spherical_caps_in_both_orders() {
+    let stock = sphere_ball(Point3::default(), 3.);
+    let (s, c) = 65_f64.to_radians().sin_cos();
+    for d in [6.75_f64.sqrt() - 0.002, 6.75_f64.sqrt(), 2.7] {
+        let tool = nurbs_ball(Point3::new(d * c, d * s, 0.), 1.5);
+        let x = (d * d + 6.75) / (2. * d);
+        let (h, k) = (3. - x, 1.5 - d + x);
+        let volume = PI * (h * h * (3. - h / 3.) + k * k * (1.5 - k / 3.));
+        let area = 2. * PI * (3. * h + 1.5 * k);
+        for (a, b) in [(&stock, &tool), (&tool, &stock)] {
+            let lens = general_fuse(
+                a,
+                b,
+                BooleanOperation::Intersection,
+                Tolerance::for_scale(20.),
+            )
+            .expect("lens")
+            .body;
+            validate(&lens).unwrap();
+            let dv = mass::try_volume(&lens).unwrap() - volume;
+            let da = mass::try_area(&lens).unwrap() - area;
+            assert!(
+                dv.abs() <= 1e-6 && da.abs() <= 1e-6,
+                "d={d}, errors {dv}, {da}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_reversed_spherical_cap_subtracts_along_the_polar_axis() {
     let stock = sphere_ball(Point3::new(0., 0., 0.), 1.);
     let tool = sphere_ball(Point3::new(0., 0., 1.), 1.);
