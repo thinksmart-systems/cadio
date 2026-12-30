@@ -964,13 +964,14 @@ impl Session {
                 candidates.push(display::entity(body, &feature.id, true, feature.placement));
             }
         }
-        cadio_viewer::Pick::resolve(
+        crate::session::resolve_pick_with_section(
             &candidates,
             &cam,
             vp,
             cadio_viewer::Point2::new(x, y),
             self.view.selection.filter(),
             tolerance,
+            self.view.section.clip_plane_equation(),
         )
     }
 }

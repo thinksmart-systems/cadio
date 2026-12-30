@@ -146,13 +146,14 @@ impl Session {
             return self.streaming_pick_at(x, y, PICK_TOLERANCE);
         }
         let scene = self.scene();
-        Pick::resolve(
+        resolve_pick_with_section(
             &scene,
             &self.view.camera,
             self.view.viewport,
             cadio_viewer::Point2::new(x, y),
             self.view.selection.filter(),
             PICK_TOLERANCE,
+            self.view.section.clip_plane_equation(),
         )
     }
 
@@ -182,7 +183,7 @@ impl Session {
     ) -> Vec<Pick> {
         let resolved = Self::resolve_marquee_mode(x0, x1, mode);
         let scene = self.scene();
-        Pick::in_rect(
+        pick_rect_with_section(
             &scene,
             &self.view.camera,
             self.view.viewport,
@@ -190,6 +191,7 @@ impl Session {
             cadio_viewer::Point2::new(x1, y1),
             resolved,
             self.view.selection.filter(),
+            self.view.section.clip_plane_equation(),
         )
     }
 
@@ -401,4 +403,460 @@ pub(super) fn apply_radial_explode(scene: &mut [cadio_viewer::SceneEntity], expl
         let delta = dir * (t * (0.5 * dist + 0.35 * radius));
         translate_scene_entity(&mut scene[index], delta);
     }
+}
+
+#[inline]
+fn section_plane_active(plane: [f32; 4]) -> bool {
+    plane.iter().all(|v| v.is_finite())
+        && (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]) > 1.0e-8
+}
+
+/// Signed distance matching `scene.wgsl`: fragments with `dot(world_pos, n) + w > 0.0` are discarded.
+#[inline]
+fn section_clip_distance(point: cadio_viewer::Vec3, plane: [f32; 4]) -> f32 {
+    point.x * plane[0] + point.y * plane[1] + point.z * plane[2] + plane[3]
+}
+
+fn is_nearer_pick(candidate: &Pick, nearest: Option<&Pick>) -> bool {
+    let Some(nearest) = nearest else {
+        return true;
+    };
+    candidate
+        .depth
+        .total_cmp(&nearest.depth)
+        .then_with(|| candidate.entity.cmp(&nearest.entity))
+        .then_with(|| candidate.index.cmp(&nearest.index))
+        .is_lt()
+}
+
+fn ray_triangle_unclipped_depth(
+    origin: cadio_viewer::Vec3,
+    dir: cadio_viewer::Vec3,
+    tri: [cadio_viewer::Vec3; 3],
+    camera: &CameraState,
+    viewport: Viewport,
+    plane: [f32; 4],
+) -> Option<f32> {
+    let [v0, v1, v2] = tri;
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let pvec = dir.cross(e2);
+    let det = e1.dot(pvec);
+    if det.abs() <= 1.0e-8 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let tvec = origin - v0;
+    let u = tvec.dot(pvec) * inv_det;
+    if !(-1.0e-5..=1.0 + 1.0e-5).contains(&u) {
+        return None;
+    }
+    let qvec = tvec.cross(e1);
+    let v = dir.dot(qvec) * inv_det;
+    if v < -1.0e-5 || u + v > 1.0 + 1.0e-5 {
+        return None;
+    }
+    let t = e2.dot(qvec) * inv_det;
+    if !t.is_finite() {
+        return None;
+    }
+    let hit = origin + dir * t;
+    if section_clip_distance(hit, plane) > 0.0 {
+        return None;
+    }
+    let projected = camera.project(hit, viewport)?;
+    if camera.projection() == cadio_viewer::Projection::Perspective {
+        let near = (camera.distance() * 0.01).max(1.0e-4);
+        let far = (camera.distance() * 100.0).max(near * 10.0);
+        if projected.depth < near || projected.depth > far {
+            return None;
+        }
+    }
+    Some(projected.depth)
+}
+
+fn clip_segment_against_plane(
+    a: cadio_viewer::Vec3,
+    b: cadio_viewer::Vec3,
+    plane: [f32; 4],
+) -> Option<(cadio_viewer::Vec3, cadio_viewer::Vec3)> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let da = section_clip_distance(a, plane);
+    let db = section_clip_distance(b, plane);
+    if da > 0.0 && db > 0.0 {
+        return None;
+    }
+    if da <= 0.0 && db <= 0.0 {
+        return Some((a, b));
+    }
+    let denom = da - db;
+    if denom.abs() <= 1.0e-12 {
+        return None;
+    }
+    let t = (da / denom).clamp(0.0, 1.0);
+    let crossing = a + (b - a) * t;
+    if da > 0.0 {
+        Some((crossing, b))
+    } else {
+        Some((a, crossing))
+    }
+}
+
+fn clip_polygon_against_plane(
+    ring: &[cadio_viewer::Vec3],
+    plane: [f32; 4],
+) -> Vec<cadio_viewer::Vec3> {
+    if ring.len() < 3 || !ring.iter().all(|point| point.is_finite()) {
+        return Vec::new();
+    }
+    let Some(&last) = ring.last() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(ring.len() + 1);
+    let mut prev = last;
+    let mut prev_dist = section_clip_distance(prev, plane);
+    for &curr in ring {
+        let curr_dist = section_clip_distance(curr, plane);
+        let prev_in = prev_dist <= 0.0;
+        let curr_in = curr_dist <= 0.0;
+        if prev_in != curr_in {
+            let denom = prev_dist - curr_dist;
+            if denom.abs() > 1.0e-12 {
+                let t = (prev_dist / denom).clamp(0.0, 1.0);
+                out.push(prev + (curr - prev) * t);
+            }
+        }
+        if curr_in {
+            out.push(curr);
+        }
+        prev = curr;
+        prev_dist = curr_dist;
+    }
+    if out.len() >= 3 { out } else { Vec::new() }
+}
+
+/// Resolve the nearest visible face or edge under `at`, honoring an active live section clipping
+/// plane identically to the GPU ID pass (`dot(world_pos, plane.xyz) + plane.w > 0` discarded,
+/// double-sided faces so exposed interior geometry is pickable).
+pub(crate) fn resolve_pick_with_section(
+    scene: &[cadio_viewer::SceneEntity],
+    camera: &CameraState,
+    viewport: Viewport,
+    at: cadio_viewer::Point2,
+    filter: PickFilter,
+    tolerance: f32,
+    section_plane: [f32; 4],
+) -> Option<Pick> {
+    if !section_plane_active(section_plane) {
+        return Pick::resolve(scene, camera, viewport, at, filter, tolerance);
+    }
+    camera.view_projection(viewport)?;
+    if filter.allows(cadio_viewer::PickKind::Face)
+        && let Some((origin, dir)) = camera.ray(at, viewport)
+    {
+        let mut nearest: Option<Pick> = None;
+        for entity in scene.iter().filter(|entity| entity.visible) {
+            for (piece, ring) in entity.faces.iter().enumerate() {
+                if ring.len() < 3
+                    || !ring.iter().all(|point| point.is_finite())
+                    || ring
+                        .iter()
+                        .all(|point| section_clip_distance(*point, section_plane) > 0.0)
+                {
+                    continue;
+                }
+                let owner = entity.face_owners.get(piece).copied().unwrap_or(piece);
+                for index in 1..ring.len() - 1 {
+                    if let Some(depth) = ray_triangle_unclipped_depth(
+                        origin,
+                        dir,
+                        [ring[0], ring[index], ring[index + 1]],
+                        camera,
+                        viewport,
+                        section_plane,
+                    ) {
+                        let candidate = Pick {
+                            entity: entity.id.clone(),
+                            kind: cadio_viewer::PickKind::Face,
+                            index: owner,
+                            depth,
+                        };
+                        if is_nearer_pick(&candidate, nearest.as_ref()) {
+                            nearest = Some(candidate);
+                        }
+                    }
+                }
+            }
+            for (band_idx, band) in entity.bands.iter().enumerate() {
+                let owner = entity
+                    .band_owners
+                    .get(band_idx)
+                    .copied()
+                    .unwrap_or(band_idx);
+                for quad in band.quads(camera, viewport) {
+                    if quad.len() < 4
+                        || !quad.iter().all(|point| point.is_finite())
+                        || quad
+                            .iter()
+                            .all(|point| section_clip_distance(*point, section_plane) > 0.0)
+                    {
+                        continue;
+                    }
+                    for tri in [[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]] {
+                        if let Some(depth) = ray_triangle_unclipped_depth(
+                            origin,
+                            dir,
+                            tri,
+                            camera,
+                            viewport,
+                            section_plane,
+                        ) {
+                            let candidate = Pick {
+                                entity: entity.id.clone(),
+                                kind: cadio_viewer::PickKind::Face,
+                                index: owner,
+                                depth,
+                            };
+                            if is_nearer_pick(&candidate, nearest.as_ref()) {
+                                nearest = Some(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if nearest.is_some() {
+            return nearest;
+        }
+    }
+
+    if !filter.allows(cadio_viewer::PickKind::Edge) || tolerance < 0.0 {
+        return None;
+    }
+    let mut nearest: Option<Pick> = None;
+    for entity in scene.iter().filter(|entity| entity.visible) {
+        for (edge_index, curve) in entity.edges.iter().enumerate() {
+            let world = curve.sampled(camera, viewport);
+            for segment in world.windows(2) {
+                let Some((ca, cb)) =
+                    clip_segment_against_plane(segment[0], segment[1], section_plane)
+                else {
+                    continue;
+                };
+                let (Some(pa), Some(pb)) =
+                    (camera.project(ca, viewport), camera.project(cb, viewport))
+                else {
+                    continue;
+                };
+                let dx = pb.screen.x - pa.screen.x;
+                let dy = pb.screen.y - pa.screen.y;
+                let len_sq = dx * dx + dy * dy;
+                let s = if len_sq <= 1.0e-12 {
+                    0.0
+                } else {
+                    (((at.x - pa.screen.x) * dx + (at.y - pa.screen.y) * dy) / len_sq)
+                        .clamp(0.0, 1.0)
+                };
+                let qx = pa.screen.x + dx * s;
+                let qy = pa.screen.y + dy * s;
+                let dist = ((at.x - qx).powi(2) + (at.y - qy).powi(2)).sqrt();
+                if dist <= tolerance {
+                    let candidate = Pick {
+                        entity: entity.id.clone(),
+                        kind: cadio_viewer::PickKind::Edge,
+                        index: edge_index,
+                        depth: pa.depth + (pb.depth - pa.depth) * s,
+                    };
+                    if is_nearer_pick(&candidate, nearest.as_ref()) {
+                        nearest = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    nearest
+}
+
+fn segment_hits_rect_2d(
+    a: cadio_viewer::Point2,
+    b: cadio_viewer::Point2,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> bool {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, a.x - min_x),
+        (dx, max_x - a.x),
+        (-dy, a.y - min_y),
+        (dy, max_y - a.y),
+    ] {
+        if p.abs() <= f32::EPSILON {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 <= t1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_rect_with_section(
+    scene: &[cadio_viewer::SceneEntity],
+    camera: &CameraState,
+    viewport: Viewport,
+    from: cadio_viewer::Point2,
+    to: cadio_viewer::Point2,
+    mode: cadio_viewer::MarqueeMode,
+    filter: PickFilter,
+    section_plane: [f32; 4],
+) -> Vec<Pick> {
+    if !section_plane_active(section_plane) {
+        return Pick::in_rect(scene, camera, viewport, from, to, mode, filter);
+    }
+    if camera.view_projection(viewport).is_none()
+        || !from.x.is_finite()
+        || !from.y.is_finite()
+        || !to.x.is_finite()
+        || !to.y.is_finite()
+    {
+        return Vec::new();
+    }
+    let mut hits = if filter.allows(cadio_viewer::PickKind::Face) {
+        let clipped_scene: Vec<cadio_viewer::SceneEntity> = scene
+            .iter()
+            .filter(|entity| entity.visible)
+            .map(|entity| {
+                let mut faces = Vec::new();
+                let mut face_owners = Vec::new();
+                for (piece, ring) in entity.faces.iter().enumerate() {
+                    let clipped = clip_polygon_against_plane(ring, section_plane);
+                    if clipped.len() >= 3 {
+                        faces.push(clipped);
+                        face_owners.push(entity.face_owners.get(piece).copied().unwrap_or(piece));
+                    }
+                }
+                for (band_idx, band) in entity.bands.iter().enumerate() {
+                    let owner = entity
+                        .band_owners
+                        .get(band_idx)
+                        .copied()
+                        .unwrap_or(band_idx);
+                    for quad in band.quads(camera, viewport) {
+                        let clipped = clip_polygon_against_plane(&quad, section_plane);
+                        if clipped.len() >= 3 {
+                            faces.push(clipped);
+                            face_owners.push(owner);
+                        }
+                    }
+                }
+                cadio_viewer::SceneEntity {
+                    id: entity.id.clone(),
+                    visible: entity.visible,
+                    emphasis: entity.emphasis,
+                    closed: entity.closed,
+                    faces,
+                    face_owners,
+                    face_normals: Vec::new(),
+                    face_axes: Vec::new(),
+                    edges: Vec::new(),
+                    bands: Vec::new(),
+                    band_owners: Vec::new(),
+                    edge_owners: Vec::new(),
+                }
+            })
+            .collect();
+        Pick::in_rect(
+            &clipped_scene,
+            camera,
+            viewport,
+            from,
+            to,
+            mode,
+            PickFilter::Faces,
+        )
+    } else {
+        Vec::new()
+    };
+
+    if hits.is_empty() && filter.allows(cadio_viewer::PickKind::Edge) {
+        let min_x = from.x.min(to.x);
+        let max_x = from.x.max(to.x);
+        let min_y = from.y.min(to.y);
+        let max_y = from.y.max(to.y);
+        let in_box =
+            |p: cadio_viewer::Point2| p.x >= min_x && p.x <= max_x && p.y >= min_y && p.y <= max_y;
+        for entity in scene.iter().filter(|entity| entity.visible) {
+            for (edge_index, curve) in entity.edges.iter().enumerate() {
+                let world = curve.sampled(camera, viewport);
+                let mut depth_sum = 0.0_f32;
+                let mut seg_count = 0usize;
+                let mut all_inside = true;
+                let mut any_crossing = false;
+                for segment in world.windows(2) {
+                    let Some((ca, cb)) =
+                        clip_segment_against_plane(segment[0], segment[1], section_plane)
+                    else {
+                        continue;
+                    };
+                    let (Some(pa), Some(pb)) =
+                        (camera.project(ca, viewport), camera.project(cb, viewport))
+                    else {
+                        all_inside = false;
+                        continue;
+                    };
+                    seg_count += 1;
+                    depth_sum += 0.5 * (pa.depth + pb.depth);
+                    if !in_box(pa.screen) || !in_box(pb.screen) {
+                        all_inside = false;
+                    }
+                    if in_box(pa.screen)
+                        || in_box(pb.screen)
+                        || segment_hits_rect_2d(pa.screen, pb.screen, min_x, min_y, max_x, max_y)
+                    {
+                        any_crossing = true;
+                    }
+                }
+                let matched = seg_count > 0
+                    && match mode {
+                        cadio_viewer::MarqueeMode::Window => all_inside,
+                        cadio_viewer::MarqueeMode::Crossing => any_crossing,
+                    };
+                if matched {
+                    hits.push(Pick {
+                        entity: entity.id.clone(),
+                        kind: cadio_viewer::PickKind::Edge,
+                        index: edge_index,
+                        depth: depth_sum / seg_count as f32,
+                    });
+                }
+            }
+        }
+        hits.sort_by(|left, right| {
+            left.entity
+                .cmp(&right.entity)
+                .then_with(|| left.index.cmp(&right.index))
+        });
+        hits.dedup_by(|left, right| left.same_geometry(right));
+    }
+    hits
 }

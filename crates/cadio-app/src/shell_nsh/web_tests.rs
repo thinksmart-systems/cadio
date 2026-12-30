@@ -903,3 +903,176 @@ fn browser_gltf_export_deduplicates_meshes_across_repeated_occurrences() {
     );
     assert!(nodes.iter().all(|node| node["mesh"].as_u64() == Some(0)));
 }
+
+#[test]
+fn browser_section_clip_picking_ignores_clipped_faces_and_selects_exposed_geometry() {
+    let mut wb = Workbench::new();
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 20.0, "height": 20.0, "above": 10.0, "below": 10.0, "name": "Cube" }),
+    )
+    .expect("create Cube spanning z in [-10, 10]");
+    wb.session_mut().view_mut().set_viewport(800.0, 600.0);
+    wb.session_mut().view_mut().camera_mut().set_z_up(true);
+    wb.call("view.named", json!({ "name": "top" }))
+        .expect("frame from +Z looking down -Z");
+
+    let center = wb
+        .session()
+        .view()
+        .camera()
+        .project(
+            cadio_viewer::Vec3::new(0.0, 0.0, 0.0),
+            wb.session().view().viewport(),
+        )
+        .expect("project cube center")
+        .screen;
+
+    // Without section clipping, clicking the center selects the top face (z = +10).
+    wb.call(
+        "select.at",
+        json!({ "x": center.x, "y": center.y, "additive": false }),
+    )
+    .expect("unclipped select.at");
+    let unclipped_pick = wb
+        .session()
+        .view()
+        .selection()
+        .picks()
+        .first()
+        .cloned()
+        .expect("unclipped click must pick top face");
+    let top_frame = wb
+        .session()
+        .selected_planar_face(None)
+        .expect("top face planar frame");
+    assert!(
+        top_frame.centroid.z > 9.0,
+        "unclipped pick from +Z must hit z=+10 face (got z={})",
+        top_frame.centroid.z
+    );
+
+    // Enable live section clipping at Z = 0 (discards z > 0, keeping z <= 0).
+    wb.call(
+        "view.section",
+        json!({ "enabled": true, "axis": "z", "offset": 0.0, "flip": false }),
+    )
+    .expect("enable Z=0 section clip");
+
+    // Hover and click at the exact same screen point must ignore the clipped top face (z = +10)
+    // and resolve the exposed interior bottom face (z = -10).
+    wb.call("select.hover", json!({ "x": center.x, "y": center.y }))
+        .expect("clipped select.hover");
+    let hovered = wb
+        .session()
+        .view()
+        .selection()
+        .preselect()
+        .cloned()
+        .expect("clipped hover must preselect exposed interior face");
+    assert_ne!(
+        hovered.index, unclipped_pick.index,
+        "clipped hover must not preselect the clipped-away top face"
+    );
+
+    wb.call(
+        "select.at",
+        json!({ "x": center.x, "y": center.y, "additive": false }),
+    )
+    .expect("clipped select.at");
+    let clipped_pick = wb
+        .session()
+        .view()
+        .selection()
+        .picks()
+        .first()
+        .cloned()
+        .expect("clipped click must pick exposed bottom face");
+    assert_ne!(
+        clipped_pick.index, unclipped_pick.index,
+        "clipped select.at must not select the clipped-away top face"
+    );
+    let bottom_frame = wb
+        .session()
+        .selected_planar_face(None)
+        .expect("exposed bottom face planar frame");
+    assert!(
+        bottom_frame.centroid.z < -9.0,
+        "clipped pick from +Z must hit exposed z=-10 face (got z={})",
+        bottom_frame.centroid.z
+    );
+
+    // Shifting the section plane below the entire cube (offset = -20 -> clips z > -20) removes
+    // every face and edge under the pointer; both click and marquee selection must return empty.
+    wb.call(
+        "view.section",
+        json!({ "enabled": true, "axis": "z", "offset": -20.0, "flip": false }),
+    )
+    .expect("clip entire cube");
+    wb.call(
+        "select.at",
+        json!({ "x": center.x, "y": center.y, "additive": false }),
+    )
+    .expect("fully clipped select.at");
+    assert!(
+        wb.session().view().selection().picks().is_empty(),
+        "fully clipped geometry must produce no pick"
+    );
+    assert!(
+        wb.session()
+            .pick_rect(
+                0.0,
+                0.0,
+                800.0,
+                600.0,
+                Some(cadio_viewer::MarqueeMode::Crossing)
+            )
+            .is_empty(),
+        "marquee selection must not match fully clipped geometry"
+    );
+
+    // Edge picking under an oblique view with Z = 0 clipping must ignore edges at z = +10 while
+    // keeping edges at z = -10.
+    wb.call(
+        "view.section",
+        json!({ "enabled": true, "axis": "z", "offset": 0.0, "flip": false }),
+    )
+    .expect("restore Z=0 clip");
+    wb.call("view.named", json!({ "name": "iso" }))
+        .expect("switch to isometric view");
+    wb.call("select.filter", json!({ "filter": "edges" }))
+        .expect("restrict picking to edges");
+    let vp = wb.session().view().viewport();
+    let cam = *wb.session().view().camera();
+    let top_edge_mid = [
+        cadio_viewer::Vec3::new(0.0, 10.0, 10.0),
+        cadio_viewer::Vec3::new(0.0, -10.0, 10.0),
+        cadio_viewer::Vec3::new(10.0, 0.0, 10.0),
+        cadio_viewer::Vec3::new(-10.0, 0.0, 10.0),
+    ]
+    .into_iter()
+    .map(|p| cam.project(p, vp).expect("project top edge").screen)
+    .min_by(|a, b| a.y.total_cmp(&b.y))
+    .expect("topmost clipped edge midpoint");
+    let bottom_edge_mid = [
+        cadio_viewer::Vec3::new(0.0, 10.0, -10.0),
+        cadio_viewer::Vec3::new(0.0, -10.0, -10.0),
+        cadio_viewer::Vec3::new(10.0, 0.0, -10.0),
+        cadio_viewer::Vec3::new(-10.0, 0.0, -10.0),
+    ]
+    .into_iter()
+    .map(|p| cam.project(p, vp).expect("project bottom edge").screen)
+    .max_by(|a, b| a.y.total_cmp(&b.y))
+    .expect("bottommost visible edge midpoint");
+    assert!(
+        wb.session()
+            .pick_at(top_edge_mid.x, top_edge_mid.y)
+            .is_none(),
+        "clipped edge at z=+10 must not be pickable"
+    );
+    let visible_edge = wb
+        .session()
+        .pick_at(bottom_edge_mid.x, bottom_edge_mid.y)
+        .expect("unclipped edge at z=-10 must remain pickable");
+    assert_eq!(visible_edge.kind, cadio_viewer::PickKind::Edge);
+}
