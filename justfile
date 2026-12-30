@@ -284,7 +284,22 @@ unused-deps:
 # Install repository git hooks from .githooks/.
 hooks-install:
     git config core.hooksPath .githooks
-    chmod +x .githooks/pre-commit
+    chmod +x .githooks/pre-commit .githooks/pre-push
+
+# Run local flagship heterogeneous blind review (pass flags after recipe name).
+[positional-arguments]
+blind-review *args:
+    @exec python3 scripts/blind_review.py "$@"
+
+# Operate Cadio's local single-writer merge queue (classify|enqueue|drain|status).
+[positional-arguments]
+merge-queue *args:
+    @exec python3 scripts/merge_queue.py "$@"
+
+# Install locally built cadio-dev CLI without touching installed cadio or user stores.
+[positional-arguments]
+install-dev *args:
+    @exec bash scripts/install-dev-cli.sh "$@"
 
 # Typecheck and simulate the Quint formal specification (requires `quint`).
 formal-check:

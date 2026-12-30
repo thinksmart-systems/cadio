@@ -6,10 +6,17 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+NEXTEST_SUMMARY_RE = re.compile(r"\bSummary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:")
+CARGO_TEST_SUMMARY_RE = re.compile(
+    r"test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+)
 
 GLOBAL_FILES = {
     "Cargo.toml",
@@ -193,16 +200,113 @@ def cargo_prefix():
     return ["nice", "-n", "10", "cargo"]
 
 
-def run_step(cmd, cwd, env=None):
+def strip_ansi(text):
+    return ANSI_ESCAPE_RE.sub("", str(text or ""))
+
+
+def find_unmapped_rust_paths(changed_files, crate_dirs, repo_root=None):
+    unmapped = []
+    for path in changed_files:
+        norm = re.sub(r"^(?:\./)+", "", path.replace(os.sep, "/"))
+        if not norm.endswith(".rs"):
+            continue
+        if not norm.startswith("crates/"):
+            continue
+        if repo_root is not None and not os.path.exists(os.path.join(repo_root, norm)):
+            continue
+        if not any(norm == cdir or norm.startswith(cdir + "/") for cdir in crate_dirs.values()):
+            unmapped.append(norm)
+    return sorted(set(unmapped))
+
+
+def assert_zero_work_plan(changed_files, crate_dirs, repo_root=None):
+    unmapped = find_unmapped_rust_paths(changed_files, crate_dirs, repo_root=repo_root)
+    if unmapped:
+        raise RuntimeError(
+            "zero-work guard failed: Rust path(s) under crates/ did not map to any workspace target: "
+            + ", ".join(unmapped)
+        )
+
+
+def build_test_command_args(cargo, *, has_nextest, scope_flags, affected):
+    if has_nextest:
+        return [
+            (
+                "nextest",
+                cargo + ["nextest", "run", "--no-tests=fail", *scope_flags, "--lib", "--offline", "--locked"],
+            )
+        ]
+    cmds = []
+    core = [c for c in affected if c != "cadio-app"]
+    if core:
+        core_flags = [a for c in core for a in ("-p", c)]
+        cmds.append(("cargo-test", cargo + ["test", *core_flags, "--lib", "--offline", "--locked"]))
+    if "cadio-app" in affected:
+        cmds.append((
+            "cargo-test",
+            cargo + ["test", "-p", "cadio-app", "--lib", "--offline", "--locked", "--", "--test-threads=1"],
+        ))
+    return cmds
+
+
+def parse_executed_test_count(output, runner):
+    clean = strip_ansi(output)
+    if runner == "nextest":
+        matches = NEXTEST_SUMMARY_RE.findall(clean)
+        if not matches:
+            return False, 0
+        return True, sum(int(m) for m in matches)
+    if runner == "cargo-test":
+        matches = CARGO_TEST_SUMMARY_RE.findall(clean)
+        if not matches:
+            return False, 0
+        return True, sum(int(passed) + int(failed) for passed, failed, _ignored in matches)
+    raise ValueError(f"unsupported test runner: {runner}")
+
+
+def assert_non_zero_tests_executed(label, runner, output):
+    matched, executed = parse_executed_test_count(output, runner)
+    if not matched:
+        raise RuntimeError(
+            f"zero-work guard failed for tests ({label}): could not verify executed test count from {runner} output"
+        )
+    if executed <= 0:
+        raise RuntimeError(
+            f"zero-work guard failed for tests ({label}): {runner} reported 0 executed tests"
+        )
+    return executed
+
+
+def run_step(cmd, cwd, env=None, *, test_runner=None, label="tests"):
     print(f"+ {' '.join(cmd)}", flush=True)
-    res = subprocess.run(cmd, cwd=cwd, env=env)
+    if test_runner is None:
+        res = subprocess.run(cmd, cwd=cwd, env=env)
+        if res.returncode != 0:
+            sys.exit(res.returncode)
+        return
+    res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+        sys.stdout.flush()
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+        sys.stderr.flush()
     if res.returncode != 0:
         sys.exit(res.returncode)
+    combined = f"{res.stdout}\n{res.stderr}"
+    try:
+        executed = assert_non_zero_tests_executed(label, test_runner, combined)
+    except RuntimeError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        sys.exit(1)
+    print(f"    zero-work guard verified {executed} executed test(s) via {test_runner}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="origin/main", help="Git base ref (default: origin/main)")
+    parser.add_argument("--full", action="store_true", help="Force full workspace verification regardless of changed paths")
+    parser.add_argument("--skip-static", action="store_true", help="Skip `just static-checks` (already run by caller)")
     parser.add_argument("--dry-run", action="store_true", help="Print affected crates and commands only")
     args = parser.parse_args()
 
@@ -212,39 +316,45 @@ def main():
         sys.exit(1)
     repo_root = top.stdout.strip()
 
-    changed_files, base_resolved = collect_changed_files(repo_root, args.base)
     member_names, crate_dirs, rdeps = load_workspace_graph(repo_root)
-    full, affected, reason = compute_affected(
-        changed_files, member_names, crate_dirs, rdeps, base_resolved
-    )
+    if args.full:
+        full, affected, reason = True, list(member_names), "forced full workspace (--full)"
+    else:
+        changed_files, base_resolved = collect_changed_files(repo_root, args.base)
+        try:
+            assert_zero_work_plan(changed_files, crate_dirs, repo_root=repo_root)
+        except RuntimeError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            sys.exit(1)
+        full, affected, reason = compute_affected(
+            changed_files, member_names, crate_dirs, rdeps, base_resolved
+        )
 
     scope_label = "full workspace" if full else (", ".join(affected) if affected else "none")
     print(f"verify-fast: scope={scope_label} ({reason})", flush=True)
 
-    commands = [["just", "static-checks"]]
+    commands = []
+    if not args.skip_static:
+        commands.append((None, ["just", "static-checks"]))
     cargo = cargo_prefix()
 
     if full or affected:
         scope_flags = ["--workspace"] if full else [a for c in affected for a in ("-p", c)]
-        commands.append(
-            cargo + ["clippy", *scope_flags, "--all-targets", "--offline", "--locked", "--", "-D", "warnings"]
-        )
-        if shutil.which("cargo-nextest"):
-            commands.append(
-                cargo + ["nextest", "run", *scope_flags, "--lib", "--offline", "--locked"]
+        commands.append((
+            None,
+            cargo + ["clippy", *scope_flags, "--all-targets", "--offline", "--locked", "--", "-D", "warnings"],
+        ))
+        commands.extend(
+            build_test_command_args(
+                cargo,
+                has_nextest=bool(shutil.which("cargo-nextest")),
+                scope_flags=scope_flags,
+                affected=affected,
             )
-        else:
-            core = [c for c in affected if c != "cadio-app"]
-            if core:
-                core_flags = [a for c in core for a in ("-p", c)]
-                commands.append(cargo + ["test", *core_flags, "--lib", "--offline", "--locked"])
-            if "cadio-app" in affected:
-                commands.append(
-                    cargo + ["test", "-p", "cadio-app", "--lib", "--offline", "--locked", "--", "--test-threads=1"]
-                )
+        )
 
     if args.dry_run:
-        for cmd in commands:
+        for _runner, cmd in commands:
             print(f"[dry-run] {' '.join(cmd)}")
         return
 
@@ -255,8 +365,8 @@ def main():
     data_home = tempfile.mkdtemp(prefix="cadio-verify-fast-", dir=tmpdir or None)
     try:
         env["CADIO_DATA_HOME"] = data_home
-        for cmd in commands:
-            run_step(cmd, cwd=repo_root, env=env)
+        for runner_kind, cmd in commands:
+            run_step(cmd, cwd=repo_root, env=env, test_runner=runner_kind, label=scope_label)
     finally:
         shutil.rmtree(data_home, ignore_errors=True)
 
