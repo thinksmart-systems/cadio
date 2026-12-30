@@ -469,6 +469,22 @@ fn touches(
                 on_both(*origin + direction * along)
             })
         }
+        SsiOutcome::TangentCircle { arcs } => arcs.iter().any(|arc| {
+            let bounds = |side: &Faces<'_, '_>| {
+                let trim = side.faces.trim_of(side.index)?;
+                let path = crate::pcurve::project_within(side.surface, arc, tolerance.linear())?;
+                crate::face_split::contact_stops(side.faces.body, side.face, trim, &path, tolerance)
+            };
+            let mut stops = bounds(one).unwrap_or_else(|| vec![0., 1.]);
+            if let Some(other) = bounds(other) {
+                stops.extend(other);
+            }
+            stops.sort_by(f64::total_cmp);
+            stops.iter().any(|&t| on_both(arc.point_at(t)))
+                || stops
+                    .windows(2)
+                    .any(|ts| on_both(arc.point_at(0.5 * (ts[0] + ts[1]))))
+        }),
         SsiOutcome::Transverse { branches } => branches.iter().any(|branch| {
             (0..=STEPS).any(|step| {
                 let t = step as f64 / STEPS as f64;

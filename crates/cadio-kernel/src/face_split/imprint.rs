@@ -94,6 +94,80 @@ pub(super) fn imprint(cuts: &mut [Source], boundary: &mut [Source], chart: &Char
     }
 }
 
+/// Parameters where a contact arc meets a trim, including its ends.
+/// These delimit intervals for both clearance and retained-material queries.
+pub(crate) fn contact_stops(
+    body: &Body,
+    face: &Face,
+    trim: &crate::classify::PreparedFaceTrim<'_>,
+    arc: &PCurve,
+    tolerance: Tolerance,
+) -> Option<Vec<f64>> {
+    if let PCurve::Line2 { from, to } = arc {
+        return Some(trim.segment_stops_uv((from.x, from.y), (to.x, to.y)));
+    }
+    let PCurve::Circle2 {
+        centre,
+        radius,
+        start,
+        span,
+    } = arc
+    else {
+        return None;
+    };
+    let surface = body.surface(face.surface)?;
+    let chart = Chart::new(surface, tolerance, face.domain);
+    let (rims, _) = boundary_sources(body, face, surface, &chart, tolerance).ok()?;
+    let mut stops = vec![0., 1.];
+    // The imprint filter merges nearby nodes. It can discard both ends of
+    // a shallow secant, so intersect straight spans directly for trim queries.
+    let secant = |from: Point2, to: Point2, stops: &mut Vec<f64>| {
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        let length = dx.hypot(dy);
+        if length == 0. {
+            return;
+        }
+        let (u, v) = (dx / length, dy / length);
+        let (x, y) = (centre.x - from.x, centre.y - from.y);
+        let normal = (x * v - y * u).abs();
+        if normal > *radius {
+            return;
+        }
+        let offset = ((radius - normal) * (radius + normal)).sqrt();
+        let foot = x * u + y * v;
+        for d in [foot - offset, foot + offset] {
+            if (0.0..=length).contains(&d) {
+                let angle = (d * v - y).atan2(d * u - x);
+                let t = ((angle - start) * span.signum()).rem_euclid(std::f64::consts::TAU)
+                    / span.abs();
+                if t < 1. {
+                    stops.push(t);
+                }
+            }
+        }
+    };
+    for rim in rims {
+        match &rim.pcurve {
+            PCurve::Line2 { from, to } => secant(*from, *to, &mut stops),
+            PCurve::Nurbs2(c) if c.degree == 1 => {
+                for (i, pair) in c.control.windows(2).enumerate() {
+                    if c.knots[i + 1] < c.knots[i + 2] {
+                        secant(pair[0], pair[1], &mut stops);
+                    }
+                }
+            }
+            other => stops.extend(
+                intersections(arc, other, &chart)
+                    .into_iter()
+                    .map(|(t, _)| t),
+            ),
+        }
+    }
+    stops.sort_by(f64::total_cmp);
+    Some(stops)
+}
+
 /// Every parameter pair at which two chart curves meet.
 fn intersections(one: &PCurve, other: &PCurve, chart: &Chart) -> Vec<(f64, f64)> {
     if let (

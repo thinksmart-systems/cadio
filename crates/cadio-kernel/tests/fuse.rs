@@ -16,6 +16,8 @@ use cadio_model::{
     Profile, Sense, Shell, SurfaceDef, SurfaceRef, Tolerance, Vector3, Vertex,
 };
 
+#[path = "fuse/contact.rs"]
+mod contact;
 #[path = "fuse/polar.rs"]
 mod polar;
 

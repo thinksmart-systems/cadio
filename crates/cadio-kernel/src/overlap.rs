@@ -2,7 +2,7 @@
 //!
 //! Every answer here is decided from the surfaces' own closed forms and the stated tolerance: an
 //! answer says the two surfaces are the same one, cross each other, miss each other, or touch at a
-//! point or along a line. A pair that is not classified — a free-form surface, or a mixed analytic
+//! point or along a line or circle. A pair that is not classified — a free-form surface, or a mixed analytic
 //! pair with no closed form derived here — answers `None` rather than a guess, because a coincident
 //! edge built on a guessed relation is a body that fails where it joins.
 //!
@@ -24,6 +24,12 @@ pub enum SurfaceRelation {
     TangentPoint { point: Point3, normal: Vector3 },
     /// They touch along one straight line without crossing, sharing a normal along it.
     TangentLine { origin: Point3, direction: Vector3 },
+    /// Rotating a tangent contact of the meridians gives one circle.
+    TangentCircle {
+        centre: Point3,
+        axis: Vector3,
+        radius: f64,
+    },
 }
 
 /// The relation two surfaces have, when this classifier knows it.
@@ -59,6 +65,31 @@ pub fn classify_surfaces(
         (SurfaceDef::Cone { .. }, SurfaceDef::Cone { .. }) => cone_cone(a, b, tolerance),
         (SurfaceDef::Plane { .. }, SurfaceDef::Torus { .. })
         | (SurfaceDef::Torus { .. }, SurfaceDef::Plane { .. }) => plane_torus(a, b, tolerance),
+        (SurfaceDef::Cylinder { .. }, SurfaceDef::Torus { .. })
+        | (SurfaceDef::Torus { .. }, SurfaceDef::Cylinder { .. }) => {
+            let (centre, axis, major, minor) = torus(a).or_else(|| torus(b))?;
+            let (origin, direction, radius) = cylinder(a).or_else(|| cylinder(b))?;
+            let tilt = axis.cross(direction).length();
+            let drift = (centre - origin).cross(direction).length() + (major + minor) * tilt;
+            if tilt > tolerance.angular() || drift > tolerance.linear() {
+                return None;
+            }
+            // Distance from the tube's centre to the straight meridian.
+            let gap = (radius - major).abs() - minor;
+            if gap > tolerance.linear() + drift {
+                Some(SurfaceRelation::Disjoint)
+            } else if gap.abs() + drift <= tolerance.linear() {
+                Some(SurfaceRelation::TangentCircle {
+                    centre,
+                    axis,
+                    radius,
+                })
+            } else if gap < -tolerance.linear() - drift {
+                Some(SurfaceRelation::Transverse)
+            } else {
+                None
+            }
+        }
         (SurfaceDef::Torus { .. }, SurfaceDef::Torus { .. }) => torus_torus(a, b, tolerance),
         _ => None,
     }
@@ -122,57 +153,73 @@ fn torus(surface: &SurfaceDef) -> Option<(Point3, Vector3, f64, f64)> {
 ///
 /// A torus point stands `R·m + r·cos v·m + r·sin v·a` from its centre along a unit normal, where `m`
 /// is the radial's share of that normal and `a` the axis's; maximising over the ring and the tube
-/// gives `R·√(1 − a²) + r`. A plane further than that from the centre misses the torus, and this is
-/// the only case decided here: a plane that touches the torus touches it along a whole circle, which
-/// [`SurfaceRelation`] does not name, and the march answers it.
+/// gives `R·√(1 − a²) + r`. For a normal parallel to the axis, the extreme points
+/// form a circle. Leave oblique sections within reach to the marcher.
 fn plane_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<SurfaceRelation> {
     let (origin_plane, normal) = plane(a).or_else(|| plane(b))?;
     let (centre, axis, major, minor) = torus(a).or_else(|| torus(b))?;
-    let alignment = axis.dot(normal).abs().min(1.0);
-    let reach = major * (1.0 - alignment * alignment).max(0.0).sqrt() + minor;
+    let tilt = axis.cross(normal).length();
+    let reach = major * tilt + minor;
     let distance = (centre - origin_plane).dot(normal).abs();
     if distance > reach + tolerance.linear() {
         return Some(SurfaceRelation::Disjoint);
     }
+    if tilt <= tolerance.angular() && (distance - minor).abs() + major * tilt <= tolerance.linear()
+    {
+        return Some(SurfaceRelation::TangentCircle {
+            centre: centre
+                + axis * minor.copysign((origin_plane - centre).dot(normal) * normal.dot(axis)),
+            axis,
+            radius: major,
+        });
+    }
     None
 }
 
-/// Two tori: the same surface when their axis lines, radii and signs agree, and disjoint when the
-/// balls they sit inside miss each other.
-///
-/// Anything else — two tori that might or might not meet, and every tangency between them, which is
-/// a circle rather than a point — is left to the march.
+/// Coaxial rings reduce to two circles in the same meridian plane.
 fn torus_torus(a: &SurfaceDef, b: &SurfaceDef, tolerance: Tolerance) -> Option<SurfaceRelation> {
     let (centre_a, axis_a, major_a, minor_a) = torus(a)?;
     let (centre_b, axis_b, major_b, minor_b) = torus(b)?;
     let offset = centre_b - centre_a;
-    let parallel = axis_a.cross(axis_b).length() <= tolerance.angular();
-
-    // A torus is **not** translation invariant along its axis: its `centre` is the centre of the
-    // tube's centre circle, so two centres a step apart along the axis are two different rings.
-    // The same surface therefore needs the same centre, the same radii, and a parallel axis.
-    if offset.length() <= tolerance.linear() {
-        if !parallel
-            || (major_a - major_b).abs() > tolerance.linear()
-            || (minor_a - minor_b).abs() > tolerance.linear()
+    let tilt = axis_a.cross(axis_b).length();
+    // The meridian reduction must hold around the entire ring, in either order.
+    let eccentricity = offset
+        .cross(axis_a)
+        .length()
+        .max(offset.cross(axis_b).length());
+    let drift = eccentricity + tilt * (major_a + minor_a).max(major_b + minor_b);
+    if tilt <= tolerance.angular() && drift <= tolerance.linear() {
+        let height = offset.dot(axis_a);
+        let radial = major_b - major_a;
+        let distance = radial.hypot(height);
+        let outer = minor_a + minor_b;
+        let inner = (minor_a - minor_b).abs();
+        if distance + inner + drift <= tolerance.linear() {
+            return Some(SurfaceRelation::Coincident { same_sense: true });
+        }
+        if distance > outer + tolerance.linear() + drift
+            || distance < inner - tolerance.linear() - drift
         {
+            return Some(SurfaceRelation::Disjoint);
+        }
+        // For internal contact the smaller circle's centre is between the
+        // larger one's centre and the contact, regardless of operand order.
+        if distance <= tolerance.linear() {
             return None;
         }
-        // The frame normal of a ring torus is its outward normal whichever way its axis is stated,
-        // so two statements of one torus carry the same sense.
-        return Some(SurfaceRelation::Coincident { same_sense: true });
-    }
-
-    // Two rings about **one axis line**: the axial gap against the two tube radii decides whether
-    // they can reach each other at all, and nothing else here is closed form — a tangency of two
-    // rings is a circle, which `SurfaceRelation` cannot name — so anything closer is the march's.
-    let coaxial = parallel && (offset - axis_a * offset.dot(axis_a)).length() <= tolerance.linear();
-    if coaxial {
-        return if offset.dot(axis_a).abs() > minor_a + minor_b + tolerance.linear() {
-            Some(SurfaceRelation::Disjoint)
+        let reach = if (distance - outer).abs() + drift <= tolerance.linear() {
+            minor_a
+        } else if (distance - inner).abs() + drift <= tolerance.linear() {
+            minor_a.copysign(minor_a - minor_b)
         } else {
-            None
+            return None;
         };
+        let t = reach / distance;
+        return Some(SurfaceRelation::TangentCircle {
+            centre: centre_a + axis_a * (height * t),
+            axis: canonical_direction(axis_a),
+            radius: major_a + radial * t,
+        });
     }
 
     // Rings off one axis: the balls they sit inside decide the misses, and the rest is the march's.

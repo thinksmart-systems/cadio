@@ -115,6 +115,7 @@ impl PartingContext {
             SsiOutcome::Disjoint
             | SsiOutcome::Coincident { .. }
             | SsiOutcome::TangentPoint { .. }
+            | SsiOutcome::TangentCircle { .. }
             | SsiOutcome::TangentLine { .. } => Ok(Vec::new()),
         }
     }
