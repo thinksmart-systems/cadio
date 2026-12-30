@@ -493,6 +493,82 @@ fn implicit_constraints_all_eight_types_live_cues_guides_and_persistence() {
         "Pointer-drawn concentric circle must persist Concentric constraint: {boss_constraints:?}"
     );
 
+    // -------------------------------------------------------------------------
+    // 5b. Concentric (`◎`) on 3-point Arc within the same contour (`SketchArc`),
+    //     AND Circle tool replacing a contour must NOT emit stale `SketchArc` concentricity.
+    // -------------------------------------------------------------------------
+    let mut ca = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    ca.call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
+        .unwrap();
+    click_sketch(&mut ca, 4.0, 2.0);
+    click_sketch(&mut ca, 12.0, 2.0); // seg 0: Horizontal bottom edge of CCW 90° quarter-ring
+    sdk_press(&mut ca, "cadio.focus:sketch:arc");
+    click_sketch(&mut ca, 10.0, 8.0); // exact Pythagorean point (8,6) on R=10 circle at (2, 2)
+    click_sketch(&mut ca, 2.0, 12.0); // arc 1: outer 90° CCW arc, center=(2, 2), R=10
+    click_sketch(&mut ca, 2.0, 7.0); // seg 2: Vertical radial step inward to R=5
+    sdk_press(&mut ca, "cadio.focus:sketch:arc");
+    click_sketch(&mut ca, 6.0, 5.0); // exact Pythagorean point (4,3) on R=5 circle at (2, 2)
+    let h_arc_conc = hover_sketch(&mut ca, 7.1, 2.05);
+    assert_eq!(
+        h_arc_conc["snap"],
+        json!("concentric"),
+        "3-point arc sharing center with prior sketch arc must snap Concentric: {h_arc_conc}"
+    );
+    assert_eq!(h_arc_conc["inferred_cues"][0]["glyph"], json!("◎"));
+    click_sketch(&mut ca, 7.1, 2.05); // commits arc 3 (~89° CW) with Concentric(3, SketchArc(1))
+    let ca_obs = ca.call("observe.sketch", json!({})).unwrap();
+    assert_ne!(ca_obs["constraint_status"], json!("Over-constrained"));
+    assert_ne!(ca_obs["constraint_status"], json!("Inconsistent"));
+    ca.call("sketch.close", json!({})).unwrap();
+    let ca_constraints = ca
+        .state
+        .borrow()
+        .session()
+        .sketch_constraints("f1")
+        .to_vec();
+    assert!(
+        ca_constraints.iter().any(|c| matches!(
+            c.kind,
+            ConstraintKind::Concentric {
+                a: 3,
+                b: ArcTarget::SketchArc(1)
+            }
+        )),
+        "Expected Concentric(3, SketchArc(1)) within the same contour: {ca_constraints:?}"
+    );
+
+    // Replacing an existing arc contour with the non-construction Circle tool must NOT snap
+    // concentric to the discarded arc index or target its own opposite semicircle (`SketchArc(1)`).
+    let mut cr = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    cr.call("sketch.begin", json!({"plane": "xy", "tool": "line"}))
+        .unwrap();
+    click_sketch(&mut cr, 0.0, 0.0);
+    click_sketch(&mut cr, 10.0, 0.0);
+    sdk_press(&mut cr, "cadio.focus:sketch:arc");
+    click_sketch(&mut cr, 14.0, 4.0);
+    click_sketch(&mut cr, 10.0, 8.0); // arc 1 centered at (10, 4)
+    sdk_press(&mut cr, "cadio.focus:sketch:circle");
+    let h_replace = hover_sketch(&mut cr, 10.0, 4.0);
+    assert_ne!(
+        h_replace["snap"],
+        json!("concentric"),
+        "Non-construction Circle must not snap concentric to a sketch arc that install_loop will discard: {h_replace}"
+    );
+    click_sketch(&mut cr, 10.0, 4.0);
+    click_sketch(&mut cr, 15.0, 4.0); // replaces contour and closes cleanly
+    let cr_constraints = cr
+        .state
+        .borrow()
+        .session()
+        .sketch_constraints("f1")
+        .to_vec();
+    assert!(
+        !cr_constraints
+            .iter()
+            .any(|c| matches!(c.kind, ConstraintKind::Concentric { .. })),
+        "Replaced circle contour must not carry stale Concentric constraint: {cr_constraints:?}"
+    );
+
     // Center-rect & corner-rect pointer inference: live H/V cues + committed H/V/Fixed constraints!
     let mut r = Mounted::sized_focus(Workbench::new(), 1440., 900.);
     r.call("sketch.begin", json!({"plane": "xy", "tool": "rect"}))

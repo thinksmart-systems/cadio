@@ -341,6 +341,8 @@ impl Inference<'_> {
     }
 
     /// Commit deterministic implicit concentricity for pointer-drawn circles (`circle`).
+    /// Only `ProjectedCircle` targets survive `Draft::install_loop`'s contour replacement;
+    /// prior `SketchArc` indices belong to the discarded contour and are excluded at snap time.
     pub(crate) fn apply_circle_inferred_constraints(
         &mut self,
         anchor_target: Option<InferredSnapTarget>,
@@ -348,26 +350,14 @@ impl Inference<'_> {
         if !self.auto_constrain || self.arcs.is_empty() {
             return;
         }
-        match anchor_target {
-            Some(InferredSnapTarget::ConcentricProjected { index, center }) => {
-                self.try_push_auto_constraint(ConstraintKind::Concentric {
-                    a: 0,
-                    b: ArcTarget::ProjectedCircle {
-                        index,
-                        center: Point2::new(
-                            clean_sketch_zero(center.x),
-                            clean_sketch_zero(center.y),
-                        ),
-                    },
-                });
-            }
-            Some(InferredSnapTarget::ConcentricArc { arc_segment, .. }) => {
-                self.try_push_auto_constraint(ConstraintKind::Concentric {
-                    a: 0,
-                    b: ArcTarget::SketchArc(arc_segment),
-                });
-            }
-            _ => {}
+        if let Some(InferredSnapTarget::ConcentricProjected { index, center }) = anchor_target {
+            self.try_push_auto_constraint(ConstraintKind::Concentric {
+                a: 0,
+                b: ArcTarget::ProjectedCircle {
+                    index,
+                    center: Point2::new(clean_sketch_zero(center.x), clean_sketch_zero(center.y)),
+                },
+            });
         }
     }
 

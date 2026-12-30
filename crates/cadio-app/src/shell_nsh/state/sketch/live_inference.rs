@@ -181,21 +181,27 @@ impl Draft {
             }
         }
 
-        // Existing sketch arcs provide Concentric (`◎`) center references for new arcs/circles.
-        for &(after, through) in &self.arcs {
-            if let Some((a_idx, b_idx)) = self.contour().segment_endpoints(after)
-                && let Ok(Segment::Arc { centre, radius, .. }) =
-                    Segment::arc_through(self.points[a_idx], through, self.points[b_idx])
-                && !circle_centers
-                    .iter()
-                    .any(|c| c.center.distance(centre) <= 1e-4)
-            {
-                circle_centers.push(CircleCenterRef {
-                    center: centre,
-                    screen: project(centre),
-                    radius: Some(radius),
-                    source: CircleCenterSource::SketchArc(after),
-                });
+        // Existing sketch arcs provide Concentric (`◎`) center references when the active tool
+        // keeps `self.arcs` intact (e.g., 3-point Arc in the same contour or construction circle).
+        // Non-construction Circle replaces the contour via `install_loop`, discarding prior arcs,
+        // so exclude `self.arcs` there to avoid dangling or self-targeting segment indices.
+        let keep_existing_arcs = self.tool != "circle" || self.freeform.construction;
+        if keep_existing_arcs {
+            for &(after, through) in &self.arcs {
+                if let Some((a_idx, b_idx)) = self.contour().segment_endpoints(after)
+                    && let Ok(Segment::Arc { centre, radius, .. }) =
+                        Segment::arc_through(self.points[a_idx], through, self.points[b_idx])
+                    && !circle_centers
+                        .iter()
+                        .any(|c| c.center.distance(centre) <= 1e-4)
+                {
+                    circle_centers.push(CircleCenterRef {
+                        center: centre,
+                        screen: project(centre),
+                        radius: Some(radius),
+                        source: CircleCenterSource::SketchArc(after),
+                    });
+                }
             }
         }
 
