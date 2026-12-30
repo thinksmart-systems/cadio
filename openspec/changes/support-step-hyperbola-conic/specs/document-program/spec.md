@@ -2,7 +2,7 @@
 
 ### Requirement: STEP reader closes TRIMMED_CURVE, COMPOSITE_CURVE, SURFACE_CURVE, and CONVERSION_BASED_UNIT scaling
 
-`cadio-exchange::step` (`basis_curves.rs`, `hyperbola.rs`, `units.rs`) SHALL decode `TRIMMED_CURVE` (parameter and point trims across edges, pcurves, and surface generators), `COMPOSITE_CURVE`, `SURFACE_CURVE` (with paired `PCURVE`s), `HYPERBOLA` conics (as exact rational degree-2 NURBS arcs with bounded sub-arc conditioning across 3D edges, trims, surface generators, and 2D pcurves), and `CONVERSION_BASED_UNIT` length/angle scaling across parts and assemblies. Disconnected composite curves, malformed conic parameters, off-curve or unbounded trims, and invalid conversion factors SHALL refuse with `StepError::Unsupported`, while out-of-closure STEP entities such as `CLOTHOID` SHALL refuse by name with `StepError::Unknown`.
+`cadio-exchange::step` SHALL decode `TRIMMED_CURVE`, `COMPOSITE_CURVE`, `SURFACE_CURVE` (with paired `PCURVE`s), `HYPERBOLA` conics (as exact rational degree-2 NURBS arcs), and `CONVERSION_BASED_UNIT` scaling across parts and assemblies. Disconnected curves, invalid hyperbolas, and bad units SHALL refuse with `StepError::Unsupported`, while out-of-closure entities such as `CLOTHOID` SHALL refuse with `StepError::Unknown`.
 
 #### Scenario: Trimmed, composite, and surface basis curves import accurately with exact bounds
 
