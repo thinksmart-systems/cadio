@@ -121,6 +121,7 @@ impl<'a> PreparedRayFace<'a> {
 
         const CORNER_SEEDS: [(f64, f64); 4] =
             [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+        let target = (self.trim.bound * 1e-2).max(f64::MIN_POSITIVE);
         for &(_, idx) in &candidates[..count] {
             let patch = &self.patches[idx];
             let mut try_seed = |seed: (f64, f64)| -> bool {
@@ -131,6 +132,7 @@ impl<'a> PreparedRayFace<'a> {
                     direction,
                     self.trim.chart.range,
                     self.trim.bound,
+                    target,
                 ) else {
                     return false;
                 };
@@ -180,6 +182,7 @@ impl<'a> PreparedRayFace<'a> {
             return Vec::new();
         };
         let mut found: Vec<(f64, f64, f64)> = Vec::new();
+        let target = (self.trim.bound * 1e-4).clamp(f64::MIN_POSITIVE, 1e-10);
         for patch in &self.patches {
             if ray_box(origin, direction, &patch.bounds).is_none() {
                 continue;
@@ -199,6 +202,7 @@ impl<'a> PreparedRayFace<'a> {
                         direction,
                         self.trim.chart.range,
                         self.trim.bound,
+                        target,
                     ) else {
                         continue;
                     };
@@ -353,15 +357,12 @@ fn newton_hit(
     direction: cadio_model::Vector3,
     range: ((f64, f64), (f64, f64)),
     bound: f64,
+    target: f64,
 ) -> Option<(f64, f64, f64)> {
     let (mut u, mut v) = seed;
     let first = surface.eval(u, v);
     let mut t = (first.point - origin).dot(direction).max(0.0);
     let mut best: Option<(f64, f64, f64, f64)> = None;
-    // The walk is asked for two orders more than the caller's tolerance: Newton is quadratic once it
-    // is close, so the extra digits cost a step or two, and a hit's distance is then the geometry's
-    // rather than the tolerance's.
-    let target = (bound * 1e-2).max(f64::MIN_POSITIVE);
     for _ in 0..24 {
         let at = surface.eval(u, v);
         let residual = at.point - origin - direction * t;

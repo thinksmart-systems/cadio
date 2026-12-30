@@ -218,4 +218,104 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn nurbs_interior_tent_between_sample_stations_is_not_culled_by_parity_bvh() {
+        use cadio_model::{Domain, NurbsSurface, SurfaceDef};
+
+        let tol = Tolerance::default();
+        let mut body = extrude(
+            &Profile::rectangle(10.0, 10.0),
+            Limit::offset(1.0),
+            Limit::offset(1.0),
+            tol,
+        )
+        .expect("box");
+
+        // Replace the top z = 1 plane with a degree-1 × degree-1 NURBS cap whose perimeter and
+        // 5×5 stations (u ∈ {0, 1/4, 1/2, 3/4, 1}) all stay flat at z = 1, while a single
+        // interior knot at (u = 1/8, v = 1/2) rises into a tall tent peaking at z = 10.
+        let xs = [-5.0, -3.75, -2.5, 5.0];
+        let ys = [-5.0, 0.0, 5.0];
+        let mut control = Vec::with_capacity(xs.len());
+        let mut weights = Vec::with_capacity(xs.len());
+        for (i, &x) in xs.iter().enumerate() {
+            let mut row = Vec::with_capacity(ys.len());
+            let mut w_row = Vec::with_capacity(ys.len());
+            for (j, &y) in ys.iter().enumerate() {
+                let z = if i == 1 && j == 1 { 10.0 } else { 1.0 };
+                row.push(Point3::new(x, y, z));
+                w_row.push(1.0);
+            }
+            control.push(row);
+            weights.push(w_row);
+        }
+        let tent = NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            control,
+            weights,
+            knots_u: vec![0.0, 0.0, 0.125, 0.25, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 0.5, 1.0, 1.0],
+        };
+        let top_surface = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find_map(|f| match body.surface(f.surface) {
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 1.0).abs() < 1e-6 && normal.z > 0.5 =>
+                {
+                    Some(f.surface)
+                }
+                _ => None,
+            })
+            .expect("top face");
+        body.surfaces[top_surface.0] = SurfaceDef::nurbs(tent);
+        for shell in &mut body.shells {
+            for face in &mut shell.faces {
+                if face.surface == top_surface {
+                    face.domain = Some(Domain {
+                        u0: 0.0,
+                        u1: 1.0,
+                        v0: 0.0,
+                        v1: 1.0,
+                    });
+                    for lp in &mut face.loops {
+                        for coedge in &mut lp.coedges {
+                            coedge.pcurve = None;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            crate::validate::validate(&body).is_ok(),
+            "tent solid must validate"
+        );
+
+        let classifier = PointClassifier::new(&body, tol);
+        // Strictly inside the tall tent well above the z = 1 perimeter / 5×5 sampled plane:
+        // all 5 probe directions have positive z, so an underestimated face AABB would miss the cap.
+        assert_eq!(
+            classifier
+                .classify(Point3::new(-3.75, 0.0, 5.0))
+                .expect("inside tent"),
+            PointLocation::Inside
+        );
+        // On the tent peak itself.
+        assert!(matches!(
+            classifier
+                .classify(Point3::new(-3.75, 0.0, 10.0))
+                .expect("tent peak"),
+            PointLocation::OnBoundary { .. }
+        ));
+        // Just above the tent peak.
+        assert_eq!(
+            classifier
+                .classify(Point3::new(-3.75, 0.0, 10.5))
+                .expect("above tent"),
+            PointLocation::Outside
+        );
+    }
 }

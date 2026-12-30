@@ -414,6 +414,35 @@ pub(super) fn refine_nurbs_parameter_mesh(
     }
 
     let mut mesh = triangles;
+    // Measure the locked boundary rim's own chordal sag on angularly-converged rim edges (for
+    // example circular arcs capped at 512 steps under tight 1e-6 tolerance). Refining interior
+    // chords finer than the locked boundary they stitch to cannot reduce geometric error and
+    // otherwise blows up narrow curved slivers.
+    let mut rim_sag = 0.0_f64;
+    let mut seen_rim: BTreeSet<RimEdge> = BTreeSet::new();
+    for corners in &mesh {
+        for index in 0..3 {
+            let (one, two) = (corners[index], corners[(index + 1) % 3]);
+            let key = edge_key(one, two);
+            if !rim.contains(&key) || !seen_rim.insert(key) {
+                continue;
+            }
+            let (p1, du1, dv1) =
+                eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
+            let (p2, du2, dv2) =
+                eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+            let mid_u = 0.5 * (one.x + two.x);
+            let mid_v = 0.5 * (one.y + two.y);
+            let (pm, dum, dvm) =
+                eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
+            let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
+            if angle <= angular_tol {
+                rim_sag = rim_sag.max(point_to_segment_distance(pm, p1, p2));
+            }
+        }
+    }
+    let effective_linear_tol = linear_tol.max(rim_sag * 1.05);
+
     const MAX_PASSES: usize = 10;
     for pass in 0..MAX_PASSES {
         if mesh.is_empty() || mesh.len() >= max_total {
@@ -440,14 +469,14 @@ pub(super) fn refine_nurbs_parameter_mesh(
                 let (p2, du2, dv2) =
                     eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
                 let edge_len = p1.distance(p2);
-                if edge_len <= linear_tol * 2.0 {
+                if edge_len <= effective_linear_tol * 2.0 {
                     continue;
                 }
                 let (pm, dum, dvm) =
                     eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
                 let sag = point_to_segment_distance(pm, p1, p2);
                 let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
-                if sag > linear_tol || angle > angular_tol {
+                if sag > effective_linear_tol || angle > angular_tol {
                     // Prioritize physical 3D sag * edge_length (proportional to triangle volume
                     // error) so coarse outer dome spans converge across all passes before tiny
                     // dense-rim slivers consume the budget.

@@ -311,6 +311,69 @@ fn clamp_to_domain(surface: &NurbsSurface, u: f64, v: f64) -> (f64, f64) {
     )
 }
 
+/// Conservative axis-aligned bounding box of `surface` over `u_range × v_range`.
+///
+/// Because `evaluate` clamps parameters into `surface.domain()` and rational B-splines with
+/// positive weights satisfy the convex-hull property on every knot span, the box of all control
+/// points whose basis support overlaps the clamped parameter rectangle strictly encloses every
+/// surface point in that rectangle, including interior bulges between sampling stations.
+pub(crate) fn active_control_bounds(
+    surface: &NurbsSurface,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+) -> Option<crate::spatial::Aabb3> {
+    let n_u = surface.control.len();
+    let n_v = surface.control.first().map_or(0, Vec::len);
+    if n_u == 0
+        || n_v == 0
+        || surface.degree_u >= n_u
+        || surface.degree_v >= n_v
+        || surface.knots_u.len() != n_u + surface.degree_u + 1
+        || surface.knots_v.len() != n_v + surface.degree_v + 1
+        || surface.weights.len() != n_u
+    {
+        return None;
+    }
+    let (dom_u, dom_v) = surface.domain();
+    let (u_lo, u_hi) = (
+        u_range.0.min(u_range.1).clamp(dom_u[0], dom_u[1]),
+        u_range.0.max(u_range.1).clamp(dom_u[0], dom_u[1]),
+    );
+    let (v_lo, v_hi) = (
+        v_range.0.min(v_range.1).clamp(dom_v[0], dom_v[1]),
+        v_range.0.max(v_range.1).clamp(dom_v[0], dom_v[1]),
+    );
+    let span_u_lo = find_span(&surface.knots_u, surface.degree_u, n_u, u_lo);
+    let span_u_hi = find_span(&surface.knots_u, surface.degree_u, n_u, u_hi);
+    let span_v_lo = find_span(&surface.knots_v, surface.degree_v, n_v, v_lo);
+    let span_v_hi = find_span(&surface.knots_v, surface.degree_v, n_v, v_hi);
+    let i_lo = span_u_lo.saturating_sub(surface.degree_u);
+    let i_hi = span_u_hi.min(n_u - 1);
+    let j_lo = span_v_lo.saturating_sub(surface.degree_v);
+    let j_hi = span_v_hi.min(n_v - 1);
+    let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for i in i_lo..=i_hi {
+        let row = &surface.control[i];
+        let w_row = &surface.weights[i];
+        if row.len() != n_v || w_row.len() != n_v {
+            return None;
+        }
+        for j in j_lo..=j_hi {
+            let w = w_row[j];
+            if !w.is_finite() || w <= 0.0 {
+                return None;
+            }
+            let pt = row[j];
+            min = Point3::new(min.x.min(pt.x), min.y.min(pt.y), min.z.min(pt.z));
+            max = Point3::new(max.x.max(pt.x), max.y.max(pt.y), max.z.max(pt.z));
+        }
+    }
+    min.x
+        .is_finite()
+        .then(|| crate::spatial::Aabb3::new(min, max))
+}
+
 /// (Span, start, half-width) for Gauss integration in native knot space.
 /// A large ratio of active weights can squeeze most of the motion into a
 /// fraction min/max of a span at either end. Halve towards both ends down

@@ -804,26 +804,280 @@ fn golden_min(f: impl Fn(f64) -> f64, mut low: f64, mut high: f64) -> f64 {
     (low + high) * 0.5
 }
 
-/// The box a face covers, from its trim and a sample of its own surface.
-pub(super) fn face_bounds(surface: &SurfaceDef, chart: &Chart, tolerance: Tolerance) -> Aabb3 {
-    let mut points: Vec<Point3> = chart
-        .rims
-        .iter()
-        .flat_map(|rim| rim.space.iter().copied())
-        .collect();
-    let ((u0, u1), (v0, v1)) = chart.range;
-    for i in 0..=4 {
-        for j in 0..=4 {
-            let u = u0 + (u1 - u0) * i as f64 / 4.0;
-            let v = v0 + (v1 - v0) * j as f64 / 4.0;
-            points.push(surface.eval(u, v).point);
+/// Exact `[min, max]` of `a * cos(t) + b * sin(t)` over `[min(t0, t1), max(t0, t1)]`.
+fn trig_range(a: f64, b: f64, t0: f64, t1: f64) -> (f64, f64) {
+    let amp = a.hypot(b);
+    if !amp.is_finite() || amp == 0.0 {
+        return (0.0, 0.0);
+    }
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let tau = std::f64::consts::TAU;
+    if !lo.is_finite() || !hi.is_finite() || hi - lo >= tau {
+        return (-amp, amp);
+    }
+    let f = |t: f64| a * t.cos() + b * t.sin();
+    let (fa, fb) = (f(lo), f(hi));
+    let mut min_v = fa.min(fb);
+    let mut max_v = fa.max(fb);
+    let phi = b.atan2(a);
+    let eps = 1e-12;
+    let k_max = ((lo - phi) / tau).ceil();
+    if phi + k_max * tau <= hi + eps {
+        max_v = amp;
+    }
+    let phi_min = phi + std::f64::consts::PI;
+    let k_min = ((lo - phi_min) / tau).ceil();
+    if phi_min + k_min * tau <= hi + eps {
+        min_v = -amp;
+    }
+    (min_v, max_v)
+}
+
+fn interval_mul((a0, a1): (f64, f64), (b0, b1): (f64, f64)) -> (f64, f64) {
+    let p0 = a0 * b0;
+    let p1 = a0 * b1;
+    let p2 = a1 * b0;
+    let p3 = a1 * b1;
+    (p0.min(p1).min(p2.min(p3)), p0.max(p1).max(p2.max(p3)))
+}
+
+fn curve_conservative_bounds(curve: &CurveDef, t0: f64, t1: f64) -> Option<Aabb3> {
+    match curve {
+        CurveDef::Line {
+            origin,
+            direction,
+            length,
+        } => Aabb3::from_points([
+            *origin + *direction * (*length * t0),
+            *origin + *direction * (*length * t1),
+        ]),
+        CurveDef::Circle {
+            centre,
+            normal,
+            radius,
+            start,
+            span,
+        } => {
+            let (u, v) = CurveDef::basis(*normal);
+            let (a0, a1) = (*start + *span * t0, *start + *span * t1);
+            let (x0, x1) = trig_range(u.x * *radius, v.x * *radius, a0, a1);
+            let (y0, y1) = trig_range(u.y * *radius, v.y * *radius, a0, a1);
+            let (z0, z1) = trig_range(u.z * *radius, v.z * *radius, a0, a1);
+            Some(Aabb3::new(
+                Point3::new(centre.x + x0, centre.y + y0, centre.z + z0),
+                Point3::new(centre.x + x1, centre.y + y1, centre.z + z1),
+            ))
+        }
+        CurveDef::Ellipse {
+            centre,
+            normal,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => {
+            let y_axis = normal.cross(*x_axis);
+            let (a0, a1) = (*start + *span * t0, *start + *span * t1);
+            let (x0, x1) = trig_range(x_axis.x * *major, y_axis.x * *minor, a0, a1);
+            let (y0, y1) = trig_range(x_axis.y * *major, y_axis.y * *minor, a0, a1);
+            let (z0, z1) = trig_range(x_axis.z * *major, y_axis.z * *minor, a0, a1);
+            Some(Aabb3::new(
+                Point3::new(centre.x + x0, centre.y + y0, centre.z + z0),
+                Point3::new(centre.x + x1, centre.y + y1, centre.z + z1),
+            ))
+        }
+        CurveDef::Nurbs(nc) => {
+            let positive_weights = !nc.control.is_empty()
+                && nc.weights.len() == nc.control.len()
+                && nc.weights.iter().all(|w| w.is_finite() && *w > 0.0);
+            if positive_weights {
+                Aabb3::from_points(nc.control.iter().copied())
+            } else {
+                Aabb3::from_points(
+                    (0..=16).map(|k| curve.point_at(t0 + (t1 - t0) * k as f64 / 16.0)),
+                )
+            }
+        }
+        CurveDef::CylinderSeam { radius, .. } => {
+            let sampled = Aabb3::from_points(
+                (0..=16).map(|k| curve.point_at(t0 + (t1 - t0) * k as f64 / 16.0)),
+            )?;
+            Some(sampled.expanded(radius.abs()))
         }
     }
-    let bounds = Aabb3::from_points(points).unwrap_or(Aabb3::new(
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(0.0, 0.0, 0.0),
-    ));
-    // The sampled box under-states a curved face's bulge by a few percent of its own size, and the
-    // box is a broad phase: over-stating it costs one projection, under-stating it loses an answer.
-    bounds.expanded(bounds.diagonal() * 0.05 + linear(tolerance) * 4.0)
+}
+
+/// Conservative axis-aligned bounding box of `surface` over the parameter rectangle `range`.
+///
+/// Analytic and swept surfaces use exact interval/trigonometric bounds and NURBS surfaces use the
+/// convex hull of every active control point over `range`, so interior bulges between sampling
+/// stations can never be culled by a broad-phase ray or proximity query.
+pub(super) fn conservative_surface_bounds(
+    surface: &SurfaceDef,
+    range: ((f64, f64), (f64, f64)),
+) -> Option<Aabb3> {
+    let ((u0, u1), (v0, v1)) = range;
+    match surface {
+        SurfaceDef::Plane { .. } => Aabb3::from_points([
+            surface.eval(u0, v0).point,
+            surface.eval(u0, v1).point,
+            surface.eval(u1, v0).point,
+            surface.eval(u1, v1).point,
+        ]),
+        SurfaceDef::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
+            let axis = axis.normalized().unwrap_or(Vector3::ZERO);
+            let (right, up) = CurveDef::basis(axis);
+            let axis_bounds = |o: f64, a: f64, r_vec: f64, u_vec: f64| {
+                let (r0, r1) = trig_range(r_vec * *radius, u_vec * *radius, u0, u1);
+                let (a0, a1) = ((a * v0).min(a * v1), (a * v0).max(a * v1));
+                (o + r0 + a0, o + r1 + a1)
+            };
+            let (x0, x1) = axis_bounds(origin.x, axis.x, right.x, up.x);
+            let (y0, y1) = axis_bounds(origin.y, axis.y, right.y, up.y);
+            let (z0, z1) = axis_bounds(origin.z, axis.z, right.z, up.z);
+            Some(Aabb3::new(Point3::new(x0, y0, z0), Point3::new(x1, y1, z1)))
+        }
+        SurfaceDef::Cone { apex, axis, slope } => {
+            let axis = axis.normalized().unwrap_or(Vector3::ZERO);
+            let (right, up) = CurveDef::basis(axis);
+            let axis_bounds = |o: f64, a: f64, r_vec: f64, u_vec: f64| {
+                let (r0, r1) = trig_range(r_vec, u_vec, u0, u1);
+                let corners = [
+                    o + a * v0 + *slope * v0 * r0,
+                    o + a * v0 + *slope * v0 * r1,
+                    o + a * v1 + *slope * v1 * r0,
+                    o + a * v1 + *slope * v1 * r1,
+                ];
+                (
+                    corners[0].min(corners[1]).min(corners[2].min(corners[3])),
+                    corners[0].max(corners[1]).max(corners[2].max(corners[3])),
+                )
+            };
+            let (x0, x1) = axis_bounds(apex.x, axis.x, right.x, up.x);
+            let (y0, y1) = axis_bounds(apex.y, axis.y, right.y, up.y);
+            let (z0, z1) = axis_bounds(apex.z, axis.z, right.z, up.z);
+            Some(Aabb3::new(Point3::new(x0, y0, z0), Point3::new(x1, y1, z1)))
+        }
+        SurfaceDef::Sphere { centre, radius } => {
+            let cu = trig_range(1.0, 0.0, u0, u1);
+            let su = trig_range(0.0, 1.0, u0, u1);
+            let cv = trig_range(1.0, 0.0, v0, v1);
+            let sv = trig_range(0.0, 1.0, v0, v1);
+            let r = (*radius, *radius);
+            let (x0, x1) = interval_mul(r, interval_mul(cv, cu));
+            let (y0, y1) = interval_mul(r, interval_mul(cv, su));
+            let (z0, z1) = interval_mul(r, sv);
+            Some(Aabb3::new(
+                Point3::new(centre.x + x0, centre.y + y0, centre.z + z0),
+                Point3::new(centre.x + x1, centre.y + y1, centre.z + z1),
+            ))
+        }
+        SurfaceDef::Torus {
+            centre,
+            axis,
+            major_radius,
+            minor_radius,
+        } => {
+            let axis = axis.normalized().unwrap_or(Vector3::ZERO);
+            let (right, up) = CurveDef::basis(axis);
+            let cv = trig_range(1.0, 0.0, v0, v1);
+            let sv = trig_range(0.0, 1.0, v0, v1);
+            let m0 = *major_radius + *minor_radius * cv.0;
+            let m1 = *major_radius + *minor_radius * cv.1;
+            let ring = (m0.min(m1), m0.max(m1));
+            let axial = interval_mul((*minor_radius, *minor_radius), sv);
+            let axis_bounds = |o: f64, a: f64, r_vec: f64, u_vec: f64| {
+                let rad = interval_mul(trig_range(r_vec, u_vec, u0, u1), ring);
+                let ax = interval_mul((a, a), axial);
+                (o + rad.0 + ax.0, o + rad.1 + ax.1)
+            };
+            let (x0, x1) = axis_bounds(centre.x, axis.x, right.x, up.x);
+            let (y0, y1) = axis_bounds(centre.y, axis.y, right.y, up.y);
+            let (z0, z1) = axis_bounds(centre.z, axis.z, right.z, up.z);
+            Some(Aabb3::new(Point3::new(x0, y0, z0), Point3::new(x1, y1, z1)))
+        }
+        SurfaceDef::Extrusion {
+            generator,
+            direction,
+        } => {
+            let along = direction.normalized().unwrap_or(Vector3::ZERO);
+            let gen_box = curve_conservative_bounds(generator, u0, u1)?;
+            let a = along * v0;
+            let b = along * v1;
+            Some(Aabb3::new(
+                Point3::new(
+                    gen_box.min.x + a.x.min(b.x),
+                    gen_box.min.y + a.y.min(b.y),
+                    gen_box.min.z + a.z.min(b.z),
+                ),
+                Point3::new(
+                    gen_box.max.x + a.x.max(b.x),
+                    gen_box.max.y + a.y.max(b.y),
+                    gen_box.max.z + a.z.max(b.z),
+                ),
+            ))
+        }
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => {
+            let axis = axis_dir.normalized().unwrap_or(Vector3::ZERO);
+            let gen_box = curve_conservative_bounds(generator, v0, v1)?;
+            let mut min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for cx in [gen_box.min.x, gen_box.max.x] {
+                for cy in [gen_box.min.y, gen_box.max.y] {
+                    for cz in [gen_box.min.z, gen_box.max.z] {
+                        let rel = Point3::new(cx, cy, cz) - *axis_origin;
+                        let h = rel.dot(axis);
+                        let base = *axis_origin + axis * h;
+                        let perp = rel - axis * h;
+                        let cross = axis.cross(perp);
+                        let (x0, x1) = trig_range(perp.x, cross.x, u0, u1);
+                        let (y0, y1) = trig_range(perp.y, cross.y, u0, u1);
+                        let (z0, z1) = trig_range(perp.z, cross.z, u0, u1);
+                        min = Point3::new(
+                            min.x.min(base.x + x0),
+                            min.y.min(base.y + y0),
+                            min.z.min(base.z + z0),
+                        );
+                        max = Point3::new(
+                            max.x.max(base.x + x1),
+                            max.y.max(base.y + y1),
+                            max.z.max(base.z + z1),
+                        );
+                    }
+                }
+            }
+            min.x.is_finite().then(|| Aabb3::new(min, max))
+        }
+        SurfaceDef::Nurbs(ns) => crate::nurbs::active_control_bounds(ns, (u0, u1), (v0, v1))
+            .or_else(|| Aabb3::from_points(ns.control.iter().flatten().copied())),
+        SurfaceDef::Offset { base, distance } => {
+            conservative_surface_bounds(base, range).map(|b| b.expanded(distance.abs()))
+        }
+    }
+}
+
+/// Conservative bounding box covering a face's trim and its underlying surface patch.
+pub(super) fn face_bounds(surface: &SurfaceDef, chart: &Chart, tolerance: Tolerance) -> Aabb3 {
+    let rim_bounds =
+        Aabb3::from_points(chart.rims.iter().flat_map(|rim| rim.space.iter().copied()));
+    let surf_bounds = conservative_surface_bounds(surface, chart.range);
+    let bounds = match (rim_bounds, surf_bounds) {
+        (Some(a), Some(b)) => a.union(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => {
+            let zero = Point3::new(0.0, 0.0, 0.0);
+            Aabb3::new(zero, zero)
+        }
+    };
+    let pad = bounds.diagonal() * 1e-6 + linear(tolerance) * 4.0;
+    bounds.expanded(pad)
 }
