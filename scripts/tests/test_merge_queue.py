@@ -342,6 +342,33 @@ class MergeQueueIntegrationTests(unittest.TestCase):
                         pass
                 self.assertIn("holder-op", str(ctx.exception))
 
+    def test_workflow_dot_paths_classify_core_and_cargo_kernel_target_name_matches(self):
+        for rel in (".github/workflows/ci.yml", "./.github/workflows/ci.yml"):
+            self.assertTrue(mq.is_core_path(rel), rel)
+            cls = mq.classify_changed_paths([rel])
+            self.assertTrue(cls["is_core"], cls)
+            self.assertEqual(cls["batch_limit"], 1)
+            self.assertEqual(cls["core_paths"], [".github/workflows/ci.yml"])
+
+        cargo_json = "\n".join([
+            json.dumps({
+                "reason": "compiler-artifact",
+                "target": {"name": "cadio_kernel", "kind": ["lib"]},
+                "profile": {"test": False},
+                "executable": None,
+            }),
+            json.dumps({
+                "reason": "compiler-artifact",
+                "target": {"name": "cadio_kernel", "kind": ["lib"]},
+                "profile": {"test": True},
+                "executable": "/tmp/target/debug/deps/cadio_kernel-abcdef",
+            }),
+        ])
+        self.assertEqual(
+            mq._extract_kernel_test_executable(cargo_json),
+            "/tmp/target/debug/deps/cadio_kernel-abcdef",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

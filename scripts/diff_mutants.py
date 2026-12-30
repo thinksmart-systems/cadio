@@ -131,7 +131,7 @@ def discover_crate_roots(repo_root: str) -> dict[str, Any]:
 
 
 def is_production_rust_source(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = re.sub(r"^(?:\./)+", "", rel_path.replace("\\", "/"))
     if not norm.endswith(".rs"):
         return False
     parts = norm.split("/")
@@ -144,7 +144,7 @@ def is_production_rust_source(rel_path: str) -> bool:
 
 
 def map_rust_file_to_crate(rel_path: str, crate_roots: dict[str, Any]) -> dict[str, str] | None:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = re.sub(r"^(?:\./)+", "", rel_path.replace("\\", "/"))
     for member in sorted(crate_roots["workspace_members"], key=len, reverse=True):
         if norm.startswith(member + "/"):
             return {"scope": "workspace", "manifest_dir": ".", "crate_dir": member}

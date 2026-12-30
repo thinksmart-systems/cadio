@@ -229,6 +229,35 @@ class QualityStampAndPrePushTests(unittest.TestCase):
             self.assertIn("reusing verified quality stamp", l3_second.stdout)
             self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["lane1", "lane2", "lane3"])
 
+            # Non-HEAD branch push MUST validate the actual pushed commit in an isolated worktree (never checked-out HEAD)!
+            _git(work, "checkout", "-b", "feat/other-rust", emb_sha)
+            (work / "crates" / "cadio-kernel" / "src" / "lib.rs").write_text("pub fn a() { /* v2 */ }\n", encoding="utf-8")
+            _git(work, "add", ".")
+            _git(work, "commit", "-m", "rust change on non-HEAD branch")
+            pushed_non_head_sha = _git(work, "rev-parse", "HEAD")
+            _git(work, "checkout", "main")  # HEAD is still emb_sha (which has a valid stamp!)
+
+            checked_sha_file = tmp_path / "checked-sha.txt"
+            non_head_env = {
+                **base_env,
+                "CADIO_PRE_PUSH_LANE3_CMD": f'git rev-parse HEAD > "{checked_sha_file}"',
+            }
+            non_head_res = subprocess.run(
+                [str(work / ".githooks" / "pre-push"), "origin"],
+                cwd=str(work),
+                env=non_head_env,
+                input=f"refs/heads/feat/other-rust {pushed_non_head_sha} refs/heads/feat/other-rust {emb_sha}\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("isolated worktree", non_head_res.stdout)
+            self.assertEqual(checked_sha_file.read_text(encoding="utf-8").strip(), pushed_non_head_sha)
+            # No leaked temporary worktrees remain.
+            wt_list = _git(work, "worktree", "list", "--porcelain").splitlines()
+            wt_paths = [os.path.realpath(line[len("worktree "):]) for line in wt_list if line.startswith("worktree ")]
+            self.assertEqual(wt_paths, [os.path.realpath(work)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -207,7 +207,7 @@ def strip_ansi(text):
 def find_unmapped_rust_paths(changed_files, crate_dirs, repo_root=None):
     unmapped = []
     for path in changed_files:
-        norm = path.replace(os.sep, "/").lstrip("./")
+        norm = re.sub(r"^(?:\./)+", "", path.replace(os.sep, "/"))
         if not norm.endswith(".rs"):
             continue
         if not norm.startswith("crates/"):

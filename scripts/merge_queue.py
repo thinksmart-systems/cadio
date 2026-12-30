@@ -177,15 +177,19 @@ def resolve_warm_cargo_target_dir(repo_root: str, env: dict[str, str] | None = N
     return os.path.join(os.path.expanduser("~"), ".cache", "cadio-target")
 
 
+def _normalize_rel_path(rel_path: str) -> str:
+    return re.sub(r"^(?:\./)+", "", rel_path.replace("\\", "/"))
+
+
 def is_core_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = _normalize_rel_path(rel_path)
     if norm in CORE_EXACT_FILES:
         return True
     return any(norm.startswith(prefix) for prefix in CORE_PATH_PREFIXES)
 
 
 def classify_changed_paths(paths: list[str] | tuple[str, ...]) -> dict[str, Any]:
-    cleaned = sorted({p.replace("\\", "/").lstrip("./") for p in paths if p and p.strip()})
+    cleaned = sorted({_normalize_rel_path(p) for p in paths if p and p.strip()})
     core_paths = [p for p in cleaned if is_core_path(p)]
     is_core = len(core_paths) > 0
     return {
@@ -682,6 +686,37 @@ def _build_gate_env(ctx: dict[str, Any], base_sha: str, candidate_sha: str, item
     return env
 
 
+def _extract_kernel_test_executable(cargo_json_stdout: str) -> str:
+    executables: list[str] = []
+    for line in cargo_json_stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target = msg.get("target") or {}
+        profile = msg.get("profile") or {}
+        kinds = target.get("kind") or []
+        name = target.get("name")
+        executable = msg.get("executable")
+        if (
+            name in ("cadio_kernel", "cadio-kernel")
+            and isinstance(kinds, list)
+            and any(k in ("lib", "rlib") for k in kinds)
+            and profile.get("test") is True
+            and isinstance(executable, str)
+            and executable
+        ):
+            executables.append(executable)
+    if len(executables) != 1:
+        raise RuntimeError(f"expected 1 cadio-kernel test executable, got {len(executables)}")
+    return executables[0]
+
+
 def _build_kernel_bench_binary(worktree_dir: str, env: dict[str, str], out_path: Path) -> str:
     res = subprocess.run(
         [
@@ -703,26 +738,8 @@ def _build_kernel_bench_binary(worktree_dir: str, env: dict[str, str], out_path:
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
         raise RuntimeError(f"failed to compile cadio-kernel test binary for ABBA: {detail}")
-    executables: list[str] = []
-    for line in res.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        target = msg.get("target") or {}
-        if (
-            msg.get("reason") == "compiler-artifact"
-            and target.get("name") == "cadio-kernel"
-            and isinstance(msg.get("executable"), str)
-            and msg["executable"]
-        ):
-            executables.append(msg["executable"])
-    if len(executables) != 1:
-        raise RuntimeError(f"expected 1 cadio-kernel test executable, got {len(executables)}")
-    shutil.copy2(executables[0], out_path)
+    exe_path = _extract_kernel_test_executable(res.stdout)
+    shutil.copy2(exe_path, out_path)
     os.chmod(out_path, 0o755)
     return str(out_path)
 

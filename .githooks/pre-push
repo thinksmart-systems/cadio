@@ -24,7 +24,16 @@ done <<< "$git_local_vars"
 
 diff_tmp="$(mktemp)"
 stamp_snapshot_tmp="$(mktemp)"
+tmp_worktrees=()
 cleanup() {
+    local wt_parent
+    if ((${#tmp_worktrees[@]} > 0)); then
+        for wt_parent in "${tmp_worktrees[@]}"; do
+            git -C "$ROOT" worktree remove --force "$wt_parent/worktree" >/dev/null 2>&1 || true
+            rm -rf "$wt_parent"
+        done
+        git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
+    fi
     rm -f "$diff_tmp" "$stamp_snapshot_tmp"
 }
 trap cleanup EXIT
@@ -149,8 +158,22 @@ force_full=0
 full_reason=""
 changed_count=0
 workflow_files=()
+pushed_shas=()
 all_pushed_shas_match_head=1
 current_head_sha="$(git rev-parse --verify --quiet HEAD^{commit} 2>/dev/null || true)"
+
+record_pushed_sha() {
+    local sha="$1"
+    local existing
+    if ((${#pushed_shas[@]} > 0)); then
+        for existing in "${pushed_shas[@]}"; do
+            if [[ "$existing" == "$sha" ]]; then
+                return 0
+            fi
+        done
+    fi
+    pushed_shas+=("$sha")
+}
 
 record_workflow_file() {
     local p="$1"
@@ -212,6 +235,9 @@ if ((${#push_lines[@]} > 0)); then
         has_non_delete_update=1
         if [[ -z "$current_head_sha" || "$local_sha" != "$current_head_sha" ]]; then
             all_pushed_shas_match_head=0
+        fi
+        if git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+            record_pushed_sha "$local_sha"
         fi
         if [[ "$force_full" == 1 ]]; then
             continue
@@ -294,45 +320,93 @@ if [[ "${CADIO_PRE_PUSH_FORCE:-0}" == "1" ]]; then
     full_reason="forced by CADIO_PRE_PUSH_FORCE=1"
 fi
 
+run_gate_for_targets() {
+    local gate_fn="$1"
+    if [[ "$all_pushed_shas_match_head" == 1 ]]; then
+        "$gate_fn" "$ROOT"
+        return 0
+    fi
+    if ((${#pushed_shas[@]} == 0)); then
+        printf 'pre-push: refusing push without verifiable commit SHA (fail-closed).\n' >&2
+        exit 1
+    fi
+    local sha wt_parent wt
+    for sha in "${pushed_shas[@]}"; do
+        wt_parent="$(mktemp -d "${TMPDIR:-/tmp}/cadio-prepush-wt.XXXXXX")"
+        wt="$wt_parent/worktree"
+        tmp_worktrees+=("$wt_parent")
+        git -C "$ROOT" worktree add --detach "$wt" "$sha" >/dev/null
+        printf 'pre-push: validating pushed commit %s in isolated worktree.\n' "${sha:0:12}"
+        (cd "$wt" && "$gate_fn" "$wt")
+    done
+}
+
+run_lane1_gate() {
+    local target_dir="$1"
+    if [[ -n "${CADIO_PRE_PUSH_LANE1_CMD:-}" ]]; then
+        (cd "$target_dir" && sh -c "$CADIO_PRE_PUSH_LANE1_CMD")
+    else
+        (cd "$target_dir" && just static-checks && just spec-check)
+    fi
+}
+
+run_lane2_gate() {
+    local target_dir="$1"
+    if [[ -n "${CADIO_PRE_PUSH_LANE2_CMD:-}" ]]; then
+        (cd "$target_dir" && sh -c "$CADIO_PRE_PUSH_LANE2_CMD")
+    else
+        # `just fast-check` runs static-checks + governance-test + spec-check + ast-check with zero Cargo.
+        (
+            cd "$target_dir"
+            just fast-check
+            lane2_tests=()
+            for candidate in "$target_dir"/scripts/tests/test_*.py; do
+                [[ -f "$candidate" ]] || continue
+                base="$(basename "$candidate")"
+                case "$base" in
+                    # Installer suites compile tools/cadio-installer and route to Lane 3.
+                    test_installer.py | test_linux_installer.py | test_windows_installer.py)
+                        continue
+                        ;;
+                esac
+                lane2_tests+=("scripts/tests/$base")
+            done
+            if ((${#lane2_tests[@]} > 0)); then
+                python3 -B -m unittest "${lane2_tests[@]}"
+            fi
+            if ((${#workflow_files[@]} > 0)) && command -v actionlint >/dev/null 2>&1; then
+                existing_workflows=()
+                for wf in "${workflow_files[@]}"; do
+                    [[ -f "$target_dir/$wf" ]] && existing_workflows+=("$wf")
+                done
+                if ((${#existing_workflows[@]} > 0)); then
+                    actionlint "${existing_workflows[@]}"
+                fi
+            fi
+        )
+    fi
+}
+
+run_lane3_gate() {
+    local target_dir="$1"
+    if [[ -n "${CADIO_PRE_PUSH_LANE3_CMD:-}" ]]; then
+        (cd "$target_dir" && sh -c "$CADIO_PRE_PUSH_LANE3_CMD")
+    else
+        (cd "$target_dir" && just fmt-check && just fast-check && just verify-fast)
+    fi
+}
+
 # Lane 1: strictly non-embedded docs/OpenSpec-only push (<15s).
 if [[ "$force_full" == 0 && "$all_docs_only" == 1 && "$changed_count" -gt 0 ]]; then
     printf 'pre-push: docs/OpenSpec-only push (%d file(s)); running Lane 1 fast gate.\n' "$changed_count"
-    if [[ -n "${CADIO_PRE_PUSH_LANE1_CMD:-}" ]]; then
-        sh -c "$CADIO_PRE_PUSH_LANE1_CMD"
-    else
-        just static-checks
-        just spec-check
-    fi
+    run_gate_for_targets run_lane1_gate
     exit 0
 fi
 
 # Lane 2: strictly non-Rust scripts/workflows/hooks/justfile/docs push (zero Cargo).
 if [[ "$force_full" == 0 && "$changed_count" -gt 0 ]]; then
     printf 'pre-push: non-Rust scripts/workflows/hooks push (%d file(s)); running Lane 2 zero-Cargo gate.\n' "$changed_count"
-    if [[ -n "${CADIO_PRE_PUSH_LANE2_CMD:-}" ]]; then
-        sh -c "$CADIO_PRE_PUSH_LANE2_CMD"
-    else
-        # `just fast-check` runs static-checks + governance-test + spec-check + ast-check with zero Cargo.
-        just fast-check
-        lane2_tests=()
-        for candidate in "$ROOT"/scripts/tests/test_*.py; do
-            [[ -f "$candidate" ]] || continue
-            base="$(basename "$candidate")"
-            case "$base" in
-                # Installer suites compile tools/cadio-installer and route to Lane 3.
-                test_installer.py | test_linux_installer.py | test_windows_installer.py)
-                    continue
-                    ;;
-            esac
-            lane2_tests+=("scripts/tests/$base")
-        done
-        if ((${#lane2_tests[@]} > 0)); then
-            python3 -B -m unittest "${lane2_tests[@]}"
-        fi
-        if ((${#workflow_files[@]} > 0)) && command -v actionlint >/dev/null 2>&1; then
-            actionlint "${workflow_files[@]}"
-        fi
-    fi
+    run_gate_for_targets run_lane2_gate
     exit 0
 fi
 
@@ -349,18 +423,12 @@ if [[ -z "$full_reason" ]]; then
 fi
 printf 'pre-push: running Lane 3 full quality gate (%s).\n' "$full_reason"
 
-if [[ -f "$ROOT/scripts/quality_stamp.py" ]]; then
+if [[ "$all_pushed_shas_match_head" == 1 && -f "$ROOT/scripts/quality_stamp.py" ]]; then
     python3 "$ROOT/scripts/quality_stamp.py" capture --repo "$ROOT" --out "$stamp_snapshot_tmp" || true
 fi
 
-if [[ -n "${CADIO_PRE_PUSH_LANE3_CMD:-}" ]]; then
-    sh -c "$CADIO_PRE_PUSH_LANE3_CMD"
-else
-    just fmt-check
-    just fast-check
-    just verify-fast
-fi
+run_gate_for_targets run_lane3_gate
 
-if [[ -f "$ROOT/scripts/quality_stamp.py" && -s "$stamp_snapshot_tmp" ]]; then
+if [[ "$all_pushed_shas_match_head" == 1 && -f "$ROOT/scripts/quality_stamp.py" && -s "$stamp_snapshot_tmp" ]]; then
     python3 "$ROOT/scripts/quality_stamp.py" write --repo "$ROOT" --expected-snapshot "$stamp_snapshot_tmp" || true
 fi
