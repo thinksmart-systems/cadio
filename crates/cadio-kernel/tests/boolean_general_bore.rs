@@ -563,7 +563,95 @@ fn micro_scale_and_large_magnitude_axis_inputs_remain_exact() {
         1e-5,
     );
 
-    // 2. Unnormalized huge-magnitude axis vector must normalize without overflow.
+    // 2. Sub-unit (0.001 extent) solid with explicit 1e-10 linear tolerance preserves its stated
+    //    tolerance instead of clamping to Body::extent()'s 1.0 floor (Codex P2 regression).
+    let sub_unit_tol = Tolerance::for_scale(1e-3);
+    assert!(sub_unit_tol.linear() <= 1e-9);
+    let sub_profile = Profile::polyline(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0e-3, 0.0),
+        Point2::new(1.0e-3, 4.0e-4),
+        Point2::new(4.0e-4, 4.0e-4),
+        Point2::new(4.0e-4, 1.0e-3),
+        Point2::new(0.0, 1.0e-3),
+    ])
+    .expect("sub-unit L-profile");
+    let mut sub_solid = extrude(
+        &sub_profile,
+        Limit::offset(2.5e-4),
+        Limit::offset(2.5e-4),
+        sub_unit_tol,
+    )
+    .expect("sub-unit solid");
+    // Stamp explicit sub-unit tolerance across the body (extrude_on clamps its default scale to 1.0).
+    sub_solid.tolerance = sub_unit_tol;
+    for v in &mut sub_solid.vertices {
+        v.tolerance = sub_unit_tol;
+    }
+    for e in &mut sub_solid.edges {
+        e.tolerance = sub_unit_tol;
+    }
+    for f in sub_solid.shells.iter_mut().flat_map(|s| &mut s.faces) {
+        f.tolerance = sub_unit_tol;
+    }
+    let sub_vol = mass::volume(&sub_solid);
+    let sub_r = 1.0e-4;
+    let sub_bored = cut_through_hole(&sub_solid, Hole::at(7.0e-4, 2.0e-4, sub_r))
+        .expect("sub-unit solid bore must succeed");
+    assert!(
+        sub_bored.tolerance.linear() < 1e-8,
+        "sub-unit tolerance must not be floored at 1e-7: {:?}",
+        sub_bored.tolerance
+    );
+    assert_valid_watertight_volume(
+        "sub-unit L-profile bore (r=1e-4)",
+        &sub_bored,
+        sub_vol - PI * sub_r * sub_r * 5.0e-4,
+        1e-4,
+    );
+
+    // Verify sub-unit bores down to r = 1e-6 (well below Body::extent()'s old 1.0 clamp) remove
+    // exact volume, stay single-shell watertight, and preserve the sub-unit tolerance.
+    for fine_r in [1.0e-5, 2.0e-6, 1.0e-6] {
+        let fine_bored = cut_through_hole(&sub_solid, Hole::at(7.0e-4, 2.0e-4, fine_r))
+            .unwrap_or_else(|err| panic!("sub-unit r={fine_r:.1e} bore must succeed: {err:?}"));
+        assert_eq!(fine_bored.shells.len(), 1);
+        assert_eq!(fine_bored.face_count(), 9);
+        assert!(
+            fine_bored.tolerance.linear() < 1e-8,
+            "sub-unit tolerance must stay fine for r={fine_r:.1e}: {:?}",
+            fine_bored.tolerance
+        );
+        validate(&fine_bored).expect("fine sub-unit bore validates");
+        let actual_diff = sub_vol - mass::volume(&fine_bored);
+        let expected_diff = PI * fine_r * fine_r * 5.0e-4;
+        assert!(
+            (actual_diff - expected_diff).abs() / expected_diff < 1e-4,
+            "sub-unit r={fine_r:.1e}: removed {actual_diff:.6e} vs expected {expected_diff:.6e}"
+        );
+    }
+
+    // A bore below the cellular boolean's internal 1e-6 weld threshold (r = 1e-7) must NOT be
+    // rejected as Degenerate by a clamped 1.0 extent floor, and must never silently return an
+    // unchanged-volume body.
+    let ultra_fine = cut_through_hole(&sub_solid, Hole::at(7.0e-4, 2.0e-4, 1.0e-7));
+    match ultra_fine {
+        Ok(b) => {
+            validate(&b).expect("ultra-fine bore validates");
+            assert!(
+                mass::volume(&b) < sub_vol,
+                "ultra-fine bore returning Ok must remove positive material"
+            );
+        }
+        Err(err) => {
+            assert!(
+                matches!(err, KernelError::Unsupported { .. }),
+                "sub-unit r=1e-7 must not be misclassified as Degenerate, got {err:?}"
+            );
+        }
+    }
+
+    // 3. Unnormalized huge-magnitude axis vector must normalize without overflow.
     let block = filleted_block();
     let block_vol = mass::volume(&block);
     let huge_axis = OrientedHole::new(

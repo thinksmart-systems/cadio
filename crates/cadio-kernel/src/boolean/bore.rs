@@ -144,10 +144,7 @@ pub(super) fn cut_general_through_hole_journalled(
         ));
     }
 
-    let tolerance = target
-        .tolerance
-        .union(Tolerance::for_scale(target.extent()));
-    let bounds = enclosing_bounds(target, tolerance).ok_or(KernelError::Degenerate {
+    let bounds = enclosing_bounds(target, target.tolerance).ok_or(KernelError::Degenerate {
         what: "the target solid has no finite geometric bounds",
     })?;
     if !is_finite_aabb(&bounds) {
@@ -155,6 +152,14 @@ pub(super) fn cut_general_through_hole_journalled(
             what: "the target solid has non-finite bounds",
         });
     }
+    let geometric_scale = bounds.diagonal();
+    let tolerance = if geometric_scale.is_finite() && geometric_scale > 0.0 {
+        target
+            .tolerance
+            .union(Tolerance::for_scale(geometric_scale))
+    } else {
+        target.tolerance
+    };
     if hole.radius <= tolerance.linear() * 2.0 {
         return Err(KernelError::Degenerate {
             what: "the hole radius is smaller than the body's linear tolerance",
@@ -237,13 +242,25 @@ pub(super) fn cut_general_through_hole_journalled(
         });
     }
 
-    let tool = crate::extrude_on(
+    let mut tool = crate::extrude_on(
         &Profile::circle(hole.radius),
         plane,
         crate::Limit::offset(half_length),
         crate::Limit::offset(half_length),
         tolerance,
     )?;
+    if tool.tolerance.linear() > tolerance.linear() {
+        tool.tolerance = tolerance;
+        for vertex in &mut tool.vertices {
+            vertex.tolerance = tolerance;
+        }
+        for edge in &mut tool.edges {
+            edge.tolerance = tolerance;
+        }
+        for face in tool.shells.iter_mut().flat_map(|shell| &mut shell.faces) {
+            face.tolerance = tolerance;
+        }
+    }
 
     let result = crate::fuse::fuse_region(
         target,
@@ -258,6 +275,27 @@ pub(super) fn cut_general_through_hole_journalled(
             "the cut leaves no boundary: the hole removes the entire solid",
         )
     })?;
+
+    if let (Ok(vol_before), Ok(vol_after)) = (
+        crate::mass::try_volume(target),
+        crate::mass::try_volume(&result.body),
+    ) && vol_before.is_finite()
+        && vol_before > 0.0
+        && vol_after.is_finite()
+    {
+        if vol_after <= 0.0 {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(operation),
+                "the cut leaves no boundary: the hole removes the entire solid",
+            ));
+        }
+        if vol_after >= vol_before {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(operation),
+                "the hole did not remove measurable material from the target solid",
+            ));
+        }
+    }
 
     Ok(result)
 }
