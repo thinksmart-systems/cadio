@@ -1103,9 +1103,9 @@ fn a_grazing_rim_does_not_join_isolated_hits_into_a_section() {
     let tol = Tolerance::for_scale(20.);
     // At z = 2 the torus reaches its highest circle. A vertical plane
     // restricted to z >= 2 can meet it only at isolated points.
-    for y in [5.99995, 5.99999, 6., 6.00005] {
+    for y in [5.995, 5.99995, 5.99999, 6., 6.00005] {
         let plane = SurfaceDef::plane(Point3::new(0., y, 0.), Vector3::new(0., 1., 0.));
-        for bottom in [2., 1.9999] {
+        for bottom in [2., 1.9999, 1.99] {
             let patch = Domain::new(-4., -bottom, -y, y);
             for (a, da, b, db) in [
                 (&ring, quadrant, &plane, patch),
@@ -1117,7 +1117,21 @@ fn a_grazing_rim_does_not_join_isolated_hits_into_a_section() {
                 } else {
                     let arcs = branches(result);
                     assert_eq!(arcs.len(), 1);
-                    let arc = &arcs[0].curve_3d;
+                    let branch = &arcs[0];
+                    check_branch(branch, a, b, tol, 20.);
+                    let arc = &branch.curve_3d;
+                    // Sample each span, especially the two next to the trims.
+                    // On the upper half of the torus, x and the plane offset
+                    // determine z independently of either parameter curve.
+                    for span in arc.knots.windows(2).filter(|k| k[0] < k[1]) {
+                        for step in 1..11 {
+                            let t = span[0] + (span[1] - span[0]) * f64::from(step) / 11.;
+                            let p = arc.point_at(t);
+                            let z = (4. - (p.x.hypot(y) - 6.).powi(2)).sqrt();
+                            assert!((p.y - y).abs() <= tol.linear());
+                            assert!((p.z - z).abs() <= tol.linear());
+                        }
+                    }
                     let r = 6. + (4. - bottom * bottom).sqrt();
                     let reach = (r * r - y * y).sqrt();
                     let mut ends = [arc.point_at(0.), arc.point_at(1.)];

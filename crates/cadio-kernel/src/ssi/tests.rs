@@ -390,3 +390,49 @@ fn short_tangent_intervals_are_independent_of_face_order() {
         }
     }
 }
+
+#[test]
+fn open_sections_reproduce_polynomials_through_uneven_stations() {
+    // Two spans determine a parabola. With more stations the section
+    // may be cubic, including the spans next to the two trims.
+    for knots in [
+        &[0., 0.2, 1.][..],
+        &[0., 0.1, 0.7, 1.],
+        &[0., 0.19, 0.21, 0.8, 1.],
+    ] {
+        let point = |t: f64| {
+            [
+                t,
+                t * (1. - t),
+                if knots.len() > 3 { t.powi(3) } else { 0. },
+            ]
+        };
+        let values: Vec<_> = knots.iter().copied().map(point).collect();
+        let curve = fit::spline_curve(&values, knots, false).expect("open spline");
+        for i in 0..=43 {
+            let t = f64::from(i) / 43.;
+            let [x, y, z] = point(t);
+            assert!(curve.point_at(t).distance(Point3::new(x, y, z)) < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn agreement_measures_the_interior_of_short_trim_spans() {
+    let plane = cross_section(1.);
+    let chart = PCurve::Line2 {
+        from: Point2::new(0., 0.),
+        to: Point2::new(1., 0.),
+    };
+    let ts = [0., 0.002, 0.7, 1.];
+    let points = ts.map(|t| {
+        let p = plane.eval(t, 0.).point;
+        [p.x, p.y, p.z]
+    });
+    let mut curve = fit::spline_curve(&points, &ts, false).expect("straight section");
+    // The trim and every station still agree, but the first span bows
+    // away from the support entirely between uniform check positions.
+    curve.control[1].z += 0.001;
+    let gap = branch_error(&curve, &chart, &chart, &plane, &plane);
+    assert!(gap > 0.0003, "missed a bowed span: {gap}");
+}

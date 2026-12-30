@@ -15,7 +15,7 @@ use super::*;
 /// hundred spans up. A looser tolerance stops at the first budget that passes, so a plane's line
 /// costs one span and a free-form branch costs what it costs.
 const ANCHOR_BUDGET: [usize; 10] = [24, 48, 96, 192, 384, 768, 1536, 3072, 6144, 12288];
-/// How many places the reported agreement is measured at.
+/// Minimum uniform coverage for the reported agreement.
 const ERROR_SAMPLES: usize = 101;
 /// How many trace samples one anchor-count check visits.
 const CHECK_SAMPLES: usize = 2048;
@@ -177,8 +177,6 @@ fn spline_second(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Option<Vec<[f
         return Some(second);
     }
 
-    // An open branch is held at zero curvature at both ends: a fitted branch ends where a trim cuts
-    // it, and nothing about the trim states a curvature there.
     for row in 1..spans {
         let before = ts[row] - ts[row - 1];
         let after = ts[row + 1] - ts[row];
@@ -191,9 +189,37 @@ fn spline_second(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Option<Vec<[f
             rhs[row][axis] = 6.0 * (ahead - behind);
         }
     }
-    diagonal[0] = 1.0;
-    diagonal[spans] = 1.0;
-    solve_tridiagonal(&lower, &diagonal, &upper, rhs)
+    // A trim cuts a smooth section at an arbitrary point. Forcing zero
+    // curvature there flattens both end spans. Use the not-a-knot condition:
+    // continue the neighboring cubic across the first and last interior knots.
+    if spans == 2 {
+        let second = rhs[1].map(|v| v / (3. * (ts[2] - ts[0])));
+        return Some(vec![second; count]);
+    }
+    // The second derivative varies linearly across the two spans. Eliminate
+    // the endpoint from the adjacent row so the solve stays tridiagonal.
+    for (i, outer, inner) in [
+        (1, lower[1], upper[1]),
+        (spans - 1, upper[spans - 1], lower[spans - 1]),
+    ] {
+        diagonal[i] = outer + 2. * inner;
+        rhs[i] = rhs[i].map(|v| v * inner / (outer + inner));
+        if i == 1 {
+            upper[i] = inner - outer;
+        } else {
+            lower[i] = inner - outer;
+        }
+    }
+    diagonal[0] = 1.;
+    diagonal[spans] = 1.;
+    let mut second = solve_tridiagonal(&lower, &diagonal, &upper, rhs)?;
+    for (end, near, far) in [(0, 1, 2), (spans, spans - 1, spans - 2)] {
+        let ratio = (ts[end] - ts[near]) / (ts[far] - ts[near]);
+        second[end] = std::array::from_fn(|axis| {
+            second[near][axis] + ratio * (second[far][axis] - second[near][axis])
+        });
+    }
+    Some(second)
 }
 
 /// The Thomas algorithm, one right-hand side per axis.
@@ -366,6 +392,19 @@ pub(super) fn branch_error(
         let t = step as f64 / (ERROR_SAMPLES - 1) as f64;
         worst = worst.max(disagreement(curve_3d, pcurve_a, pcurve_b, a, b, t));
     }
+    // Short trim spans can lie entirely between uniform probes. All
+    // three splines share knots, so sample each such cubic in its own
+    // interval as well, including both sides of its midpoint.
+    let spacing = 1. / (ERROR_SAMPLES - 1) as f64;
+    for pair in curve_3d.knots.windows(2) {
+        let width = pair[1] - pair[0];
+        if width > 0. && width < 4. * spacing {
+            for fraction in [0.25, 0.5, 0.75] {
+                let t = pair[0] + width * fraction;
+                worst = worst.max(disagreement(curve_3d, pcurve_a, pcurve_b, a, b, t));
+            }
+        }
+    }
     if worst.is_finite() {
         worst
     } else {
@@ -426,7 +465,6 @@ pub(super) fn fit_branch(
         return Err(SsiError::Fitting("a branch of fewer than two samples"));
     }
     let ts = chord_params(&points);
-    let target = tolerance.linear();
     let mut fallback: Option<SsiBranch> = None;
     let mut previous = 0;
     // Try one span on open traces before interpolating noisy interior
@@ -465,6 +503,14 @@ pub(super) fn fit_branch(
             closed: trace.closed,
             max_error: measured,
         };
+        // Preserve a straight generator if the trace confirms it. For
+        // curved trims, coarsening down to the full tolerance can accumulate
+        // volume drift along the edge. Aim for the marcher's precision.
+        let target = if trace.closed || selected == 2 {
+            tolerance.linear()
+        } else {
+            precision(tolerance)
+        };
         if measured <= target {
             return Ok(branch);
         }
@@ -473,7 +519,12 @@ pub(super) fn fit_branch(
                 "short section exceeds the agreement tolerance",
             ));
         }
-        fallback = Some(branch);
+        if fallback
+            .as_ref()
+            .is_none_or(|best| measured < best.max_error)
+        {
+            fallback = Some(branch);
+        }
     }
     // A budget the geometry outran is reported with the error it has rather than dropped: the
     // caller reads `max_error` and decides, and a missing branch would be a lie about topology.
