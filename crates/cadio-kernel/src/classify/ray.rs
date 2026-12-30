@@ -1,12 +1,13 @@
 //! Exact ray-face intersection against trimmed analytic and spline surfaces.
 
-use cadio_model::{Body, EntityId, Face, Point3, SurfaceDef, Tolerance};
+use cadio_model::{Body, CurveDef, EntityId, Face, Point3, SurfaceDef, Tolerance};
 
+use crate::nurbs::ControlObb;
 use crate::spatial::Aabb3;
 use crate::surface_eval::SurfaceEval;
 
 use super::GRAZE;
-use super::chart::covers_uv;
+use super::chart::{conservative_surface_bounds, covers_uv};
 use super::trim::PreparedFaceTrim;
 
 /// One place a ray meets a face: the parameter it lands at, the point, and whether the meeting is a
@@ -24,13 +25,21 @@ pub struct RayFaceHit {
 }
 
 /// The rows and columns of the patch grid a ray is culled through.
-const PATCH_STEPS: usize = 6;
+const PATCH_STEPS: usize = 8;
 
 #[derive(Clone, Copy)]
 struct PatchCell {
     u_range: (f64, f64),
     v_range: (f64, f64),
     bounds: Aabb3,
+    obb: Option<ControlObb>,
+    center_pt: Point3,
+    center_du: cadio_model::Vector3,
+    center_dv: cadio_model::Vector3,
+    center_normal: cadio_model::Vector3,
+    /// True when sampled normals across the patch stay within ~17° of `center_normal`, so a
+    /// projected tangent-plane seed is a strong first guess before trying the corner seeds.
+    monotone: bool,
 }
 
 /// Precomputed trim chart and patch bounding boxes for repeated ray queries against one face.
@@ -45,6 +54,17 @@ impl<'a> PreparedRayFace<'a> {
     pub fn new(body: &'a Body, face: &Face, tolerance: Tolerance) -> Option<Self> {
         let trim = PreparedFaceTrim::new(body, face, tolerance)?;
         let ((u0, u1), (v0, v1)) = trim.chart.range;
+        let refined_nurbs = if let SurfaceDef::Nurbs(ns) = trim.surface {
+            let u_splits: Vec<f64> = (0..=PATCH_STEPS)
+                .map(|i| u0 + (u1 - u0) * i as f64 / PATCH_STEPS as f64)
+                .collect();
+            let v_splits: Vec<f64> = (0..=PATCH_STEPS)
+                .map(|j| v0 + (v1 - v0) * j as f64 / PATCH_STEPS as f64)
+                .collect();
+            crate::nurbs::refine_for_grid(ns, &u_splits, &v_splits)
+        } else {
+            None
+        };
         let mut patches = Vec::with_capacity(PATCH_STEPS * PATCH_STEPS);
         for i in 0..PATCH_STEPS {
             for j in 0..PATCH_STEPS {
@@ -56,11 +76,23 @@ impl<'a> PreparedRayFace<'a> {
                     v0 + (v1 - v0) * j as f64 / PATCH_STEPS as f64,
                     v0 + (v1 - v0) * (j + 1) as f64 / PATCH_STEPS as f64,
                 );
-                let bounds = patch_bounds(trim.surface, (u_range, v_range), trim.bound);
+                let (bounds, obb, center_pt, center_du, center_dv, center_normal, monotone) =
+                    patch_cell_summary(
+                        trim.surface,
+                        refined_nurbs.as_ref(),
+                        (u_range, v_range),
+                        trim.bound,
+                    );
                 patches.push(PatchCell {
                     u_range,
                     v_range,
                     bounds,
+                    obb,
+                    center_pt,
+                    center_du,
+                    center_dv,
+                    center_normal,
+                    monotone,
                 });
             }
         }
@@ -76,14 +108,101 @@ impl<'a> PreparedRayFace<'a> {
         self.trim.contains_uv(uv)
     }
 
+    /// Intersect one ray against this prepared face and return `true` as soon as any valid hit
+    /// with `0 < t <= max_t` satisfies `accept`.
+    ///
+    /// Patches are tested front-to-back and culled against `max_t`, avoiding unnecessary Newton
+    /// solves on distant patches when checking binary visibility/occlusion.
+    pub fn any_hit_before(
+        &self,
+        origin: Point3,
+        direction: cadio_model::Vector3,
+        max_t: f64,
+        mut accept: impl FnMut(&RayFaceHit) -> bool,
+    ) -> bool {
+        if !max_t.is_finite() || max_t <= 0.0 {
+            return false;
+        }
+        let Some(direction) = direction.normalized() else {
+            return false;
+        };
+        let mut candidates = [(0.0_f64, 0usize); PATCH_STEPS * PATCH_STEPS];
+        let mut count = 0usize;
+        for (idx, patch) in self.patches.iter().enumerate() {
+            if let Some((near, _far)) = ray_patch_bounds(origin, direction, patch)
+                && near <= max_t
+            {
+                candidates[count] = (near, idx);
+                count += 1;
+            }
+        }
+        candidates[..count].sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        const CORNER_SEEDS: [(f64, f64); 4] =
+            [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+        let target = (self.trim.bound * 1e-2).max(f64::MIN_POSITIVE);
+        for &(_, idx) in &candidates[..count] {
+            let patch = &self.patches[idx];
+            let mut try_seed = |seed: (f64, f64)| -> bool {
+                let Some((u, v, t)) = newton_hit(
+                    self.trim.surface,
+                    seed,
+                    origin,
+                    direction,
+                    self.trim.chart.range,
+                    self.trim.bound,
+                    target,
+                ) else {
+                    return false;
+                };
+                if t <= 0.0 || t > max_t {
+                    return false;
+                }
+                let point = origin + direction * t;
+                let on_rim = self.trim.chart.rim_within(point, self.trim.bound * 4.0);
+                if !on_rim && !covers_uv(&self.trim.chart, (u, v)) {
+                    return false;
+                }
+                let at = self.trim.surface.eval(u, v);
+                let grazing = on_rim || direction.dot(at.normal).abs() <= GRAZE;
+                let hit = RayFaceHit {
+                    face: self.face,
+                    t,
+                    uv: (u, v),
+                    point,
+                    grazing,
+                };
+                accept(&hit)
+            };
+
+            if patch.monotone && direction.dot(patch.center_normal).abs() >= 0.35 {
+                let seed = linear_patch_seed(patch, origin, direction);
+                if try_seed(seed) {
+                    return true;
+                }
+            }
+            for (fu, fv) in CORNER_SEEDS {
+                let seed = (
+                    patch.u_range.0 + (patch.u_range.1 - patch.u_range.0) * fu,
+                    patch.v_range.0 + (patch.v_range.1 - patch.v_range.0) * fv,
+                );
+                if try_seed(seed) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Intersect one ray against this prepared face, returning hits in ascending distance order.
     pub fn hits(&self, origin: Point3, direction: cadio_model::Vector3) -> Vec<RayFaceHit> {
         let Some(direction) = direction.normalized() else {
             return Vec::new();
         };
         let mut found: Vec<(f64, f64, f64)> = Vec::new();
+        let target = (self.trim.bound * 1e-4).clamp(f64::MIN_POSITIVE, 1e-10);
         for patch in &self.patches {
-            if ray_box(origin, direction, &patch.bounds).is_none() {
+            if ray_patch_bounds(origin, direction, patch).is_none() {
                 continue;
             }
             for su in 0..2 {
@@ -101,6 +220,7 @@ impl<'a> PreparedRayFace<'a> {
                         direction,
                         self.trim.chart.range,
                         self.trim.bound,
+                        target,
                     ) else {
                         continue;
                     };
@@ -163,21 +283,107 @@ pub fn ray_face_hits(
         .map_or_else(Vec::new, |prepared| prepared.hits(origin, direction))
 }
 
-/// The box one patch of a face covers, from its own corners and middle.
-fn patch_bounds(surface: &SurfaceDef, patch: ((f64, f64), (f64, f64)), tolerance: f64) -> Aabb3 {
+/// Intersect the ray with the patch's center tangent plane to seed Newton directly near the
+/// crossing on smooth non-grazing subpatches.
+fn linear_patch_seed(
+    patch: &PatchCell,
+    origin: Point3,
+    direction: cadio_model::Vector3,
+) -> (f64, f64) {
+    let uc = 0.5 * (patch.u_range.0 + patch.u_range.1);
+    let vc = 0.5 * (patch.v_range.0 + patch.v_range.1);
+    let column = direction * -1.0;
+    let det = patch.center_du.dot(patch.center_dv.cross(column));
+    let scale = patch.center_du.length() * patch.center_dv.length();
+    if !det.is_finite() || scale <= 0.0 || det.abs() <= 1e-12 * scale {
+        return (uc, vc);
+    }
+    let rhs = origin - patch.center_pt;
+    let du = triple(rhs, patch.center_dv, column) / det;
+    let dv = triple(patch.center_du, rhs, column) / det;
+    if !du.is_finite() || !dv.is_finite() {
+        return (uc, vc);
+    }
+    (
+        (uc + du).clamp(patch.u_range.0, patch.u_range.1),
+        (vc + dv).clamp(patch.v_range.0, patch.v_range.1),
+    )
+}
+
+/// Conservative bounding volume and tangent-plane summary for one subpatch.
+fn patch_cell_summary(
+    surface: &SurfaceDef,
+    refined_nurbs: Option<&cadio_model::NurbsSurface>,
+    patch: ((f64, f64), (f64, f64)),
+    tolerance: f64,
+) -> (
+    Aabb3,
+    Option<ControlObb>,
+    Point3,
+    cadio_model::Vector3,
+    cadio_model::Vector3,
+    cadio_model::Vector3,
+    bool,
+) {
     let mut points = Vec::with_capacity(9);
+    let mut normals = Vec::with_capacity(9);
+    let mut center_pt = Point3::new(0.0, 0.0, 0.0);
+    let mut center_du = cadio_model::Vector3::ZERO;
+    let mut center_dv = cadio_model::Vector3::ZERO;
+    let mut center_normal = cadio_model::Vector3::ZERO;
     for i in 0..=2 {
+        let u = patch.0.0 + (patch.0.1 - patch.0.0) * i as f64 / 2.0;
         for j in 0..=2 {
-            let u = patch.0.0 + (patch.0.1 - patch.0.0) * i as f64 / 2.0;
             let v = patch.1.0 + (patch.1.1 - patch.1.0) * j as f64 / 2.0;
-            points.push(surface.eval(u, v).point);
+            let sample = surface.eval(u, v);
+            points.push(sample.point);
+            normals.push(sample.normal);
+            if i == 1 && j == 1 {
+                center_pt = sample.point;
+                center_du = sample.du;
+                center_dv = sample.dv;
+                center_normal = sample.normal;
+            }
         }
     }
-    let bounds = Aabb3::from_points(points).unwrap_or_else(|| {
+    let monotone = center_normal.length() > 0.5
+        && normals
+            .iter()
+            .all(|n| n.length() > 0.5 && n.dot(center_normal) >= 0.95);
+    let sampled_bounds = Aabb3::from_points(points).unwrap_or_else(|| {
         let zero = cadio_model::Point3::new(0.0, 0.0, 0.0);
         Aabb3::new(zero, zero)
     });
-    bounds.expanded(bounds.diagonal() * 0.05 + tolerance)
+    let conservative = match (surface, refined_nurbs) {
+        (SurfaceDef::Nurbs(_), Some(refined)) => {
+            crate::nurbs::active_control_bounds(refined, patch.0, patch.1)
+                .or_else(|| conservative_surface_bounds(surface, patch))
+        }
+        _ => conservative_surface_bounds(surface, patch),
+    };
+    let bounds = conservative.map_or(sampled_bounds, |c| sampled_bounds.union(c));
+    let pad = bounds.diagonal() * 1e-6 + tolerance * 2.0;
+    let obb = if let SurfaceDef::Nurbs(ns) = surface
+        && let Some(e3) = center_normal.normalized()
+    {
+        let e1 = (center_du - e3 * center_du.dot(e3))
+            .normalized()
+            .unwrap_or_else(|| CurveDef::basis(e3).0);
+        let e2 = e3.cross(e1);
+        let hull_surf = refined_nurbs.unwrap_or(ns);
+        crate::nurbs::active_control_obb(hull_surf, patch.0, patch.1, center_pt, [e1, e2, e3], pad)
+    } else {
+        None
+    };
+    (
+        bounds.expanded(pad),
+        obb,
+        center_pt,
+        center_du,
+        center_dv,
+        center_normal,
+        monotone,
+    )
 }
 
 /// The parameters at which a ray meets a surface inside one patch, by three-equation Newton.
@@ -188,16 +394,13 @@ fn newton_hit(
     direction: cadio_model::Vector3,
     range: ((f64, f64), (f64, f64)),
     bound: f64,
+    target: f64,
 ) -> Option<(f64, f64, f64)> {
     let (mut u, mut v) = seed;
     let first = surface.eval(u, v);
     let mut t = (first.point - origin).dot(direction).max(0.0);
     let mut best: Option<(f64, f64, f64, f64)> = None;
-    // The walk is asked for two orders more than the caller's tolerance: Newton is quadratic once it
-    // is close, so the extra digits cost a step or two, and a hit's distance is then the geometry's
-    // rather than the tolerance's.
-    let target = (bound * 1e-2).max(f64::MIN_POSITIVE);
-    for _ in 0..48 {
+    for _ in 0..24 {
         let at = surface.eval(u, v);
         let residual = at.point - origin - direction * t;
         let length = residual.length();
@@ -227,12 +430,15 @@ fn newton_hit(
         }
         let (previous, current) = ((u, v, t), length);
         let mut accepted = false;
-        for _ in 0..10 {
+        for _ in 0..6 {
             let next_u = (u + along_u).clamp(range.0.0, range.0.1);
             let next_v = (v + along_v).clamp(range.1.0, range.1.1);
             let next_t = (t + along_ray).max(0.0);
-            let candidate = surface.eval(next_u, next_v);
-            let length = (candidate.point - origin - direction * next_t).length();
+            let candidate_pt = match surface {
+                SurfaceDef::Nurbs(ns) => crate::nurbs::evaluate_point(ns, next_u, next_v),
+                _ => surface.eval(next_u, next_v).point,
+            };
+            let length = (candidate_pt - origin - direction * next_t).length();
             if length < current {
                 u = next_u;
                 v = next_v;
@@ -266,6 +472,51 @@ fn triple(
     first.dot(second.cross(third))
 }
 
+/// Conservative ray intersection interval against a subpatch's AABB and optional control-hull OBB.
+fn ray_patch_bounds(
+    origin: Point3,
+    direction: cadio_model::Vector3,
+    patch: &PatchCell,
+) -> Option<(f64, f64)> {
+    let (mut near, mut far) = ray_box(origin, direction, &patch.bounds)?;
+    if let Some(obb) = &patch.obb {
+        let (o_near, o_far) = ray_obb(origin, direction, obb)?;
+        near = near.max(o_near);
+        far = far.min(o_far);
+        if far < near.max(0.0) {
+            return None;
+        }
+    }
+    Some((near, far))
+}
+
+/// The stretch of a ray inside an oriented bounding box, or `None` when it misses it.
+fn ray_obb(
+    origin: Point3,
+    direction: cadio_model::Vector3,
+    obb: &ControlObb,
+) -> Option<(f64, f64)> {
+    let rel = origin - obb.origin;
+    let mut near = f64::NEG_INFINITY;
+    let mut far = f64::INFINITY;
+    for k in 0..3 {
+        let start = rel.dot(obb.axes[k]);
+        let along = direction.dot(obb.axes[k]);
+        let (low, high) = (obb.min[k], obb.max[k]);
+        if along.abs() <= f64::MIN_POSITIVE {
+            if start < low || start > high {
+                return None;
+            }
+            continue;
+        }
+        let first = (low - start) / along;
+        let second = (high - start) / along;
+        near = near.max(first.min(second));
+        far = far.min(first.max(second));
+    }
+    (far >= near.max(0.0)).then_some((near, far))
+}
+
 /// The stretch of a ray inside a box, or `None` when it misses it.
 fn ray_box(origin: Point3, direction: cadio_model::Vector3, bounds: &Aabb3) -> Option<(f64, f64)> {
     let mut near = f64::NEG_INFINITY;
@@ -288,4 +539,217 @@ fn ray_box(origin: Point3, direction: cadio_model::Vector3, bounds: &Aabb3) -> O
         far = far.min(first.max(second));
     }
     (far >= near.max(0.0)).then_some((near, far))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classify::PointLocation;
+    use crate::classify::point::PointClassifier;
+    use crate::{Limit, extrude};
+    use cadio_model::{Domain, NurbsSurface, Profile, Vector3};
+
+    #[test]
+    fn any_hit_before_falls_back_to_corner_seeds_on_nonuniform_planar_nurbs() {
+        let tol = Tolerance::default();
+        // Planar degree-1 patch S(u, v) = (f(u), v, 0) with f' = 1e-8 on [0, 0.01] and
+        // [0.055, 0.07], and f' = 1 elsewhere: sampled normals are constant everywhere, yet the
+        // tangent-plane seed from the patch center clamps to u = 0 and fails backtracking.
+        let knots_u = [0.0, 0.0, 0.01, 0.055, 0.07, 1.0, 1.0];
+        let u_vals = [0.0, 0.01, 0.055, 0.07, 1.0];
+        let mut x_vals = Vec::with_capacity(u_vals.len());
+        let mut x = 0.0_f64;
+        x_vals.push(x);
+        for w in u_vals.windows(2) {
+            let slope = if (w[0] == 0.0 && w[1] == 0.01) || (w[0] == 0.055 && w[1] == 0.07) {
+                1e-8
+            } else {
+                1.0
+            };
+            x += slope * (w[1] - w[0]);
+            x_vals.push(x);
+        }
+        let max_x = *x_vals.last().expect("max_x");
+        let mut control = Vec::with_capacity(x_vals.len());
+        let mut weights = Vec::with_capacity(x_vals.len());
+        for &cx in &x_vals {
+            control.push(vec![Point3::new(cx, 0.0, 0.0), Point3::new(cx, 1.0, 0.0)]);
+            weights.push(vec![1.0, 1.0]);
+        }
+        let patch = NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            control,
+            weights,
+            knots_u: knots_u.to_vec(),
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        };
+        // Build a matching box on [0, max_x] × [0, 1] × [-1, 0] and replace its z = 0 top face.
+        let mut body = extrude(
+            &Profile::rectangle(max_x, 1.0),
+            Limit::offset(0.5),
+            Limit::offset(0.5),
+            tol,
+        )
+        .expect("box");
+        let shift = Vector3::new(0.5 * max_x, 0.5, -0.5);
+        for v in &mut body.vertices {
+            v.point = v.point + shift;
+        }
+        for c in &mut body.curves {
+            match c {
+                CurveDef::Line { origin, .. } => *origin = *origin + shift,
+                _ => panic!("unexpected non-line curve on box"),
+            }
+        }
+        for s in &mut body.surfaces {
+            if let SurfaceDef::Plane { origin, .. } = s {
+                *origin = *origin + shift;
+            }
+        }
+        let top_face = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find(|f| {
+                matches!(
+                    body.surface(f.surface),
+                    Some(SurfaceDef::Plane { origin, normal })
+                        if origin.z.abs() < 1e-6 && normal.z > 0.5
+                )
+            })
+            .expect("top face")
+            .clone();
+        body.surfaces[top_face.surface.0] = SurfaceDef::nurbs(patch.clone());
+        for shell in &mut body.shells {
+            for face in &mut shell.faces {
+                if face.id == top_face.id {
+                    face.domain = Some(Domain {
+                        u0: 0.0,
+                        u1: 1.0,
+                        v0: 0.0,
+                        v1: 1.0,
+                    });
+                    for lp in &mut face.loops {
+                        for coedge in &mut lp.coedges {
+                            coedge.pcurve = None;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(crate::validate::validate(&body).is_ok());
+
+        let face = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find(|f| f.id == top_face.id)
+            .expect("top face");
+        let prepared = PreparedRayFace::new(&body, face, tol).expect("prepared");
+        let target = crate::nurbs::evaluate(&patch, 0.03125, 0.53).0;
+        let ray_origin = Point3::new(target.x, target.y, 1.0);
+        let ray_dir = Vector3::new(0.0, 0.0, -1.0);
+        assert!(
+            prepared.any_hit_before(ray_origin, ray_dir, 2.0, |hit| (hit.t - 1.0).abs() < 1e-4),
+            "any_hit_before must fall back to corner seeds when the projected seed fails"
+        );
+    }
+
+    #[test]
+    fn subpatch_conservative_bounds_preserve_interior_tent_between_eight_by_eight_stations() {
+        let tol = Tolerance::default();
+        let mut body = extrude(
+            &Profile::rectangle(10.0, 10.0),
+            Limit::offset(1.0),
+            Limit::offset(1.0),
+            tol,
+        )
+        .expect("box");
+        // Degree-1 cap with a tall tent supported on u ∈ [0.07, 0.10] peaking at u = 1/12:
+        // completely missed by every 8×8 subpatch 3×3 sample station (multiples of 1/16).
+        let u_knots = [0.0, 0.0, 0.07, 1.0 / 12.0, 0.10, 1.0, 1.0];
+        let u_pos = [0.0, 0.07, 1.0 / 12.0, 0.10, 1.0];
+        let v_pos = [0.0, 0.5, 1.0];
+        let mut control = Vec::with_capacity(u_pos.len());
+        let mut weights = Vec::with_capacity(u_pos.len());
+        for (i, &u) in u_pos.iter().enumerate() {
+            let x = -5.0 + 10.0 * u;
+            let mut row = Vec::with_capacity(v_pos.len());
+            let mut w_row = Vec::with_capacity(v_pos.len());
+            for (j, &v) in v_pos.iter().enumerate() {
+                let y = -5.0 + 10.0 * v;
+                let z = if i == 2 && j == 1 { 10.0 } else { 1.0 };
+                row.push(Point3::new(x, y, z));
+                w_row.push(1.0);
+            }
+            control.push(row);
+            weights.push(w_row);
+        }
+        let tent = NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            control,
+            weights,
+            knots_u: u_knots.to_vec(),
+            knots_v: vec![0.0, 0.0, 0.5, 1.0, 1.0],
+        };
+        let top_face_id = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find_map(|f| match body.surface(f.surface) {
+                Some(SurfaceDef::Plane { origin, normal })
+                    if (origin.z - 1.0).abs() < 1e-6 && normal.z > 0.5 =>
+                {
+                    Some((f.id, f.surface))
+                }
+                _ => None,
+            })
+            .expect("top face");
+        body.surfaces[top_face_id.1.0] = SurfaceDef::nurbs(tent);
+        for shell in &mut body.shells {
+            for face in &mut shell.faces {
+                if face.id == top_face_id.0 {
+                    face.domain = Some(Domain {
+                        u0: 0.0,
+                        u1: 1.0,
+                        v0: 0.0,
+                        v1: 1.0,
+                    });
+                    for lp in &mut face.loops {
+                        for coedge in &mut lp.coedges {
+                            coedge.pcurve = None;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(crate::validate::validate(&body).is_ok());
+
+        let peak_x = -5.0 + 10.0 / 12.0;
+        let classifier = PointClassifier::new(&body, tol);
+        assert_eq!(
+            classifier
+                .classify(Point3::new(peak_x, 0.0, 5.0))
+                .expect("inside narrow tent"),
+            PointLocation::Inside
+        );
+        let top_face = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find(|f| f.id == top_face_id.0)
+            .expect("top face");
+        let prepared = PreparedRayFace::new(&body, top_face, tol).expect("prepared");
+        assert!(
+            prepared.any_hit_before(
+                Point3::new(peak_x, 0.0, 5.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                10.0,
+                |hit| (hit.t - 5.0).abs() < 1e-4,
+            ),
+            "subpatch bounds must not cull an upward ray hitting the u=1/12 tent"
+        );
+    }
 }

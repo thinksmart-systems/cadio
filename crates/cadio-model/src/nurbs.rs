@@ -233,20 +233,27 @@ pub(crate) fn curve_point_at<P: Copy>(
     t: f64,
     lift: impl Fn(P) -> Point3,
 ) -> Point3 {
+    const MAX_INLINE_DEGREE: usize = 16;
     let t = t.clamp(knots[degree], knots[knots.len() - degree - 1]);
     let span = find_span(knots, degree, control.len(), t);
-    let mut work: Vec<[f64; 4]> = (0..=degree)
-        .map(|index| {
-            let control = lift(control[span - degree + index]);
-            let weight = weights[span - degree + index];
-            [
-                control.x * weight,
-                control.y * weight,
-                control.z * weight,
-                weight,
-            ]
-        })
-        .collect();
+    let mut stack = [[0.0_f64; 4]; MAX_INLINE_DEGREE + 1];
+    let mut heap = Vec::new();
+    let work: &mut [[f64; 4]] = if degree <= MAX_INLINE_DEGREE {
+        &mut stack[..=degree]
+    } else {
+        heap.resize(degree + 1, [0.0; 4]);
+        &mut heap
+    };
+    for (index, slot) in work.iter_mut().enumerate() {
+        let control = lift(control[span - degree + index]);
+        let weight = weights[span - degree + index];
+        *slot = [
+            control.x * weight,
+            control.y * weight,
+            control.z * weight,
+            weight,
+        ];
+    }
     for level in 1..=degree {
         for index in (level..=degree).rev() {
             let at = span - degree + index;

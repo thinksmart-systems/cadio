@@ -310,6 +310,97 @@ impl Bvh {
         found
     }
 
+    /// Visit every item whose box shares a point with `query` without allocating. Return `false`
+    /// from `visit` to stop traversal early.
+    pub fn visit_aabb(&self, query: Aabb3, mut visit: impl FnMut(usize) -> bool) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0usize; 64];
+        let mut len = 1usize;
+        let mut overflow = Vec::new();
+        while len > 0 || !overflow.is_empty() {
+            let node = if let Some(n) = overflow.pop() {
+                n
+            } else {
+                len -= 1;
+                stack[len]
+            };
+            if !self.nodes[node].bounds.intersects(&query) {
+                continue;
+            }
+            match self.nodes[node].kind {
+                NodeKind::Leaf { start, end } => {
+                    for (index, bounds) in &self.items[start..end] {
+                        if bounds.intersects(&query) && !visit(*index) {
+                            return;
+                        }
+                    }
+                }
+                NodeKind::Branch { left, right } => {
+                    for child in [left, right] {
+                        if len < stack.len() {
+                            stack[len] = child;
+                            len += 1;
+                        } else {
+                            overflow.push(child);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Visit every item whose box intersects `origin + t * direction` for `0 <= t <= max_t`
+    /// without allocating. Return `false` from `visit` to stop traversal early.
+    pub fn visit_ray(
+        &self,
+        origin: Point3,
+        direction: Vector3,
+        max_t: f64,
+        mut visit: impl FnMut(usize) -> bool,
+    ) {
+        if self.nodes.is_empty() || (!max_t.is_finite() && max_t != f64::INFINITY) || max_t < 0.0 {
+            return;
+        }
+        let mut stack = [0usize; 64];
+        let mut len = 1usize;
+        let mut overflow = Vec::new();
+        while len > 0 || !overflow.is_empty() {
+            let node = if let Some(n) = overflow.pop() {
+                n
+            } else {
+                len -= 1;
+                stack[len]
+            };
+            if !self.nodes[node]
+                .bounds
+                .intersects_ray(origin, direction, max_t)
+            {
+                continue;
+            }
+            match self.nodes[node].kind {
+                NodeKind::Leaf { start, end } => {
+                    for (index, bounds) in &self.items[start..end] {
+                        if bounds.intersects_ray(origin, direction, max_t) && !visit(*index) {
+                            return;
+                        }
+                    }
+                }
+                NodeKind::Branch { left, right } => {
+                    for child in [left, right] {
+                        if len < stack.len() {
+                            stack[len] = child;
+                            len += 1;
+                        } else {
+                            overflow.push(child);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Every pair of overlapping item indices, this tree's first, sorted ascending.
     ///
     /// The traversal walks the two trees together and only tests item pairs whose node boxes
@@ -951,4 +1042,55 @@ fn segment_segment_distance_sq(p1: Point3, q1: Point3, p2: Point3, q2: Point3) -
     };
     let diff = (p1 + d1 * s) - (p2 + d2 * t);
     diff.dot(diff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visit_aabb_and_visit_ray_match_query_and_support_early_exit() {
+        let items: Vec<(usize, Aabb3)> = (0..64)
+            .map(|i| {
+                let x = (i % 8) as f64 * 2.0;
+                let y = (i / 8) as f64 * 2.0;
+                (
+                    i,
+                    Aabb3::new(Point3::new(x, y, 0.0), Point3::new(x + 1.0, y + 1.0, 1.0)),
+                )
+            })
+            .collect();
+        let bvh = Bvh::build(&items);
+
+        let query = Aabb3::new(Point3::new(1.5, 1.5, -0.5), Point3::new(6.5, 6.5, 0.5));
+        let expected_aabb = bvh.query_aabb(query);
+        let mut visited_aabb = Vec::new();
+        bvh.visit_aabb(query, |idx| {
+            visited_aabb.push(idx);
+            true
+        });
+        visited_aabb.sort_unstable();
+        assert_eq!(visited_aabb, expected_aabb);
+        assert!(expected_aabb.len() > 2);
+
+        let mut stopped = Vec::new();
+        bvh.visit_aabb(query, |idx| {
+            stopped.push(idx);
+            false
+        });
+        assert_eq!(stopped.len(), 1);
+        assert!(expected_aabb.contains(&stopped[0]));
+
+        let origin = Point3::new(-1.0, 0.5, 0.5);
+        let dir = Vector3::new(1.0, 0.35, 0.0);
+        let expected_ray = bvh.query_ray(origin, dir, f64::INFINITY);
+        let mut visited_ray = Vec::new();
+        bvh.visit_ray(origin, dir, f64::INFINITY, |idx| {
+            visited_ray.push(idx);
+            true
+        });
+        visited_ray.sort_unstable();
+        assert_eq!(visited_ray, expected_ray);
+        assert!(!expected_ray.is_empty());
+    }
 }

@@ -34,18 +34,43 @@ impl<'a> TrimProjection<'a> {
 
     /// Distance to the patch and the nearest parameters, in that order.
     fn closest(&self, point: Point3) -> Option<(f64, f64, f64)> {
-        let mut seed = None;
-        let mut best = f64::INFINITY;
+        // Keep the 4 nearest grid seeds so a narrow or near-degenerate patch cannot trap Newton
+        // on a wrong branch when another nearby seed converges to machine precision.
+        let mut top = [(f64::INFINITY, 0.0_f64, 0.0_f64); 4];
         for &(u, v, sample) in &self.samples {
             let delta = sample - point;
             let squared = delta.dot(delta);
-            if squared < best {
-                best = squared;
-                seed = Some((u, v));
+            if squared < top[3].0 {
+                top[3] = (squared, u, v);
+                let mut k = 3;
+                while k > 0 && top[k].0 < top[k - 1].0 {
+                    top.swap(k, k - 1);
+                    k -= 1;
+                }
             }
         }
+        if !top[0].0.is_finite() {
+            return None;
+        }
         let ([u0, u1], [v0, v1]) = self.surface.domain();
-        crate::surface_eval::refine_spline(self.surface, point.into(), seed?, (u0, u1), (v0, v1))
+        let target: cadio_model::Vector3 = point.into();
+        let hit_tol = 1e-12 * (1.0 + target.length());
+        let mut best: Option<(f64, f64, f64)> = None;
+        for &(sq, u, v) in &top {
+            if !sq.is_finite() {
+                break;
+            }
+            if let Some((gap, ru, rv)) =
+                crate::surface_eval::refine_spline(self.surface, target, (u, v), (u0, u1), (v0, v1))
+                && best.is_none_or(|(b, _, _)| gap < b)
+            {
+                best = Some((gap, ru, rv));
+                if gap <= hit_tol {
+                    return best;
+                }
+            }
+        }
+        best
     }
 
     pub(crate) fn parameters(&self, point: Point3, tolerance: f64) -> Option<(f64, f64)> {

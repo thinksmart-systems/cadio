@@ -767,7 +767,7 @@ struct FaceOccluderIndex<'a> {
 
 impl<'a> FaceOccluderIndex<'a> {
     fn build(
-        faces: Vec<OccludingFace<'a>>,
+        mut faces: Vec<OccludingFace<'a>>,
         cut_caps: Vec<CutCapOccluder>,
         section: Option<(Point3, Vector3, f64)>,
         basis: &CameraBasis,
@@ -775,15 +775,31 @@ impl<'a> FaceOccluderIndex<'a> {
         tol: Tolerance,
         tol_2d: f64,
     ) -> Self {
-        let mut items = Vec::with_capacity(faces.len());
+        // Sort occluders strictly front-to-back by `min_depth` (breaking ties deterministically)
+        // so `face_bvh.query_aabb` returns candidates closest-first and terminates early on hits.
+        faces.sort_by(|a, b| {
+            a.min_depth
+                .total_cmp(&b.min_depth)
+                .then_with(|| a.body_index.cmp(&b.body_index))
+                .then_with(|| a.face.id.cmp(&b.face.id))
+        });
         let mut min_ray_z = 0.0_f64;
-        for (idx, f) in faces.iter().enumerate() {
+        for f in &faces {
             if f.min_depth.is_finite() {
                 min_ray_z = min_ray_z.min(f.min_depth);
             }
+        }
+        let min_ray_z = min_ray_z - scene_scale.max(1.0);
+        let mut items = Vec::with_capacity(faces.len());
+        for (idx, f) in faces.iter().enumerate() {
+            let z_lo = if f.min_depth.is_finite() {
+                f.min_depth
+            } else {
+                min_ray_z
+            };
             let aabb = Aabb3::new(
-                Point3::new(f.min_2d[0], f.min_2d[1], 0.0),
-                Point3::new(f.max_2d[0], f.max_2d[1], 0.0),
+                Point3::new(f.min_2d[0], f.min_2d[1], z_lo),
+                Point3::new(f.max_2d[0], f.max_2d[1], z_lo),
             );
             items.push((idx, aabb));
         }
@@ -795,7 +811,7 @@ impl<'a> FaceOccluderIndex<'a> {
             cut_caps,
             section,
             basis: *basis,
-            min_ray_z: min_ray_z - scene_scale.max(1.0),
+            min_ray_z,
             tol,
             inv_tol,
             tol_2d,

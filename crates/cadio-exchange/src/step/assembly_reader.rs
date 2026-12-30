@@ -154,6 +154,32 @@ impl Part21 {
         })
     }
 
+    /// Whether `definition` only binds generic `SHAPE_REPRESENTATION`(s) whose items are all
+    /// placements (`AXIS2_PLACEMENT_3D`), i.e. an empty/reference subcomponent with zero geometry.
+    fn is_empty_placement_only_definition(
+        &self,
+        definition: u64,
+        owners: &RepresentationOwners,
+    ) -> Result<bool, StepError> {
+        let mut saw_shape_rep = false;
+        for (&rep_id, definitions) in owners {
+            if !definitions.contains(&definition) {
+                continue;
+            }
+            let Some((name, items)) = self.shape_items(rep_id)? else {
+                continue;
+            };
+            if name != "SHAPE_REPRESENTATION" {
+                return Ok(false);
+            }
+            if !items.iter().all(|item| self.placements.contains_key(item)) {
+                return Ok(false);
+            }
+            saw_shape_rep = true;
+        }
+        Ok(saw_shape_rep)
+    }
+
     fn surface_or_wire_shape(
         &self,
         rep_id: u64,
@@ -312,6 +338,8 @@ impl Part21 {
             warnings: &'a mut Vec<String>,
             seen_parts: &'a mut BTreeSet<(u64, u64)>,
             instances: &'a mut Vec<Instance>,
+            skipped_empty_leaves: &'a mut Vec<(u64, String)>,
+            used_solid_shells: &'a mut BTreeSet<u64>,
         }
 
         fn walk(
@@ -338,6 +366,7 @@ impl Part21 {
                             millimetres_per(ctx.unit) / ctx.part.rep_length_unit(rep_id)?;
                         let (built_body, diag) = match shape {
                             DefinitionShape::Shells(_, _, shell_refs, false) => {
+                                ctx.used_solid_shells.extend(shell_refs.iter().copied());
                                 match ctx.part.build_solid_shells_with_scale(
                                     ctx.unit,
                                     rep_scale,
@@ -422,9 +451,16 @@ impl Part21 {
                     body,
                 });
             } else if children.is_none() {
-                return Err(StepError::Unsupported(format!(
-                    "PRODUCT_DEFINITION #{node_pd} ({name}) has no supported shape representation"
-                )));
+                if ctx
+                    .part
+                    .is_empty_placement_only_definition(node_pd, ctx.owners)?
+                {
+                    ctx.skipped_empty_leaves.push((node_pd, name.clone()));
+                } else {
+                    return Err(StepError::Unsupported(format!(
+                        "PRODUCT_DEFINITION #{node_pd} ({name}) has no supported shape representation"
+                    )));
+                }
             }
             let Some(edges) = children else { return Ok(()) };
             for (usage, child, usage_id) in edges {
@@ -476,6 +512,8 @@ impl Part21 {
             Ok(())
         }
 
+        let mut skipped_empty_leaves = Vec::new();
+        let mut used_solid_shells = BTreeSet::new();
         let mut walk_ctx = WalkCtx {
             part: self,
             unit,
@@ -490,6 +528,8 @@ impl Part21 {
             warnings: &mut warnings,
             seen_parts: &mut seen_parts,
             instances: &mut instances,
+            skipped_empty_leaves: &mut skipped_empty_leaves,
+            used_solid_shells: &mut used_solid_shells,
         };
 
         for root in roots {
@@ -507,6 +547,22 @@ impl Part21 {
                     placement: OccurrencePlacement::at_origin(),
                 }],
             )?;
+        }
+
+        // Only tolerate empty placement-only placeholder leaves when the assembly still delivers
+        // real geometry and leaves no unreferenced solid shells orphaned by a broken link.
+        if !skipped_empty_leaves.is_empty() {
+            let has_orphaned_solids = self
+                .solid_shells
+                .values()
+                .flatten()
+                .any(|shell_id| !used_solid_shells.contains(shell_id));
+            if instances.is_empty() || has_orphaned_solids {
+                let (node_pd, name) = &skipped_empty_leaves[0];
+                return Err(StepError::Unsupported(format!(
+                    "PRODUCT_DEFINITION #{node_pd} ({name}) has no supported shape representation"
+                )));
+            }
         }
 
         let diagnostic = StepSewingDiagnostic {

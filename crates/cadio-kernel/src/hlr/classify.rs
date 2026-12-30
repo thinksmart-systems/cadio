@@ -536,17 +536,25 @@ pub(super) fn is_point_occluded(
         }
     }
 
+    let max_z = z - depth_eps;
+    if max_z < face_index.min_ray_z {
+        return false;
+    }
     let query_box = Aabb3::new(
-        Point3::new(q[0] - face_index.tol_2d, q[1] - face_index.tol_2d, -1.0),
-        Point3::new(q[0] + face_index.tol_2d, q[1] + face_index.tol_2d, 1.0),
+        Point3::new(
+            q[0] - face_index.tol_2d,
+            q[1] - face_index.tol_2d,
+            face_index.min_ray_z,
+        ),
+        Point3::new(q[0] + face_index.tol_2d, q[1] + face_index.tol_2d, max_z),
     );
     let candidate_faces = face_index.face_bvh.query_aabb(query_box);
     for idx in candidate_faces {
         let occ = &face_index.faces[idx];
-        if should_skip_face(occ.body_index, occ.face.id, occ.is_planar, candidate) {
-            continue;
-        }
         if occ.min_depth >= z - depth_eps {
+            break;
+        }
+        if should_skip_face(occ.body_index, occ.face.id, occ.is_planar, candidate) {
             continue;
         }
         if ray_hits_occluding_face(
@@ -685,22 +693,21 @@ pub(super) fn ray_hits_occluding_face(
         | SurfaceDef::Offset { .. }
         | SurfaceDef::Nurbs(_) => {
             let ray_origin_far = ray_origin + ray_dir * face_index.min_ray_z;
-            let hits = occ
-                .ray_face
-                .as_ref()
-                .map_or_else(Vec::new, |prepared| prepared.hits(ray_origin_far, ray_dir));
             let graze_eps = depth_eps.max(face_index.scene_scale * 1e-5);
-            for hit in hits {
-                if adj_curved && hit.grazing {
-                    continue;
-                }
-                let z_hit = face_index.min_ray_z + hit.t;
-                let req_margin = if hit.grazing { graze_eps } else { margin };
-                if z_hit < z_cand - req_margin && within_section(hit.point) {
-                    return true;
-                }
+            let max_t = z_cand - face_index.min_ray_z - margin.min(graze_eps);
+            if max_t <= 0.0 {
+                return false;
             }
-            false
+            occ.ray_face().is_some_and(|prepared| {
+                prepared.any_hit_before(ray_origin_far, ray_dir, max_t, |hit| {
+                    if adj_curved && hit.grazing {
+                        return false;
+                    }
+                    let z_hit = face_index.min_ray_z + hit.t;
+                    let req_margin = if hit.grazing { graze_eps } else { margin };
+                    z_hit < z_cand - req_margin && within_section(hit.point)
+                })
+            })
         }
     }
 }
@@ -832,16 +839,64 @@ pub(super) fn deduplicate_segments(
             .then_with(|| a.source_edge.cmp(&b.source_edge))
     });
 
-    let mut kept: Vec<ProjectedSegment> = Vec::with_capacity(ordered.len());
-    for seg in ordered {
-        let covered = kept
-            .iter()
-            .any(|existing| segment_subsumes(existing, &seg, tol_2d, ang_tol));
+    if ordered.len() <= 32 {
+        let mut kept: Vec<ProjectedSegment> = Vec::with_capacity(ordered.len());
+        for seg in ordered {
+            let covered = kept
+                .iter()
+                .any(|existing| segment_subsumes(existing, &seg, tol_2d, ang_tol));
+            if !covered {
+                kept.push(seg);
+            }
+        }
+        return kept;
+    }
+
+    // Build a 2D BVH over expanded segment bounds so each candidate checks only spatially
+    // overlapping earlier kept segments (O(N log N) instead of O(N^2)), with bit-identical results.
+    let seg_aabb = |curve: &ProjectedCurve2D| -> Aabb3 {
+        match *curve {
+            ProjectedCurve2D::Line { start, end } => {
+                let pad = tol_2d * 2.0;
+                Aabb3::new(
+                    Point3::new(start[0].min(end[0]) - pad, start[1].min(end[1]) - pad, 0.0),
+                    Point3::new(start[0].max(end[0]) + pad, start[1].max(end[1]) + pad, 0.0),
+                )
+            }
+            ProjectedCurve2D::Circle { center, radius }
+            | ProjectedCurve2D::Arc { center, radius, .. } => {
+                let pad = (tol_2d * 4.0).max(radius * 1e-3) + tol_2d;
+                let r = radius + pad;
+                Aabb3::new(
+                    Point3::new(center[0] - r, center[1] - r, 0.0),
+                    Point3::new(center[0] + r, center[1] + r, 0.0),
+                )
+            }
+        }
+    };
+    let boxes: Vec<Aabb3> = ordered.iter().map(|s| seg_aabb(&s.curve)).collect();
+    let items: Vec<(usize, Aabb3)> = boxes.iter().copied().enumerate().collect();
+    let bvh = Bvh::build(&items);
+
+    let mut is_kept = vec![false; ordered.len()];
+    for i in 0..ordered.len() {
+        let mut covered = false;
+        bvh.visit_aabb(boxes[i], |j| {
+            if j < i && is_kept[j] && segment_subsumes(&ordered[j], &ordered[i], tol_2d, ang_tol) {
+                covered = true;
+                return false;
+            }
+            true
+        });
         if !covered {
-            kept.push(seg);
+            is_kept[i] = true;
         }
     }
-    kept
+    ordered
+        .into_iter()
+        .zip(is_kept)
+        .filter_map(|(seg, keep)| keep.then_some(seg))
+        .collect()
 }
 
 pub(super) fn curve_measure(curve: &ProjectedCurve2D) -> f64 {
@@ -1206,4 +1261,86 @@ pub(super) fn compare_point3(a: Point3, b: Point3) -> Ordering {
 
 pub(super) fn compare_point2(a: [f64; 2], b: [f64; 2]) -> Ordering {
     a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bvh_deduplicate_segments_matches_quadratic_reference() {
+        let mut segments = Vec::new();
+        for i in 0..60 {
+            let x = (i % 15) as f64 * 10.0;
+            let y = (i / 15) as f64 * 10.0;
+            segments.push(ProjectedSegment {
+                curve: ProjectedCurve2D::Line {
+                    start: [x, y],
+                    end: [x + 8.0, y],
+                },
+                kind: ProjectedEdgeKind::Visible,
+                source_body: "b0".to_owned(),
+                source_edge: Some(format!("e{i}")),
+            });
+            // Subsumed hidden subsegment on the same line.
+            segments.push(ProjectedSegment {
+                curve: ProjectedCurve2D::Line {
+                    start: [x + 1.0, y],
+                    end: [x + 6.0, y],
+                },
+                kind: ProjectedEdgeKind::Hidden,
+                source_body: "b0".to_owned(),
+                source_edge: Some(format!("h{i}")),
+            });
+            // Circle + subsumed arc and chord silhouette.
+            segments.push(ProjectedSegment {
+                curve: ProjectedCurve2D::Circle {
+                    center: [x + 4.0, y + 4.0],
+                    radius: 2.0,
+                },
+                kind: ProjectedEdgeKind::Visible,
+                source_body: "b0".to_owned(),
+                source_edge: Some(format!("c{i}")),
+            });
+            segments.push(ProjectedSegment {
+                curve: ProjectedCurve2D::Arc {
+                    center: [x + 4.0, y + 4.0],
+                    radius: 2.0,
+                    start_angle: 0.0,
+                    end_angle: 1.0,
+                    ccw: true,
+                },
+                kind: ProjectedEdgeKind::Hidden,
+                source_body: "b0".to_owned(),
+                source_edge: Some(format!("a{i}")),
+            });
+        }
+        let tol_2d = 1e-4;
+        let ang_tol = 1e-4;
+
+        // Quadratic reference on the exact same pre-sorted order.
+        let mut expected_in = segments.clone();
+        expected_in.sort_by(|a, b| {
+            b.kind
+                .priority()
+                .cmp(&a.kind.priority())
+                .then_with(|| curve_measure(&b.curve).total_cmp(&curve_measure(&a.curve)))
+                .then_with(|| b.source_edge.is_some().cmp(&a.source_edge.is_some()))
+                .then_with(|| a.source_body.cmp(&b.source_body))
+                .then_with(|| a.source_edge.cmp(&b.source_edge))
+        });
+        let mut reference: Vec<ProjectedSegment> = Vec::new();
+        for seg in expected_in {
+            if !reference
+                .iter()
+                .any(|existing| segment_subsumes(existing, &seg, tol_2d, ang_tol))
+            {
+                reference.push(seg);
+            }
+        }
+
+        let got = deduplicate_segments(segments, tol_2d, ang_tol);
+        assert_eq!(got.len(), reference.len());
+        assert_eq!(got, reference);
+    }
 }

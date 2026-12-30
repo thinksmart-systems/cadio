@@ -265,19 +265,15 @@ fn narrow_sliver_trimmed_rational_patch_completes_fast_and_bounded() {
             .expect("non-zero edge"),
         length: a.distance(b),
     };
-    let arc_curve = |v: f64| {
-        let mut pts = Vec::new();
-        for i in 0..=8 {
-            let u = u0 + (u1 - u0) * (i as f64 / 8.0);
-            pts.push(cadio_kernel::nurbs::evaluate(&surface, u, v).0);
-        }
-        CurveDef::Circle {
-            centre: Point3::new(0.0, 0.0, 200.0 * v),
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            radius: r,
-            start: pts[0].y.atan2(pts[0].x),
-            span: PI * 0.5 * (u1 - u0),
-        }
+    let arc_curve = |v: f64, from: Point3, to: Point3, ccw: bool| {
+        CurveDef::arc_between(
+            Point3::new(0.0, 0.0, 200.0 * v),
+            Vector3::new(0.0, 0.0, 1.0),
+            r,
+            from,
+            to,
+            ccw,
+        )
     };
 
     let e0 = Edge {
@@ -305,7 +301,12 @@ fn narrow_sliver_trimmed_rational_patch_completes_fast_and_bounded() {
         tolerance: Tolerance::default(),
     };
 
-    let curves = vec![arc_curve(v0), line(p10, p11), arc_curve(v1), line(p01, p00)];
+    let curves = vec![
+        arc_curve(v0, p00, p10, true),
+        line(p10, p11),
+        arc_curve(v1, p11, p01, false),
+        line(p01, p00),
+    ];
 
     let body = Body {
         id: EntityId::new(101),
@@ -368,6 +369,16 @@ fn narrow_sliver_trimmed_rational_patch_completes_fast_and_bounded() {
         "narrow sliver triangle count {} out of bounded range (0, 2048]",
         mesh.len()
     );
+    for tri in &mesh {
+        for p in [tri.a, tri.b, tri.c] {
+            let rad = (p.x * p.x + p.y * p.y).sqrt();
+            assert!(
+                (rad - r).abs() <= 1e-4 && (98.9..=101.1).contains(&p.z),
+                "narrow sliver vertex {p:?} escaped trimmed patch (r={rad}, z={})",
+                p.z
+            );
+        }
+    }
 }
 
 #[test]

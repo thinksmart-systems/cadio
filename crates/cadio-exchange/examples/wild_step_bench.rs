@@ -30,9 +30,11 @@ use cadio_kernel::hlr::{
 };
 use cadio_kernel::shell::shell;
 use cadio_kernel::validate::validate;
-use cadio_kernel::{Hole, cut_through_hole, is_closed, mass, tessellate};
+use cadio_kernel::{Hole, cut_through_hole, is_closed, mass, tessellate_faces};
 use cadio_model::commands::ShellParams;
-use cadio_model::{Axis, Body, BodyKind, CurveDef, OccurrencePlacement, Point3, Unit};
+use cadio_model::{
+    Axis, Body, BodyKind, CurveDef, OccurrencePlacement, Point3, SolidBoundary, Unit,
+};
 
 struct Args {
     step_path: PathBuf,
@@ -236,24 +238,56 @@ fn import_scene(path: &Path) -> Result<ImportedScene, String> {
     }
 }
 
+fn body_solid_count(body: &Body) -> usize {
+    body.shells
+        .iter()
+        .filter(|s| !matches!(s.boundary, Some(SolidBoundary::Void(_))))
+        .count()
+}
+
 fn verify_watertight_solid(body: &Body) -> Result<usize, String> {
+    verify_watertight_solid_with_validate(body, true)
+}
+
+fn verify_watertight_solid_with_validate(body: &Body, run_validate: bool) -> Result<usize, String> {
     if body.kind != BodyKind::Solid {
         return Err(format!("non-solid body ({})", kind_name(body.kind)));
     }
-    match catch_unwind(AssertUnwindSafe(|| validate(body))) {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => return Err(format!("validate: {}", err.check())),
-        Err(payload) => return Err(format!("validate panic: {}", panic_str(payload))),
+    if run_validate {
+        match catch_unwind(AssertUnwindSafe(|| validate(body))) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(format!("validate: {}", err.check())),
+            Err(payload) => return Err(format!("validate panic: {}", panic_str(payload))),
+        }
     }
-    match catch_unwind(AssertUnwindSafe(|| tessellate(body, body.tolerance))) {
-        Ok(Ok(tris)) => {
-            if tris.is_empty() {
+    match catch_unwind(AssertUnwindSafe(|| tessellate_faces(body, body.tolerance))) {
+        Ok(Ok(face_meshes)) => {
+            let mut total = 0usize;
+            let mut offset = 0usize;
+            for (shell_idx, shell) in body.shells.iter().enumerate() {
+                let end = offset + shell.faces.len();
+                let Some(slice) = face_meshes.get(offset..end) else {
+                    return Err(format!(
+                        "tessellate: shell[{shell_idx}] face count mismatch"
+                    ));
+                };
+                offset = end;
+                let shell_tris: Vec<_> = slice
+                    .iter()
+                    .flat_map(|(_, tris)| tris.iter().copied())
+                    .collect();
+                if shell_tris.is_empty() {
+                    return Err(format!("tessellate: empty shell[{shell_idx}] mesh"));
+                }
+                if !is_closed(&shell_tris) {
+                    return Err("watertight: mesh_not_closed".to_owned());
+                }
+                total += shell_tris.len();
+            }
+            if total == 0 {
                 return Err("tessellate: empty triangle mesh".to_owned());
             }
-            if !is_closed(&tris) {
-                return Err("watertight: mesh_not_closed".to_owned());
-            }
-            Ok(tris.len())
+            Ok(total)
         }
         Ok(Err(err)) => Err(format!("tessellate: {err}")),
         Err(payload) => Err(format!("tessellate panic: {}", panic_str(payload))),
@@ -544,6 +578,7 @@ fn main() {
     let mut raw_validate_ok = false;
     let mut healed = false;
     let mut body_count = 0usize;
+    let mut solid_count = 0usize;
     let mut total_faces = 0usize;
     let mut total_triangles = 0usize;
     let mut measured_vol: Option<f64> = None;
@@ -610,11 +645,12 @@ fn main() {
             }
 
             body_count = scene.bodies.len();
+            solid_count = scene.bodies.iter().map(body_solid_count).sum();
             total_faces = scene.bodies.iter().map(Body::face_count).sum();
 
-            if body_count != args.expected_solids {
+            if solid_count != args.expected_solids {
                 stage1_err = Some(format!(
-                    "solid_count_mismatch: got {body_count}, expected {}",
+                    "solid_count_mismatch: got {solid_count}, expected {}",
                     args.expected_solids
                 ));
             } else {
@@ -628,7 +664,7 @@ fn main() {
                             t1.elapsed().as_secs_f64() * 1000.0
                         );
                     }
-                    match verify_watertight_solid(body) {
+                    match verify_watertight_solid_with_validate(body, !raw_validate_ok) {
                         Ok(tris) => total_triangles += tris,
                         Err(err) => {
                             if check_err.is_none() {
@@ -899,13 +935,14 @@ fn main() {
     let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
 
     println!(
-        "{{\"id\":{},\"raw_import_ok\":{},\"raw_open_edges\":{},\"raw_validate_ok\":{},\"healed\":{},\"body_count\":{},\"total_faces\":{},\"total_triangles\":{},\"measured_vol_mm3\":{},\"rel_vol_err\":{},\"stage1_ok\":{},\"stage1_err\":{},\"stage1_ms\":{:.3},\"stage2_ok\":{},\"stage2_winner\":{},\"bore_ok\":{},\"bore_err\":{},\"fillet_ok\":{},\"fillet_err\":{},\"shell_ok\":{},\"shell_err\":{},\"stage2_err\":{},\"stage2_ms\":{:.3},\"stage3_ok\":{},\"stage3_err\":{},\"hlr_visible\":{},\"hlr_hidden\":{},\"hlr_silhouette\":{},\"svg_bytes\":{},\"stage3_ms\":{:.3},\"stage4_export_ok\":{},\"stage4_export_err\":{},\"edited_export_ok\":{},\"stage4_export_ms\":{:.3},\"total_ms\":{:.3}}}",
+        "{{\"id\":{},\"raw_import_ok\":{},\"raw_open_edges\":{},\"raw_validate_ok\":{},\"healed\":{},\"body_count\":{},\"solid_count\":{},\"total_faces\":{},\"total_triangles\":{},\"measured_vol_mm3\":{},\"rel_vol_err\":{},\"stage1_ok\":{},\"stage1_err\":{},\"stage1_ms\":{:.3},\"stage2_ok\":{},\"stage2_winner\":{},\"bore_ok\":{},\"bore_err\":{},\"fillet_ok\":{},\"fillet_err\":{},\"shell_ok\":{},\"shell_err\":{},\"stage2_err\":{},\"stage2_ms\":{:.3},\"stage3_ok\":{},\"stage3_err\":{},\"hlr_visible\":{},\"hlr_hidden\":{},\"hlr_silhouette\":{},\"svg_bytes\":{},\"stage3_ms\":{:.3},\"stage4_export_ok\":{},\"stage4_export_err\":{},\"edited_export_ok\":{},\"stage4_export_ms\":{:.3},\"total_ms\":{:.3}}}",
         json_esc(&args.case_id),
         raw_import_ok,
         raw_open_edges,
         raw_validate_ok,
         healed,
         body_count,
+        solid_count,
         total_faces,
         total_triangles,
         json_opt_f64(measured_vol),
