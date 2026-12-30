@@ -5,7 +5,10 @@
 //! assembly to [`crate::fuse`] with zero legacy assemblers or secondary fallbacks.
 
 mod admission;
+mod bore;
 mod plate;
+
+pub use bore::OrientedHole;
 
 use cadio_model::{Body, Plane, Point3, Profile, Tolerance, TopologyJournal};
 
@@ -129,34 +132,54 @@ fn combine_rod(
     crate::fuse::general_fuse(target, &tool, operation, target.tolerance)
 }
 
-/// Remove a cylindrical hole that passes entirely through an axis-aligned box.
+/// Remove a cylindrical hole that passes entirely through a closed solid along Z.
+///
+/// Axis-aligned six-face rectangular plates use the fast plate admission path (preserving
+/// notch refusal); any other valid closed solid is subtracted with an exact cylindrical tool
+/// via the unified cellular boolean pipeline.
 pub fn cut_through_hole(target: &Body, hole: Hole) -> Result<Body, KernelError> {
     cut_through_hole_journalled(target, hole).map(|result| result.body)
 }
 
-/// Drill the stock and retain the lineage of its boundary for later edits.
+/// Drill the stock along Z and retain the lineage of its boundary for later edits.
 pub fn cut_through_hole_journalled(target: &Body, hole: Hole) -> Result<FuseResult, KernelError> {
     let operation = BooleanOperation::Removal;
     require_solids(&[target], operation)?;
-    let bounds = plate::plate_of(target, operation, target.tolerance.linear())?;
-    if !(hole.radius.is_finite() && hole.radius > 0.0) {
-        return Err(KernelError::Degenerate {
-            what: "the hole radius must be a positive distance",
-        });
+    bore::validate_hole_2d(hole)?;
+    match plate::plate_of(target, operation, target.tolerance.linear()) {
+        Ok(bounds) => {
+            // A hole that breaks the wall is not a hole: it is a notch, which this
+            // closure does not cover.
+            let margin = target.tolerance.linear().max(hole.radius * 1e-6);
+            if !bounds.contains_circle((hole.centre_x, hole.centre_y), hole.radius, margin) {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(operation),
+                    "a hole that breaks the wall of the box is a notch, which is not implemented",
+                ));
+            }
+            // Span the stock with both tool ends clear of the cap planes.
+            let clearance = bounds.z1 - bounds.z0;
+            let drill = Rod::new(hole, bounds.z0 - clearance, bounds.z1 + clearance);
+            combine_rod(target, drill, operation)
+        }
+        Err(KernelError::Unsupported { .. }) => {
+            bore::cut_general_through_hole_journalled(target, OrientedHole::from_hole(hole))
+        }
+        Err(other) => Err(other),
     }
-    // A hole that breaks the wall is not a hole: it is a notch, which this
-    // closure does not cover.
-    let margin = target.tolerance.linear().max(hole.radius * 1e-6);
-    if !bounds.contains_circle((hole.centre_x, hole.centre_y), hole.radius, margin) {
-        return Err(KernelError::unsupported(
-            Capability::Boolean(operation),
-            "a hole that breaks the wall of the box is a notch, which is not implemented",
-        ));
-    }
-    // Span the stock with both tool ends clear of the cap planes.
-    let clearance = bounds.z1 - bounds.z0;
-    let drill = Rod::new(hole, bounds.z0 - clearance, bounds.z1 + clearance);
-    combine_rod(target, drill, operation)
+}
+
+/// Remove a cylindrical through-hole along an arbitrary axis from any closed valid solid.
+pub fn cut_through_hole_along(target: &Body, hole: OrientedHole) -> Result<Body, KernelError> {
+    cut_through_hole_along_journalled(target, hole).map(|result| result.body)
+}
+
+/// Drill a cylindrical through-hole along an arbitrary axis and retain topology lineage.
+pub fn cut_through_hole_along_journalled(
+    target: &Body,
+    hole: OrientedHole,
+) -> Result<FuseResult, KernelError> {
+    bore::cut_general_through_hole_journalled(target, hole)
 }
 
 /// Remove the tool using cellular fusion. Plate drilling enforces cylindrical tool admission

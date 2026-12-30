@@ -385,15 +385,132 @@ fn oriented_stock_is_never_replaced_by_its_bounding_box() {
         .unwrap();
     let before = driver.call("observe.document", json!({})).unwrap().result;
     let undo = driver.session().undo_depth();
-    for command in ["doc.cut_hole", "doc.union_rod"] {
-        let err = driver
-            .call(command, json!({"id":"f2","radius":1}))
-            .unwrap_err();
-        assert!(format!("{err:?}").contains("axis-aligned"), "{err:?}");
-        assert_eq!(driver.session().undo_depth(), undo);
-        assert_eq!(
-            driver.call("observe.document", json!({})).unwrap().result,
-            before
+
+    // `doc.union_rod` remains restricted to axis-aligned rectangular plates and refuses cleanly.
+    let err = driver
+        .call("doc.union_rod", json!({"id":"f2","radius":1}))
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("axis-aligned"), "{err:?}");
+    assert_eq!(driver.session().undo_depth(), undo);
+    assert_eq!(
+        driver.call("observe.document", json!({})).unwrap().result,
+        before
+    );
+
+    // `doc.cut_hole` now cuts arbitrary valid closed solids, preserving the exact diagonal faces
+    // and volume of the rotated 20x10x10 stock (never replacing it with an axis-aligned bbox).
+    driver
+        .call("doc.cut_hole", json!({"id":"f2","radius":1}))
+        .expect("cut_hole succeeds on rotated diagonal stock");
+    let body = driver.session().features()[1]
+        .body
+        .as_deref()
+        .expect("bored diagonal stock");
+    cadio_kernel::validate::validate(body).expect("bored diagonal stock validates");
+    let expected_vol = 20.0 * 10.0 * 10.0 - std::f64::consts::PI * 1.0 * 1.0 * 10.0;
+    let actual_vol = cadio_kernel::mass::volume(body);
+    assert!(
+        (actual_vol - expected_vol).abs() < 1e-6,
+        "rotated stock volume {actual_vol} vs expected {expected_vol}"
+    );
+    let diag = std::f64::consts::FRAC_1_SQRT_2;
+    let diagonal_walls = body
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .filter_map(|f| body.surface(f.surface))
+        .filter(|surf| {
+            matches!(
+                surf,
+                cadio_model::SurfaceDef::Plane { normal, .. }
+                    if (normal.x.abs() - diag).abs() < 1e-6
+                        && (normal.y.abs() - diag).abs() < 1e-6
+                        && normal.z.abs() < 1e-6
+            )
+        })
+        .count();
+    assert_eq!(
+        diagonal_walls, 4,
+        "rotated stock must retain all four 45-degree side walls rather than an AABB"
+    );
+}
+
+#[test]
+fn real_world_imported_step_non_plate_solids_support_through_bore() {
+    use std::path::Path;
+
+    use cadio_exchange::step::read_step_with_report_as;
+    use cadio_kernel::boolean::{Hole, cut_through_hole_journalled};
+    use cadio_kernel::mass;
+    use cadio_kernel::tessellate::{is_closed, tessellate};
+    use cadio_kernel::validate::validate;
+    use cadio_model::Unit;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/exchange");
+    let cases = [
+        ("wild-step/01_bolted_pipe_flange.step", 11usize),
+        ("wild-step/21_shelled_box_enclosure.step", 11usize),
+        ("wild-step/36_inch_bracket_ap214.step", 15usize),
+        ("open-hardware-step/14_build123d_nema17.step", 42usize),
+    ];
+
+    for (rel_path, min_faces) in cases {
+        let path = fixtures.join(rel_path);
+        let (body, _report) = read_step_with_report_as(&path, Unit::Millimetre)
+            .unwrap_or_else(|err| panic!("import {rel_path}: {err}"));
+        assert!(
+            body.face_count() >= min_faces && body.face_count() != 6,
+            "{rel_path}: expected non-plate solid with >= {min_faces} faces, got {}",
+            body.face_count()
+        );
+        validate(&body).unwrap_or_else(|err| panic!("{rel_path}: validate imported: {err:?}"));
+
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+        for v in &body.vertices {
+            min_x = min_x.min(v.point.x);
+            max_x = max_x.max(v.point.x);
+            min_y = min_y.min(v.point.y);
+            max_y = max_y.max(v.point.y);
+        }
+        let sx = max_x - min_x;
+        let sy = max_y - min_y;
+        let cx = 0.5 * (min_x + max_x);
+        let cy = 0.5 * (min_y + max_y);
+        let r = (sx.min(sy) * 0.05).clamp(0.5, 2.0);
+        let vol_before = mass::volume(&body);
+
+        let candidates = [
+            (cx, cy),
+            (cx + 0.25 * sx, cy),
+            (cx - 0.25 * sx, cy),
+            (cx, cy + 0.25 * sy),
+            (cx, cy - 0.25 * sy),
+            (cx + 0.20 * sx, cy + 0.20 * sy),
+        ];
+        let mut succeeded = None;
+        for (hx, hy) in candidates {
+            if let Ok(res) = cut_through_hole_journalled(&body, Hole::at(hx, hy, r)) {
+                succeeded = Some(res);
+                break;
+            }
+        }
+        let res = succeeded.unwrap_or_else(|| {
+            panic!("{rel_path}: expected generalized cut_through_hole to succeed on imported STEP")
+        });
+        validate(&res.body)
+            .unwrap_or_else(|err| panic!("{rel_path}: bored STEP failed validate: {err:?}"));
+        let tris = tessellate(&res.body, res.body.tolerance)
+            .unwrap_or_else(|err| panic!("{rel_path}: bored STEP failed tessellate: {err:?}"));
+        assert!(is_closed(&tris), "{rel_path}: bored STEP mesh must close");
+        let vol_after = mass::volume(&res.body);
+        assert!(
+            vol_after.is_finite() && vol_after > 0.0 && vol_after < vol_before - 1e-3,
+            "{rel_path}: bored volume {vol_after:.3} must be strictly below {vol_before:.3}"
+        );
+        assert!(
+            !res.journal.changes().is_empty(),
+            "{rel_path}: topology journal must record bore changes"
         );
     }
 }

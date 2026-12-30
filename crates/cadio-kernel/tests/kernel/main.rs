@@ -378,7 +378,8 @@ fn a_hole_that_breaks_the_wall_is_refused_by_name() {
 }
 
 #[test]
-fn a_target_that_is_not_a_box_is_refused_rather_than_guessed_at() {
+fn a_non_box_cylinder_solid_supports_a_through_hole_and_refuses_misses() {
+    use cadio_kernel::tessellate::{is_closed, tessellate};
     use cadio_kernel::{Hole, cut_through_hole};
 
     let cylinder = extrude(
@@ -388,9 +389,22 @@ fn a_target_that_is_not_a_box_is_refused_rather_than_guessed_at() {
         Tolerance::default(),
     )
     .expect("extrudes");
-    let error = cut_through_hole(&cylinder, Hole::at(0.0, 0.0, 1.0)).expect_err("not a box");
+    let bored = cut_through_hole(&cylinder, Hole::at(0.0, 0.0, 1.0))
+        .expect("a coaxial through-hole in a cylinder succeeds");
+    validate::validate(&bored).expect("the bored cylinder is a valid solid");
+    let mesh = tessellate(&bored, bored.tolerance).expect("tessellates");
+    assert!(is_closed(&mesh), "the bored cylinder mesh closes");
+    let expected = std::f64::consts::PI * (25.0 - 1.0) * 10.0;
+    assert!(
+        (mass::volume(&bored) - expected).abs() < 1e-6,
+        "volume {} vs {expected}",
+        mass::volume(&bored)
+    );
+
+    let miss = cut_through_hole(&cylinder, Hole::at(20.0, 0.0, 1.0))
+        .expect_err("a disjoint hole outside the cylinder is refused");
     assert!(matches!(
-        error,
+        miss,
         KernelError::Unsupported {
             capability: Capability::Boolean(cadio_kernel::BooleanOperation::Removal),
             ..
