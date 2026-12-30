@@ -29,11 +29,12 @@ pub(super) fn warm_start_nurbs_uv(
 ) -> Option<(f64, f64)> {
     let ([u_low, u_high], [v_low, v_high]) = surface.domain();
     let target = Vector3::from(point);
+    let tight = (1e-12 * (1.0 + target.length())).min(admitted);
     let (mut u, mut v) = (seed.0.clamp(u_low, u_high), seed.1.clamp(v_low, v_high));
-    for _ in 0..10 {
+    for _ in 0..12 {
         let (at, along_u, along_v) = crate::nurbs::evaluate(surface, u, v);
         let residual = Vector3::from(at) - target;
-        if residual.length() <= admitted {
+        if residual.length() <= tight {
             return Some((u, v));
         }
         let a = along_u.dot(along_u);
@@ -406,7 +407,11 @@ pub(super) fn refine_nurbs_parameter_mesh(
         let area2 = ((tri[1].x - tri[0].x) * (tri[2].y - tri[0].y)
             - (tri[2].x - tri[0].x) * (tri[1].y - tri[0].y))
             .abs();
-        if area2 <= 1e-16 {
+        let e0 = (tri[1].x - tri[0].x).hypot(tri[1].y - tri[0].y);
+        let e1 = (tri[2].x - tri[1].x).hypot(tri[2].y - tri[1].y);
+        let e2 = (tri[0].x - tri[2].x).hypot(tri[0].y - tri[2].y);
+        let max_e = e0.max(e1).max(e2);
+        if area2 <= 1e-10 * max_e * max_e + 1e-16 {
             locked.insert(edge_key(tri[0], tri[1]));
             locked.insert(edge_key(tri[1], tri[2]));
             locked.insert(edge_key(tri[2], tri[0]));
@@ -690,9 +695,9 @@ pub(super) fn patch_band(
     // a carrier over reverses the radial direction as well as its normal.
     let side = usize::from(turn * sense.sign() > 0.);
     let far = vs[side];
-    // The last row of a polar band is one vertex. Evaluating it at
-    // different longitudes can produce a sliver triangle at every spoke.
-    let pole = (crate::nurbs::polar_axis(surface) == Some((true, side)))
+    // The last row of a polar band is one vertex (including two-pole surfaces such as ellipsoids).
+    // Evaluating it at different longitudes can produce a sliver triangle at every spoke.
+    let pole = crate::nurbs::collapsed(surface, true, side)
         .then(|| crate::nurbs::evaluate(surface, us[0], far).0);
 
     // The band's chord error is what sets the rows: a step of `across / ROWS` of the parameter is what

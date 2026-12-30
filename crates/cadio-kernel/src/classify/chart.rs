@@ -51,6 +51,9 @@ impl RimArc {
     }
 }
 
+/// Segments grouped per 2D UV chunk AABB on dense trim rims (`uv.len() > 64`).
+const RIM_UV_CHUNK: usize = 32;
+
 /// One loop of a face: its rims, and the two polyline readings of them the chart questions use.
 ///
 /// The two readings are sampled at the same parameters and kept point for point, because the pairing
@@ -59,6 +62,8 @@ pub(super) struct Rim {
     /// The rim in the face's own parameters, as the loop states them: unwrapped at the end.
     pub(super) uv: Vec<(f64, f64)>,
     pub(super) uv_bounds: Option<((f64, f64), (f64, f64))>,
+    /// Optional 2D `(u, v)` chunk AABBs (every `RIM_UV_CHUNK` segments) for fast pruning on dense rims.
+    pub(super) uv_chunks: Vec<((f64, f64), (f64, f64))>,
     pub(super) space: Vec<Point3>,
     pub(super) arcs: Vec<RimArc>,
     /// Whether this loop is a hole in the face rather than part of its boundary: `Loop::internal`, and
@@ -136,43 +141,113 @@ impl Chart {
     /// How far `uv` stands from the trim in the chart's own parameters, which is the clearance an
     /// interior point is chosen by.
     pub(super) fn clearance(&self, uv: (f64, f64)) -> f64 {
-        let mut best = f64::INFINITY;
+        self.clearance_above(uv, 0.0)
+    }
+
+    /// Return the exact clearance of `uv` when it exceeds `min_needed`, or `0.0` as soon as any
+    /// trim segment proves the clearance is `<= min_needed`.
+    pub(super) fn clearance_above(&self, uv: (f64, f64), min_needed: f64) -> f64 {
+        let cutoff_sq = if min_needed > 0.0 {
+            min_needed * min_needed
+        } else {
+            0.0
+        };
+        let mut best_sq = f64::INFINITY;
         let non_periodic = self.period_u.is_none() && self.period_v.is_none();
         for rim in &self.rims {
-            if rim.uv.len() < 2 {
+            let count = rim.uv.len();
+            if count < 2 {
                 continue;
             }
             if non_periodic
                 && let Some((lo, hi)) = rim.uv_bounds
-                && box_distance_2d(lo, hi, uv) >= best
+                && box_distance_2d_sq(lo, hi, uv) >= best_sq
             {
                 continue;
             }
             // A rim that wraps the surface does not close in the chart, and joining its ends would
             // draw a chord across the face that no rim is on.
             let segments = if rim_closed(&rim.uv) {
-                rim.uv.len()
+                count
             } else {
-                rim.uv.len() - 1
+                count - 1
             };
-            for index in 0..segments {
-                let point = rim.uv[index];
-                let next = rim.uv[(index + 1) % rim.uv.len()];
-                best = best.min(segment_distance(point, next, (0., 0.), uv));
-                if !non_periodic {
+            if non_periodic {
+                if !rim.uv_chunks.is_empty() {
+                    for (ci, &(clo, chi)) in rim.uv_chunks.iter().enumerate() {
+                        if box_distance_2d_sq(clo, chi, uv) >= best_sq {
+                            continue;
+                        }
+                        let start = ci * RIM_UV_CHUNK;
+                        let end = (start + RIM_UV_CHUNK).min(segments);
+                        for index in start..end {
+                            let point = rim.uv[index];
+                            let next = rim.uv[(index + 1) % count];
+                            let d2 = segment_distance_sq(point, next, (0., 0.), uv);
+                            if d2 < best_sq {
+                                best_sq = d2;
+                                if best_sq <= cutoff_sq {
+                                    return 0.0;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for index in 0..segments {
+                        let point = rim.uv[index];
+                        let next = rim.uv[(index + 1) % count];
+                        let d2 = segment_distance_sq(point, next, (0., 0.), uv);
+                        if d2 < best_sq {
+                            best_sq = d2;
+                            if best_sq <= cutoff_sq {
+                                return 0.0;
+                            }
+                        }
+                    }
+                }
+            } else {
+                let v_non_periodic = self.period_v.is_none();
+                if v_non_periodic && let Some((lo, hi)) = rim.uv_bounds {
+                    let dy = if uv.1 < lo.1 {
+                        lo.1 - uv.1
+                    } else if uv.1 > hi.1 {
+                        uv.1 - hi.1
+                    } else {
+                        0.0
+                    };
+                    if dy * dy >= best_sq {
+                        continue;
+                    }
+                }
+                for index in 0..segments {
+                    let point = rim.uv[index];
+                    let next = rim.uv[(index + 1) % count];
+                    let d2 = segment_distance_sq(point, next, (0., 0.), uv);
+                    if d2 < best_sq {
+                        best_sq = d2;
+                        if best_sq <= cutoff_sq {
+                            return 0.0;
+                        }
+                    }
                     let middle = (0.5 * (point.0 + next.0), 0.5 * (point.1 + next.1));
                     let shift = self.shift_near(middle, uv);
                     if shift != (0., 0.) {
-                        best = best.min(segment_distance(point, next, shift, uv));
+                        let d2_shift = segment_distance_sq(point, next, shift, uv);
+                        if d2_shift < best_sq {
+                            best_sq = d2_shift;
+                            if best_sq <= cutoff_sq {
+                                return 0.0;
+                            }
+                        }
                     }
                 }
             }
         }
-        best
+        best_sq.sqrt()
     }
 }
 
-fn box_distance_2d(lo: (f64, f64), hi: (f64, f64), query: (f64, f64)) -> f64 {
+fn box_distance_2d_sq(lo: (f64, f64), hi: (f64, f64), query: (f64, f64)) -> f64 {
     let dx = if query.0 < lo.0 {
         lo.0 - query.0
     } else if query.0 > hi.0 {
@@ -187,10 +262,15 @@ fn box_distance_2d(lo: (f64, f64), hi: (f64, f64), query: (f64, f64)) -> f64 {
     } else {
         0.0
     };
-    dx.hypot(dy)
+    dx * dx + dy * dy
 }
 
-fn segment_distance(from: (f64, f64), to: (f64, f64), shift: (f64, f64), query: (f64, f64)) -> f64 {
+fn segment_distance_sq(
+    from: (f64, f64),
+    to: (f64, f64),
+    shift: (f64, f64),
+    query: (f64, f64),
+) -> f64 {
     let from = (from.0 + shift.0, from.1 + shift.1);
     let to = (to.0 + shift.0, to.1 + shift.1);
     let along = (to.0 - from.0, to.1 - from.1);
@@ -203,7 +283,7 @@ fn segment_distance(from: (f64, f64), to: (f64, f64), shift: (f64, f64), query: 
     };
     let at = (from.0 + along.0 * t, from.1 + along.1 * t);
     let (dx, dy) = (query.0 - at.0, query.1 - at.1);
-    (dx * dx + dy * dy).sqrt()
+    dx * dx + dy * dy
 }
 
 /// Read a face's trim: one rim per loop, sampled in the chart and in space at the same parameters.
@@ -302,6 +382,7 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
         rims.push(Rim {
             uv,
             uv_bounds: None,
+            uv_chunks: Vec::new(),
             space,
             arcs,
             internal: loop_.internal || (index > 0 && !face.states_holes()),
@@ -340,6 +421,28 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
             high = (high.0.max(point.0), high.1.max(point.1));
         }
         rim.uv_bounds = (!chart.is_empty()).then(|| rim_bounds(&chart));
+        rim.uv_chunks = if chart.len() > 64 {
+            let count = chart.len();
+            let segments = if rim_closed(&chart) { count } else { count - 1 };
+            let mut chunks = Vec::with_capacity(segments.div_ceil(RIM_UV_CHUNK));
+            let mut start = 0;
+            while start < segments {
+                let end = (start + RIM_UV_CHUNK).min(segments);
+                let mut clo = chart[start];
+                let mut chi = clo;
+                for index in start..end {
+                    let a = chart[index];
+                    let b = chart[(index + 1) % count];
+                    clo = (clo.0.min(a.0).min(b.0), clo.1.min(a.1).min(b.1));
+                    chi = (chi.0.max(a.0).max(b.0), chi.1.max(a.1).max(b.1));
+                }
+                chunks.push((clo, chi));
+                start = end;
+            }
+            chunks
+        } else {
+            Vec::new()
+        };
         rim.uv = chart;
     }
     // The piece of the surface the face was built over is the range a seed and a patch are drawn
@@ -514,13 +617,8 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
             } else {
                 rim.uv.len().saturating_sub(1)
             };
-            let count = rim.uv.len();
-            for index in 0..segments {
-                let from = rim.uv[index];
-                let to = rim.uv[(index + 1) % count];
-                if crosses_ray(from, to, query) {
-                    odd = !odd;
-                }
+            if rim_ray_parity(rim, segments, (0.0, 0.0), query) {
+                odd = !odd;
             }
             true
         });
@@ -553,24 +651,50 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
         } else {
             rim.uv.len().saturating_sub(1)
         };
-        let count = rim.uv.len();
         for &shift in &shift_buf[..shift_len] {
-            if let Some((lo, hi)) = rim.uv_bounds {
-                let lo_u = lo.0 + shift.0;
-                let hi_u = hi.0 + shift.0;
-                let lo_v = lo.1 + shift.1;
-                let hi_v = hi.1 + shift.1;
-                // Ray direction is `(1.0, PARITY_SLOPE)` with both components positive.
-                if hi_u <= query.0 || hi_v <= query.1 {
-                    continue;
-                }
-                let s_max = (hi_v - query.1) - (lo_u - query.0) * PARITY_SLOPE;
-                let s_min = (lo_v - query.1) - (hi_u - query.0) * PARITY_SLOPE;
-                if s_max <= 0.0 || s_min > 0.0 {
-                    continue;
-                }
+            if let Some((lo, hi)) = rim.uv_bounds
+                && !box_meets_parity_ray(lo, hi, shift, query)
+            {
+                continue;
             }
-            for index in 0..segments {
+            if rim_ray_parity(rim, segments, shift, query) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+fn box_meets_parity_ray(
+    lo: (f64, f64),
+    hi: (f64, f64),
+    shift: (f64, f64),
+    query: (f64, f64),
+) -> bool {
+    let lo_u = lo.0 + shift.0;
+    let hi_u = hi.0 + shift.0;
+    let lo_v = lo.1 + shift.1;
+    let hi_v = hi.1 + shift.1;
+    // Ray direction is `(1.0, PARITY_SLOPE)` with both components positive.
+    if hi_u <= query.0 || hi_v <= query.1 {
+        return false;
+    }
+    let s_max = (hi_v - query.1) - (lo_u - query.0) * PARITY_SLOPE;
+    let s_min = (lo_v - query.1) - (hi_u - query.0) * PARITY_SLOPE;
+    s_max > 0.0 && s_min <= 0.0
+}
+
+fn rim_ray_parity(rim: &Rim, segments: usize, shift: (f64, f64), query: (f64, f64)) -> bool {
+    let count = rim.uv.len();
+    let mut odd = false;
+    if !rim.uv_chunks.is_empty() {
+        for (ci, &(clo, chi)) in rim.uv_chunks.iter().enumerate() {
+            if !box_meets_parity_ray(clo, chi, shift, query) {
+                continue;
+            }
+            let start = ci * RIM_UV_CHUNK;
+            let end = (start + RIM_UV_CHUNK).min(segments);
+            for index in start..end {
                 let from = (rim.uv[index].0 + shift.0, rim.uv[index].1 + shift.1);
                 let to = (
                     rim.uv[(index + 1) % count].0 + shift.0,
@@ -579,6 +703,17 @@ fn crossing_parity(chart: &Chart, query: (f64, f64)) -> bool {
                 if crosses_ray(from, to, query) {
                     odd = !odd;
                 }
+            }
+        }
+    } else {
+        for index in 0..segments {
+            let from = (rim.uv[index].0 + shift.0, rim.uv[index].1 + shift.1);
+            let to = (
+                rim.uv[(index + 1) % count].0 + shift.0,
+                rim.uv[(index + 1) % count].1 + shift.1,
+            );
+            if crosses_ray(from, to, query) {
+                odd = !odd;
             }
         }
     }
@@ -841,7 +976,7 @@ fn interval_mul((a0, a1): (f64, f64), (b0, b1): (f64, f64)) -> (f64, f64) {
     (p0.min(p1).min(p2.min(p3)), p0.max(p1).max(p2.max(p3)))
 }
 
-fn curve_conservative_bounds(curve: &CurveDef, t0: f64, t1: f64) -> Option<Aabb3> {
+pub(crate) fn curve_conservative_bounds(curve: &CurveDef, t0: f64, t1: f64) -> Option<Aabb3> {
     match curve {
         CurveDef::Line {
             origin,
@@ -913,7 +1048,7 @@ fn curve_conservative_bounds(curve: &CurveDef, t0: f64, t1: f64) -> Option<Aabb3
 /// Analytic and swept surfaces use exact interval/trigonometric bounds and NURBS surfaces use the
 /// convex hull of every active control point over `range`, so interior bulges between sampling
 /// stations can never be culled by a broad-phase ray or proximity query.
-pub(super) fn conservative_surface_bounds(
+pub(crate) fn conservative_surface_bounds(
     surface: &SurfaceDef,
     range: ((f64, f64), (f64, f64)),
 ) -> Option<Aabb3> {

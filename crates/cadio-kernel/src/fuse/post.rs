@@ -25,6 +25,67 @@ pub(super) fn normalize_tolerances(body: &mut Body) {
     }
 }
 
+/// Conservative axis-aligned bounding box `[min, max]` for a 3D curve, used to cull vertex-curve
+/// distance queries in O(1) before sampling NURBS chords.
+fn curve_aabb(curve: &CurveDef) -> Option<([f64; 3], [f64; 3])> {
+    match curve {
+        CurveDef::Line { .. } => {
+            let a = curve.point_at(0.0);
+            let b = curve.point_at(1.0);
+            Some((
+                [a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)],
+                [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)],
+            ))
+        }
+        CurveDef::Circle { centre, radius, .. } => {
+            let r = radius.abs();
+            Some((
+                [centre.x - r, centre.y - r, centre.z - r],
+                [centre.x + r, centre.y + r, centre.z + r],
+            ))
+        }
+        CurveDef::Ellipse {
+            centre,
+            major,
+            minor,
+            ..
+        } => {
+            let r = major.abs().max(minor.abs());
+            Some((
+                [centre.x - r, centre.y - r, centre.z - r],
+                [centre.x + r, centre.y + r, centre.z + r],
+            ))
+        }
+        CurveDef::Nurbs(nc) => {
+            let (first, rest) = nc.control.split_first()?;
+            let mut min = [first.x, first.y, first.z];
+            let mut max = [first.x, first.y, first.z];
+            for p in rest {
+                min[0] = min[0].min(p.x);
+                max[0] = max[0].max(p.x);
+                min[1] = min[1].min(p.y);
+                max[1] = max[1].max(p.y);
+                min[2] = min[2].min(p.z);
+                max[2] = max[2].max(p.z);
+            }
+            Some((min, max))
+        }
+        CurveDef::CylinderSeam { .. } => None,
+    }
+}
+
+fn point_outside_aabb(aabb: Option<([f64; 3], [f64; 3])>, point: Point3, admitted: f64) -> bool {
+    let Some((min, max)) = aabb else {
+        return false;
+    };
+    point.x < min[0] - admitted
+        || point.x > max[0] + admitted
+        || point.y < min[1] - admitted
+        || point.y > max[1] + admitted
+        || point.z < min[2] - admitted
+        || point.z > max[2] + admitted
+}
+
 /// One coedge cut at every assembled vertex that stands on its curve.
 pub(super) fn split_coedge(
     coedge: CellCoedge,
@@ -37,7 +98,11 @@ pub(super) fn split_coedge(
     let mut inserts: Vec<(f64, Point3)> = Vec::new();
     let start = coedge.curve.point_at(0.0);
     let end = coedge.curve.point_at(1.0);
+    let coedge_aabb = curve_aabb(&coedge.curve);
     for (point, _) in &vertices.points {
+        if point_outside_aabb(coedge_aabb, *point, admit) {
+            continue;
+        }
         if point.distance(start) <= admit || point.distance(end) <= admit {
             continue;
         }
@@ -167,7 +232,9 @@ fn curves_overlap_from_end(
     let probe = |ts: [f64; 2]| {
         ts.iter().all(|&t| {
             let p = ending.point_at(t);
-            p.distance(node) > admitted && crate::validate::distance_to_curve(target, p) <= admitted
+            p.distance(node) > admitted
+                && !point_outside_nurbs_aabb(target, p, admitted)
+                && crate::validate::distance_to_curve(target, p) <= admitted
         })
     };
     (from_start && probe([0.02, 0.05])) || (from_end && probe([0.98, 0.95]))

@@ -39,19 +39,19 @@ marked `FAIL` whenever Stage 1 fails):
 - **Stage 3 — HLR Orthographic Drawing**: 4-view `orthographic_sheet` (`Front`, `Top`, `Right`, `Iso`) + `svg_sheet` verifying non-empty finite segments, visible/silhouette coverage, consistent 2D bounds (`<= 3x` model diagonal), and valid `NaN`-free SVG.
 - **Stage 4 — STEP Re-export & Independent OCCT 7.9 Readback**: `write_step` / `write_step_assembly` re-export certified by standalone `check-step-transfer --measure-solids` (`BRepCheck_Analyzer::IsValid()`, exact solid count, volume within `1e-2` relative error).
 
-| Metric / Stage | Baseline (`origin/main` `afd859da`) | After Root-Cause Fixes #1 & #2 | After `HYPERBOLA` Conic Closure | Total Delta |
-| --- | ---: | ---: | ---: | ---: |
-| Raw STEP Parse / Import | `47 / 50` (94.0%) | `49 / 50` (98.0%) | **`50 / 50` (100.0%)** | **`+3`** |
-| Raw Structural Validate (pre-heal) | `47 / 50` (94.0%) | `49 / 50` (98.0%) | **`50 / 50` (100.0%)** | **`+3`** |
-| **Stage 1 — STEP Import & Validation (watertight + volume)** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
-| **Stage 2 — Local Edit (any of bore / fillet / shell)** | **`42 / 50` (84.0%)** | **`44 / 50` (88.0%)** | **`45 / 50` (90.0%)** | **`+3`** |
-| &nbsp;&nbsp;↳ Through-Bore (`cut_through_hole`) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | `0` |
-| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `40 / 50` (80.0%) | `42 / 50` (84.0%) | **`43 / 50` (86.0%)** | **`+3`** |
-| &nbsp;&nbsp;↳ Thin-Wall Shell (`shell`) | `35 / 50` (70.0%) | `35 / 50` (70.0%) | **`37 / 50` (74.0%)** | **`+2`** |
-| **Stage 3 — HLR 4-View Orthographic Drawing + SVG** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
-| &nbsp;&nbsp;↳ Stage 4a — Cadio STEP Re-export | `45 / 50` (90.0%) | `49 / 50` (98.0%) | **`50 / 50` (100.0%)** | **`+5`** |
-| **Stage 4 — Independent OCCT 7.9 Readback (`check-step-transfer`)** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
-| **End-to-End (All 4 Stages Passed)** | **`42 / 50` (84.0%)** | **`44 / 50` (88.0%)** | **`45 / 50` (90.0%)** | **`+3`** |
+| Metric / Stage | Baseline (`origin/main` `afd859da`) | After Root-Cause Fixes #1 & #2 | After `HYPERBOLA` Conic Closure | After General Bore & Torus Offset Shell | Total Delta |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Raw STEP Parse / Import | `47 / 50` (94.0%) | `49 / 50` (98.0%) | `50 / 50` (100.0%) | **`50 / 50` (100.0%)** | **`+3`** |
+| Raw Structural Validate (pre-heal) | `47 / 50` (94.0%) | `49 / 50` (98.0%) | `50 / 50` (100.0%) | **`50 / 50` (100.0%)** | **`+3`** |
+| **Stage 1 — STEP Import & Validation (watertight + volume)** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
+| **Stage 2 — Local Edit (any of bore / fillet / shell)** | **`42 / 50` (84.0%)** | **`44 / 50` (88.0%)** | **`45 / 50` (90.0%)** | **`48 / 50` (96.0%)** | **`+6`** |
+| &nbsp;&nbsp;↳ Through-Bore (`cut_through_hole`) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | **`46 / 50` (92.0%)** | **`+43`** |
+| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `40 / 50` (80.0%) | `42 / 50` (84.0%) | `43 / 50` (86.0%) | **`43 / 50` (86.0%)** | **`+3`** |
+| &nbsp;&nbsp;↳ Thin-Wall Shell (`shell`) | `35 / 50` (70.0%) | `35 / 50` (70.0%) | `37 / 50` (74.0%) | **`39 / 50` (78.0%)** | **`+4`** |
+| **Stage 3 — HLR 4-View Orthographic Drawing + SVG** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
+| &nbsp;&nbsp;↳ Stage 4a — Cadio STEP Re-export | `45 / 50` (90.0%) | `49 / 50` (98.0%) | `50 / 50` (100.0%) | **`50 / 50` (100.0%)** | **`+5`** |
+| **Stage 4 — Independent OCCT 7.9 Readback (`check-step-transfer`)** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
+| **End-to-End (All 4 Stages Passed)** | **`42 / 50` (84.0%)** | **`44 / 50` (88.0%)** | **`45 / 50` (90.0%)** | **`48 / 50` (96.0%)** | **`+6`** |
 
 ## 3. Baseline Top 5 Failure Root-Cause Clusters (Zero Sugarcoating)
 
@@ -59,7 +59,7 @@ On the unmodified `origin/main` baseline (`42 / 50` end-to-end, `8` cases failin
 
 | Rank | Baseline Failure Cluster | Cases | Affected IDs | Disposition |
 | ---: | --- | ---: | --- | --- |
-| 1 | **Stage 2 local edits unsupported/failing on swept toroidal & spline pipes** (`cut_through_hole` requires a 6-face rectangular plate; `fillet_edges` & `shell` fail `curve off surface` on toroidal elbow rims `W16`/`W17` and refuse non-circular spline rims on `W20`) | `3` | `W16`, `W17`, `W20` | Open gap documented honestly below |
+| 1 | **Stage 2 local edits unsupported/failing on swept toroidal & spline pipes** (`cut_through_hole` previously plate-only; `shell` failed `curve off surface` on toroidal elbow rims `W16`/`W17`; `fillet_edges` fails `curve off surface` on `W16`/`W17` and refuses spline rims on `W20`) | `3` | `W16`, `W17`, `W20` | **FIXED for `shell` (`W16`, `W17`) & general `cut_through_hole` (`W16`, `W17`, `W20`)** — all 3 now pass `4/4`! Toroidal elbow `fillet` remains open |
 | 2 | **>30s timeout during NURBS blend PCurve reconstruction on lofted high-degree B-spline solids** (`O(M^2)` adaptive `fit_cubic_curve` + un-warm-started `project_spline` refining all 6 seeds even after exact convergence + heap allocs at degree `>7`) | `2` | `W26`, `W27` | **FIXED (Root Cause #1)** — both now pass all 4 stages (`4/4`)! |
 | 3 | **Boolean-trimmed `SurfaceDef::Extrusion` tessellates non-watertight (`mesh_not_closed`)** (inner elliptical wall resampled raw `ELLIPSE` generator instead of shared `edge_cache` NURBS rims, creating T-junction cracks against planar caps) | `1` | `W30` | **FIXED (Root Cause #2b)** — now watertight, passes S1/S3/S4 (`rel_vol_err = 1.20e-5`)! |
 | 4 | **Trimmed `SurfaceDef::Sphere` mass/area silently returns `0.0` on non-circular B-spline trims** (`W33` sphere with off-axis bore measured `-1603.797 mm^3` — bore wall only — vs. ground truth `+14790.703 mm^3`) | `1` | `W33` | **FIXED (Root Cause #2a)** — now exact `+14790.7032 mm^3` (`rel_err = 9.85e-12`), passes S1/S3/S4! |
@@ -94,22 +94,29 @@ On the unmodified `origin/main` baseline (`42 / 50` end-to-end, `8` cases failin
 - **Fix**: Added `crates/cadio-exchange/src/step/hyperbola.rs` converting bounded 3D and 2D `HYPERBOLA` arcs into exact rational degree-2 NURBS curves (`C0 = P(t0)`, `C1 = O + (P(tm) - O) / cosh(alpha)`, `C2 = P(t1)`, middle weight `w = cosh(alpha)`), subdividing spans `|dt| > 1.0` for numerical conditioning, validating positive finite semi-axes and positive-branch vertex incidence, and preserving `StepError::Unknown` for out-of-closure entities (`CLOTHOID`).
 - **Impact**: `W05` now passes **all 4 stages** (`0.32 s`, `edge_fillet` winner, Cadio `rel_vol_err = 6.91e-10`, independent OCCT 7.9.3 readback `rel_vol_err = 2.61e-08`), lifting `wild-step` Stage 1 / Stage 3 / Stage 4 to **`50 / 50` (`100.0%`)** with `0` solids requiring healing and end-to-end all-4 pass rate to **`45 / 50` (`90.0%`)**.
 
+### Toroidal Pipe Elbow Closed-Rim Offset Fitting (`W16`, `W17`)
+
+- **Diagnosis**: On `W16` (`16_elbow_pipe_90deg.step`) and `W17` (`17_hollow_elbow_tube.step`), `shell::offset::compute_offset_edge_curve` assumed every closed circular edge remains a circle when projected onto its shifted cap plane. When a planar end-cap shifts parallel to a torus meridian plane, its intersection with the offset torus is no longer a circle, causing `validate()` to fail with `curve off surface`.
+- **Fix**: `crates/cadio-kernel/src/shell/offset.rs` verifies that the candidate shifted circle actually lies on all adjacent offset surfaces within `tolerance.linear()` and falls back to `fit_offset_nurbs_curve()` with local-normal surface-offset seeding for closed rims (where normals rotate 360°).
+- **Impact**: Both **`W16`** and **`W17`** now pass thin-wall `shell()` (`validate()` + watertight `is_closed` + OCCT 7.9.3 readback), lifting `wild-step` `shell` pass rate to **`39 / 50` (`78.0%`)** and end-to-end all-4 pass rate to **`48 / 50` (`96.0%`)** (`swept_pipes: 5 / 5`).
+
 ## 5. Post-Fix Local-Edit Refusal Breakdown (50 Stage-1 Passing Solids)
 
 Honest breakdown of individual local-edit refusals/failures across all 50 solids passing Stage 1:
 
 | Operation & Normalized Refusal / Failure Signature | Count |
 | --- | ---: |
-| `edit_bore: unsupported capability \`boolean removal\`: the target must be a plate: six planar faces, twelve straight edges...` | `47` |
 | `edit_shell: degenerate input: offset surfaces do not meet at vertex within tolerance` | `3` |
+| `edit_bore: unsupported capability \`boolean removal\`: the tool lies outside the stock material and removes nothing` | `2` |
 | `edit_fillet: result failed the \`curve off surface\` check` | `2` |
-| `edit_fillet: unsupported capability \`round all four top edges of a box\`: Edge(N) is bounded by 1 faces, expected 2 for a so...` | `2` |
-| `edit_shell: result failed the \`curve off surface\` check` | `2` |
+| `edit_fillet: unsupported capability \`round all four top edges of a box\`: Edge(N) is bounded by 1 faces, expected 2 for a solid blend` | `2` |
 | `edit_shell: unsupported capability \`boolean removal\`: closed rim curve is not a circle` | `2` |
 | `edit_shell: watertight: mesh_not_closed` | `2` |
+| `edit_bore: unsupported capability \`boolean removal\`: edge 47 is named by 1 faces (63): the result is not a closed manifold` | `1` |
+| `edit_bore: unsupported capability \`boolean removal\`: tangent contact leaves a non-manifold pinch vertex` | `1` |
 | `edit_fillet: result failed the \`edge use\` check` | `1` |
-| `edit_fillet: unsupported capability \`round all four top edges of a box\`: a solid's edge Edge(N) is bounded by exactly two f...` | `1` |
-| `edit_fillet: unsupported capability \`round all four top edges of a box\`: this build blends a straight edge or a circular ri...` | `1` |
+| `edit_fillet: unsupported capability \`round all four top edges of a box\`: a solid's edge Edge(N) is bounded by exactly two faces` | `1` |
+| `edit_fillet: unsupported capability \`round all four top edges of a box\`: this build blends a straight edge or a circular rim` | `1` |
 | `edit_shell: degenerate input: the offset trim leaves its supporting surfaces` | `1` |
 | `edit_shell: result failed the \`Euler characteristic\` check` | `1` |
 | `edit_shell: unsupported capability \`boolean removal\`: inner offset shell requires boolean trimming` | `1` |
@@ -117,18 +124,17 @@ Honest breakdown of individual local-edit refusals/failures across all 50 solids
 
 ### Remaining Honest Open Gaps (for Future Kernel Waves)
 
-1. **`cut_through_hole` plate-only closure (`47 / 50` solids refused)**: `cut_through_hole` currently admits only 6-face rectangular plates (`the target must be a plate: six planar faces, twelve straight edges and eight corners`). Generalizing through-hole removal on arbitrary imported solids via cellular/curved boolean subtraction is the single largest Stage-2 lever.
-2. **Toroidal pipe elbow `fillet_edges` & `shell` (`W16`, `W17`)**: Both fail `validate()` with `curve off surface` on toroidal end-cap rims; `W20` (cubic B-spline swept handle) refuses non-circular spline rims for fillet/shell.
-3. **Seam-edge single-face detection in `fillet_edges` (`W30`, `W33`)**: Single-loop seam-bridged faces (`W30` inner elliptical wall, `W33` bored sphere) present closed non-circular NURBS rims or single-face seam edges outside the current blend/shell closure.
+1. **Seam-edge single-face solids in Stage 2 (`W30`, `W33`, `2 / 50`)**: `W30` (hollow elliptical duct) and `W33` (bored sphere) pass Stage 1, Stage 3 HLR, and Stage 4 OCCT 7.9.3 readback, but their deterministic bore probes fall inside the central void (`tool lies outside the stock material`) and their single-face seam / non-circular NURBS rims remain outside the current fillet/shell closure.
+2. **Toroidal pipe elbow `fillet_edges` (`W16`, `W17`)**: Thin-wall `shell()` and `cut_through_hole()` both pass `4/4`, while `fillet_edges` on toroidal end-cap rims still fails `curve off surface` (blend rolling-ball relimit work is tracked separately).
 
-## 6. Per-Category Pass Rates (After `HYPERBOLA` Conic Closure)
+## 6. Per-Category Pass Rates (Latest)
 
 | Category | Total | Stage 1 (Import) | Stage 2 (Edit) | Stage 3 (HLR) | Stage 4 (OCCT 7.9) | All 4 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `flanges_plates` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
 | `housings_fillets` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
 | `revolved_turned` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
-| `swept_pipes` | 5 | `5/5` | `2/5` | `5/5` | `5/5` | `2/5` |
+| `swept_pipes` | 5 | `5/5` | **`5/5`** | `5/5` | `5/5` | **`5/5`** |
 | `thin_shells_pockets` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
 | `freeform_nurbs_lofts` | 5 | `5/5` | `4/5` | `5/5` | `5/5` | `4/5` |
 | `intersections_seams` | 5 | `5/5` | `4/5` | `5/5` | `5/5` | `4/5` |
@@ -155,11 +161,11 @@ Honest breakdown of individual local-edit refusals/failures across all 50 solids
 | `W13` | `13_bell_nozzle_revolve.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.51e-13` | - |
 | `W14` | `14_v_belt_pulley.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.19e-12` | - |
 | `W15` | `15_partial_revolve_clamp.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.26e-11` | - |
-| `W16` | `16_elbow_pipe_90deg.step` | `AP214IS/MM` | `P/F/P/P` | `P/F/P/P` | `-` | `6.11e-13` | S2 failed: bore plate-only; fillet & shell `curve off surface` on torus rim |
-| `W17` | `17_hollow_elbow_tube.step` | `AP214IS/MM` | `P/F/P/P` | `P/F/P/P` | `-` | `1.23e-12` | S2 failed: bore plate-only; fillet & shell `curve off surface` on torus rim |
-| `W18` | `18_s_bend_conduit.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `8.47e-12` | - |
-| `W19` | `19_rect_sweep_elbow.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.55e-13` | - |
-| `W20` | `20_spline_swept_handle.step` | `AP214IS/MM` | `P/F/P/P` | `P/F/P/P` | `-` | `1.21e-08` | S2 failed: bore plate-only; fillet & shell refuse non-circular spline rim |
+| `W16` | `16_elbow_pipe_90deg.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `6.11e-13` | **FIXED** (`shell` PASS via torus rim NURBS offset fallback + `through_bore` PASS) |
+| `W17` | `17_hollow_elbow_tube.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `1.23e-12` | **FIXED** (`shell` PASS via torus rim NURBS offset fallback + `through_bore` PASS) |
+| `W18` | `18_s_bend_conduit.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `8.47e-12` | - |
+| `W19` | `19_rect_sweep_elbow.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.55e-13` | - |
+| `W20` | `20_spline_swept_handle.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `1.21e-08` | **FIXED** (`through_bore` PASS; fillet/shell still refuse spline rim) |
 | `W21` | `21_shelled_box_enclosure.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.03e-16` | - |
 | `W22` | `22_shelled_filleted_cup.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `9.37e-12` | - |
 | `W23` | `23_pocketed_cnc_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.02e-12` | - |

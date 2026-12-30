@@ -840,12 +840,14 @@ enum SplitPrimitive {
 struct SplitterIndex {
     primitives: Vec<SplitPrimitive>,
     bvh: Bvh,
+    min_z: f64,
 }
 
 impl SplitterIndex {
     fn build(candidates: &[CandidateEdge], basis: &CameraBasis, tol_2d: f64) -> Self {
         let mut primitives = Vec::new();
         let mut items = Vec::new();
+        let mut min_z = f64::INFINITY;
         for cand in candidates {
             match &cand.curve {
                 CandidateCurve::Polyline(pts) => {
@@ -856,16 +858,21 @@ impl SplitterIndex {
                             continue;
                         }
                         let idx = primitives.len();
+                        let depth = z0.min(z1);
+                        if depth.is_finite() {
+                            min_z = min_z.min(depth);
+                        }
                         primitives.push(SplitPrimitive::Line {
                             start: q0,
                             end: q1,
-                            min_depth: z0.min(z1),
+                            min_depth: depth,
                         });
+                        let z = if depth.is_finite() { depth } else { 0.0 };
                         items.push((
                             idx,
                             Aabb3::new(
-                                Point3::new(q0[0].min(q1[0]), q0[1].min(q1[1]), 0.0),
-                                Point3::new(q0[0].max(q1[0]), q0[1].max(q1[1]), 0.0),
+                                Point3::new(q0[0].min(q1[0]), q0[1].min(q1[1]), z),
+                                Point3::new(q0[0].max(q1[0]), q0[1].max(q1[1]), z),
                             ),
                         ));
                     }
@@ -882,6 +889,9 @@ impl SplitterIndex {
                         continue;
                     }
                     let idx = primitives.len();
+                    if depth.is_finite() {
+                        min_z = min_z.min(*depth);
+                    }
                     primitives.push(SplitPrimitive::Arc {
                         center: *center,
                         radius: *radius,
@@ -890,26 +900,44 @@ impl SplitterIndex {
                         sweep: *sweep,
                         is_full: *is_full,
                     });
+                    let z = if depth.is_finite() { *depth } else { 0.0 };
                     items.push((
                         idx,
                         Aabb3::new(
-                            Point3::new(center[0] - radius, center[1] - radius, 0.0),
-                            Point3::new(center[0] + radius, center[1] + radius, 0.0),
+                            Point3::new(center[0] - radius, center[1] - radius, z),
+                            Point3::new(center[0] + radius, center[1] + radius, z),
                         ),
                     ));
                 }
             }
         }
         let bvh = Bvh::build(&items);
-        Self { primitives, bvh }
+        Self {
+            primitives,
+            bvh,
+            min_z: if min_z.is_finite() { min_z - 1.0 } else { -1.0 },
+        }
     }
 
-    fn query(&self, min_2d: [f64; 2], max_2d: [f64; 2], pad: f64) -> Vec<usize> {
+    fn visit(
+        &self,
+        min_2d: [f64; 2],
+        max_2d: [f64; 2],
+        max_z: f64,
+        pad: f64,
+        mut f: impl FnMut(usize),
+    ) {
+        if max_z < self.min_z {
+            return;
+        }
         let q = Aabb3::new(
-            Point3::new(min_2d[0] - pad, min_2d[1] - pad, -1.0),
-            Point3::new(max_2d[0] + pad, max_2d[1] + pad, 1.0),
+            Point3::new(min_2d[0] - pad, min_2d[1] - pad, self.min_z),
+            Point3::new(max_2d[0] + pad, max_2d[1] + pad, max_z),
         );
-        self.bvh.query_aabb(q)
+        self.bvh.visit_aabb(q, |idx| {
+            f(idx);
+            true
+        });
     }
 }
 

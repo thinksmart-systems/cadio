@@ -34,15 +34,16 @@ impl<'a> TrimProjection<'a> {
 
     /// Distance to the patch and the nearest parameters, in that order.
     fn closest(&self, point: Point3) -> Option<(f64, f64, f64)> {
-        // Keep the 4 nearest grid seeds so a narrow or near-degenerate patch cannot trap Newton
-        // on a wrong branch when another nearby seed converges to machine precision.
-        let mut top = [(f64::INFINITY, 0.0_f64, 0.0_f64); 4];
+        // Keep the 8 nearest grid seeds so a narrow or thin-walled patch (e.g. an airfoil trailing
+        // edge) cannot trap Newton on the opposite skin when another nearby seed converges to
+        // machine precision.
+        let mut top = [(f64::INFINITY, 0.0_f64, 0.0_f64); 8];
         for &(u, v, sample) in &self.samples {
             let delta = sample - point;
             let squared = delta.dot(delta);
-            if squared < top[3].0 {
-                top[3] = (squared, u, v);
-                let mut k = 3;
+            if squared < top[7].0 {
+                top[7] = (squared, u, v);
+                let mut k = 7;
                 while k > 0 && top[k].0 < top[k - 1].0 {
                     top.swap(k, k - 1);
                     k -= 1;
@@ -70,6 +71,17 @@ impl<'a> TrimProjection<'a> {
                 }
             }
         }
+        // If coarse station seeds missed the right branch on a high-aspect thin patch (e.g.
+        // opposite airfoil skin ~0.8 mm away), fall back to the full surface inverter.
+        let loose_tol = 1e-7 * (1.0 + target.length());
+        if best.is_none_or(|(gap, _, _)| gap > loose_tol)
+            && let Some((iu, iv)) = super::invert(self.surface, point, 1.0)
+        {
+            let gap = evaluate(self.surface, iu, iv).0.distance(point);
+            if best.is_none_or(|(b, _, _)| gap < b) {
+                best = Some((gap, iu, iv));
+            }
+        }
         best
     }
 
@@ -89,11 +101,29 @@ impl<'a> TrimProjection<'a> {
         curve: &cadio_model::CurveDef,
         subdivisions: u32,
     ) -> Option<(f64, Vec<Parameters>)> {
+        let ([u0, u1], [v0, v1]) = self.surface.domain();
         let mut points = Vec::new();
         let mut residual = 0f64;
+        let mut prev_uv: Option<Parameters> = None;
         let mut add = |t| {
-            let (distance, u, v) = self.closest(curve.point_at(t))?;
+            let p = curve.point_at(t);
+            let target: cadio_model::Vector3 = p.into();
+            let hit_tol = 1e-9 * (1.0 + target.length());
+            // Warm-start Newton from the previous sample along the curve so closely spaced
+            // opposite skins (e.g. a thin airfoil trailing edge) stay on the continuous branch.
+            let warm = prev_uv.and_then(|seed| {
+                crate::surface_eval::refine_spline(self.surface, target, seed, (u0, u1), (v0, v1))
+            });
+            let (distance, u, v) = match warm {
+                Some((gap, ru, rv)) if gap <= hit_tol => (gap, ru, rv),
+                Some((w_gap, wu, wv)) => match self.closest(p) {
+                    Some((c_gap, cu, cv)) if c_gap < w_gap => (c_gap, cu, cv),
+                    _ => (w_gap, wu, wv),
+                },
+                None => self.closest(p)?,
+            };
             residual = residual.max(distance);
+            prev_uv = Some((u, v));
             points.push((u, v));
             Some(())
         };

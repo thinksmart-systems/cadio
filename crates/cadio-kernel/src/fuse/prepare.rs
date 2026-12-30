@@ -415,31 +415,97 @@ pub(super) fn circumcircle(a: Point3, b: Point3, c: Point3) -> Option<(Point3, V
 // Broad phase
 // ---------------------------------------------------------------------------------------------
 
-/// The box of every face, read from the triangles its own surface already meshes to.
+/// Conservative 3D bounding box of every face for broad-phase BVH overlap culling.
+///
+/// Computed analytically from rim curve bounds and exact interval/convex-hull surface bounds
+/// rather than tessellating the entire body at modeling tolerance (which can generate millions
+/// of triangles on complex assemblies). Falls back to face tessellation only if a face cannot
+/// be bounded analytically.
 pub(super) fn face_bounds(
     body: &Body,
     faces: &[EntityId],
     tolerance: Tolerance,
 ) -> Result<Vec<Aabb3>, KernelError> {
-    let meshed = tessellate::tessellate_faces(body, tolerance)?;
-    let mut boxes: BTreeMap<u64, Aabb3> = BTreeMap::new();
-    for (face, triangles) in &meshed {
-        let points = triangles
-            .iter()
-            .flat_map(|triangle| [triangle.a, triangle.b, triangle.c]);
-        if let Some(box_) = Aabb3::from_points(points) {
-            boxes.insert(face.value(), box_);
+    let mut face_map: BTreeMap<u64, &Face> = BTreeMap::new();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            face_map.insert(face.id.value(), face);
+        }
+    }
+    let pad = tolerance.linear() * 4.0;
+    let mut boxes: Vec<Option<Aabb3>> = Vec::with_capacity(faces.len());
+    let mut need_mesh = false;
+    for &face_id in faces {
+        let Some(&face) = face_map.get(&face_id.value()) else {
+            boxes.push(None);
+            need_mesh = true;
+            continue;
+        };
+        let mut rim_box: Option<Aabb3> = None;
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                let Some(edge) = body.edge(coedge.edge) else {
+                    continue;
+                };
+                for vid in edge.vertices {
+                    if let Some(v) = body.vertex(vid) {
+                        let vb = Aabb3::new(v.point, v.point);
+                        rim_box = Some(rim_box.map_or(vb, |acc| acc.union(vb)));
+                    }
+                }
+                if let Some(curve) = body.curve(edge.curve)
+                    && let Some(cb) = crate::classify::curve_conservative_bounds(curve, 0.0, 1.0)
+                {
+                    rim_box = Some(rim_box.map_or(cb, |acc| acc.union(cb)));
+                }
+            }
+        }
+        let surface = body.surface(face.surface);
+        let combined = match surface {
+            Some(SurfaceDef::Plane { .. }) => rim_box,
+            Some(surf) => {
+                let surf_box = face_domain(body, face, tolerance).and_then(|d| {
+                    crate::classify::conservative_surface_bounds(surf, ((d.u0, d.u1), (d.v0, d.v1)))
+                });
+                match (rim_box, surf_box) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                }
+            }
+            None => rim_box,
+        };
+        if combined.is_none() {
+            need_mesh = true;
+        }
+        boxes.push(combined);
+    }
+    if need_mesh {
+        let meshed = tessellate::tessellate_faces(body, tolerance)?;
+        let mut mesh_boxes: BTreeMap<u64, Aabb3> = BTreeMap::new();
+        for (face, triangles) in &meshed {
+            let points = triangles
+                .iter()
+                .flat_map(|triangle| [triangle.a, triangle.b, triangle.c]);
+            if let Some(box_) = Aabb3::from_points(points) {
+                mesh_boxes.insert(face.value(), box_);
+            }
+        }
+        for (slot, &face_id) in boxes.iter_mut().zip(faces) {
+            if slot.is_none() {
+                *slot = mesh_boxes.get(&face_id.value()).copied();
+            }
         }
     }
     let mut out = Vec::with_capacity(faces.len());
-    for face in faces {
-        let Some(box_) = boxes.get(&face.value()).copied() else {
+    for (slot, &face_id) in boxes.into_iter().zip(faces) {
+        let Some(box_) = slot else {
             return Err(KernelError::unsupported(
                 Capability::Boolean(BooleanOperation::Union),
-                format!("face {} has no mesh this build can bound", face.value()),
+                format!("face {} has no mesh this build can bound", face_id.value()),
             ));
         };
-        out.push(box_.expanded(tolerance.linear() * 4.0));
+        out.push(box_.expanded(pad));
     }
     Ok(out)
 }

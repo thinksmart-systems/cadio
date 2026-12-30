@@ -41,10 +41,10 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                     ));
                 }
                 SurfaceDef::Torus {
+                    centre,
                     axis,
                     major_radius,
                     minor_radius,
-                    ..
                 } => {
                     if axis.normalized().is_none()
                         || !major_radius.is_finite()
@@ -58,8 +58,19 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                              nothing to measure",
                         ));
                     }
-                    // A spindle torus crosses its axis and has no single enclosed region.
-                    if *major_radius < *minor_radius {
+                    // A spindle torus crosses its axis on the inner lobe, but a trimmed patch that
+                    // remains strictly on the regular outer lobe (`R + r cos(v) > 0`) integrates
+                    // cleanly without self-intersection.
+                    if *major_radius < *minor_radius
+                        && !torus::spindle_stays_on_outer_lobe(
+                            body,
+                            face,
+                            *centre,
+                            *axis,
+                            *major_radius,
+                            *minor_radius,
+                        )
+                    {
                         return Err(KernelError::unsupported(
                             Capability::MassProperties,
                             "a spindle torus has a minor radius larger than its major one, so it \

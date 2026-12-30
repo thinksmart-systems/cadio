@@ -48,7 +48,7 @@ pub(super) fn trimmed_patch_cached(
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
 ) -> Result<Vec<Triangle>, KernelError> {
-    let rings = rings_of_cached(body, face, edge_cache, tolerance);
+    let mut rings = rings_of_cached(body, face, edge_cache, tolerance);
     if rings.is_empty() {
         return Ok(Vec::new());
     }
@@ -63,71 +63,80 @@ pub(super) fn trimmed_patch_cached(
     let mut projection = None;
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in rings.iter() {
-        // The loop is inverted, not taken from the face's own statement of it: the ring is what the
-        // neighbour across the rim draws, and a boundary the two faces drew from different sources met a
-        // few parts in ten thousand apart — 512 open edges round one cap, one per rim point.
-        let mut loop_ = Vec::with_capacity(ring.len());
-        let mut prev_uv: Option<(f64, f64)> = None;
-        for point in ring {
-            // A rim's samples are the vertices of a polygon on the surface, so they miss it by the polygon's
-            // own chord error and not by the body's tolerance: the admission is raised until that error is
-            // covered, and the samples themselves stay the ones the neighbour draws.
-            let base_tol = tolerance.linear().max(1e-12);
-            let warm = prev_uv.and_then(|seed| {
-                let mut admitted = base_tol;
-                loop {
-                    if let Some(found) = warm_start_nurbs_uv(surface, *point, seed, admitted) {
-                        return Some(found);
-                    }
-                    if admitted >= 1e-3 {
-                        return None;
-                    }
-                    admitted *= 10.0;
-                }
-            });
-            let (u, v) = match warm {
-                Some(uv) => uv,
-                None => {
-                    let mut admitted = base_tol;
-                    let inverted = loop {
-                        match crate::nurbs::invert(surface, *point, admitted) {
-                            Some(found) => break Some(found),
-                            None if admitted < 1e-2 => admitted *= 10.0,
-                            None => break None,
-                        }
-                    };
-                    match inverted {
-                        Some(uv) => uv,
-                        None => {
-                            let patch_ext = patch_extent(surface);
-                            let max_gap = face
-                                .tolerance
-                                .linear()
-                                .max(tolerance.linear())
-                                .max(0.05 * patch_ext)
-                                .max(0.1);
-                            projection.get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface)).parameters(*point,max_gap)
-                                .ok_or_else(|| {
-                                    KernelError::unsupported(
-                                        Capability::MassProperties,
-                                        "a trim sample is not on its own surface within the body's tolerance, so it cannot be \
-                     inverted into the parameter domain",
-                                    )
-                                })?
-                        }
-                    }
-                }
-            };
-            prev_uv = Some((u, v));
-            loop_.push(Point3::new(u, v, 0.0));
+        parameter.push(invert_nurbs_ring(
+            face,
+            surface,
+            ring,
+            us,
+            vs,
+            closed,
+            closed_v,
+            tolerance,
+            &mut projection,
+        )?);
+    }
+    // A closed-in-u polar cap or belt may be bounded by a single loop containing paired F/R
+    // meridian seam edges (e.g. an ellipsoid dome truncated at a latitude circle). Strip the
+    // paired seam edges before sweeping `patch_band` / `trimmed_periodic_band` so the seam itself
+    // is never swept into overlapping sliver triangles.
+    if closed
+        && face.loops.len() == 1
+        && let Some(seam_chains) =
+            split_nurbs_seam_chains(body, &face.loops[0], edge_cache, tolerance)
+    {
+        if seam_chains.len() == 1
+            && let Ok(uv_rim) = invert_nurbs_ring(
+                face,
+                surface,
+                &seam_chains[0],
+                us,
+                vs,
+                closed,
+                closed_v,
+                tolerance,
+                &mut projection,
+            )
+            && let Some(triangles) = patch_band(surface, &uv_rim, &seam_chains[0], sense, tolerance)
+        {
+            return Ok(triangles);
         }
-        if closed {
-            align_seam(&mut loop_, us, |p| &mut p.x);
+        if seam_chains.len() == 2
+            && let (Ok(uv0), Ok(uv1)) = (
+                invert_nurbs_ring(
+                    face,
+                    surface,
+                    &seam_chains[0],
+                    us,
+                    vs,
+                    closed,
+                    closed_v,
+                    tolerance,
+                    &mut projection,
+                ),
+                invert_nurbs_ring(
+                    face,
+                    surface,
+                    &seam_chains[1],
+                    us,
+                    vs,
+                    closed,
+                    closed_v,
+                    tolerance,
+                    &mut projection,
+                ),
+            )
+            && let Some(carrier) = body.surface(face.surface)
+            && let Some(strip) = trimmed_periodic_band(
+                carrier,
+                cadio_model::Domain::new(us[0], us[1], vs[0], vs[1]),
+                sense,
+                &seam_chains,
+                &[uv0, uv1],
+                tolerance,
+            )
+        {
+            return Ok(strip);
         }
-        if closed_v {
-            align_seam(&mut loop_, vs, |p| &mut p.y);
-        }
-        parameter.push(loop_);
     }
     // A winding rim bounds a strip up to the patch boundary or a second winding rim.
     // These loops enclose no polygon in the parameter chart.
@@ -184,6 +193,23 @@ pub(super) fn trimmed_patch_cached(
             }
         }
     }
+    // On a closed periodic NURBS tube, STEP exporters sometimes tag a small interior cutout as
+    // `FACE_OUTER_BOUND` and the full seam-split outer boundary as `FACE_BOUND`. In the 2D UV
+    // chart the enclosing outer boundary strictly has the largest area; place it at index 0 so
+    // `triangulate_rings` treats all smaller loops as holes.
+    if parameter.len() >= 2
+        && let Some((max_idx, max_area)) = parameter
+            .iter()
+            .enumerate()
+            .map(|(i, ring)| (i, signed_parameter_area(ring).abs()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        let first_area = signed_parameter_area(&parameter[0]).abs();
+        if max_idx != 0 && max_area > first_area * (1.0 + 1e-6) {
+            parameter.swap(0, max_idx);
+            rings.swap(0, max_idx);
+        }
+    }
     let mut originals: std::collections::BTreeMap<(i64, i64), Point3> =
         std::collections::BTreeMap::new();
     for (ring, points) in parameter.iter().zip(&rings) {
@@ -216,58 +242,234 @@ pub(super) fn trimmed_patch_cached(
             ring_fill(&parameter[0], RingRows::Chordal(max_rows))
         })
         .flatten();
-    let corners = match filled {
-        Some(corners) => corners,
-        None => {
-            let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
-            let mut rim: BTreeSet<RimEdge> = BTreeSet::new();
-            for ring in &parameter {
-                for index in 0..ring.len() {
-                    let one = parameter_key(ring[index].x, ring[index].y);
-                    let next = ring[(index + 1) % ring.len()];
-                    let two = parameter_key(next.x, next.y);
-                    rim.insert(if one < two { (one, two) } else { (two, one) });
+    let place_corners = |corners: &[[Point3; 3]]| -> Vec<Triangle> {
+        let mut triangles = Vec::with_capacity(corners.len());
+        for corners in corners {
+            let mut placed = [Point3::new(0.0, 0.0, 0.0); 3];
+            for (slot, corner) in corners.iter().enumerate() {
+                let key = parameter_key(corner.x, corner.y);
+                placed[slot] = match originals.get(&key) {
+                    Some(point) => *point,
+                    None if unwrapped => {
+                        let u = us[0] + (corner.x - us[0]).rem_euclid(period);
+                        crate::nurbs::evaluate(surface, u, corner.y).0
+                    }
+                    None => crate::nurbs::evaluate(surface, corner.x, corner.y).0,
+                };
+            }
+            let mut triangle = Triangle {
+                a: placed[0],
+                b: placed[1],
+                c: placed[2],
+            };
+            if sense == Sense::Reversed {
+                std::mem::swap(&mut triangle.b, &mut triangle.c);
+            }
+            triangles.push(triangle);
+        }
+        triangles
+    };
+    let placed_is_manifold = |tris: &[Triangle]| -> bool {
+        let q3 = |p: Point3| {
+            [
+                (p.x * 1e9).round() as i64,
+                (p.y * 1e9).round() as i64,
+                (p.z * 1e9).round() as i64,
+            ]
+        };
+        let mut counts: BTreeMap<([i64; 3], [i64; 3]), usize> = BTreeMap::new();
+        for t in tris {
+            let (a, b, c) = (q3(t.a), q3(t.b), q3(t.c));
+            if a == b || b == c || c == a {
+                return false;
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                let entry = counts.entry(key).or_insert(0);
+                *entry += 1;
+                if *entry > 2 {
+                    return false;
                 }
             }
-            refine_nurbs_parameter_mesh(
-                surface,
-                clipped
-                    .into_iter()
-                    .map(|triangle| [triangle.a, triangle.b, triangle.c])
-                    .collect(),
-                &rim,
-                tolerance,
-                unwrapped,
-                us[0],
-                period,
-            )
         }
+        true
     };
-    let mut triangles = Vec::with_capacity(corners.len());
-    for corners in corners {
-        let mut placed = [Point3::new(0.0, 0.0, 0.0); 3];
-        for (slot, corner) in corners.iter().enumerate() {
-            let key = parameter_key(corner.x, corner.y);
-            placed[slot] = match originals.get(&key) {
-                Some(point) => *point,
-                None if unwrapped => {
-                    let u = us[0] + (corner.x - us[0]).rem_euclid(period);
-                    crate::nurbs::evaluate(surface, u, corner.y).0
-                }
-                None => crate::nurbs::evaluate(surface, corner.x, corner.y).0,
-            };
-        }
-        let mut triangle = Triangle {
-            a: placed[0],
-            b: placed[1],
-            c: placed[2],
-        };
-        if sense == Sense::Reversed {
-            std::mem::swap(&mut triangle.b, &mut triangle.c);
-        }
-        triangles.push(triangle);
+    if let Some(corners) = filled {
+        return Ok(place_corners(&corners));
     }
-    Ok(triangles)
+    // For curved multi-loop or non-star-shaped NURBS faces, seed a constrained interior UV lattice
+    // via Spade CDT (certified 2-manifold in UV and verified non-collapsed in 3D) before falling
+    // back to ear-clipping + chordal edge refinement.
+    let (iso_u, iso_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
+    let dom_u = (us[1] - us[0]).abs().max(1e-12);
+    let dom_v = (vs[1] - vs[0]).abs().max(1e-12);
+    let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, 64);
+    let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, 64);
+    if (iso_u > 2 || iso_v > 2)
+        && let Some(cdt_tris) = super::periodic::angular_grid(&parameter, grid_u, grid_v)
+    {
+        let placed = place_corners(&cdt_tris);
+        if placed_is_manifold(&placed) {
+            return Ok(placed);
+        }
+    }
+    let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
+    let mut rim: BTreeSet<RimEdge> = BTreeSet::new();
+    for ring in &parameter {
+        for index in 0..ring.len() {
+            let one = parameter_key(ring[index].x, ring[index].y);
+            let next = ring[(index + 1) % ring.len()];
+            let two = parameter_key(next.x, next.y);
+            rim.insert(if one < two { (one, two) } else { (two, one) });
+        }
+    }
+    let corners = refine_nurbs_parameter_mesh(
+        surface,
+        clipped
+            .into_iter()
+            .map(|triangle| [triangle.a, triangle.b, triangle.c])
+            .collect(),
+        &rim,
+        tolerance,
+        unwrapped,
+        us[0],
+        period,
+    );
+    Ok(place_corners(&corners))
+}
+
+/// Invert a cached 3D ring of samples onto `surface`'s `(u, v)` parameter domain, using warm-start
+/// Newton continuation and falling back to global inversion / closest-point projection.
+#[allow(clippy::too_many_arguments)]
+fn invert_nurbs_ring<'a>(
+    face: &cadio_model::Face,
+    surface: &'a cadio_model::NurbsSurface,
+    ring: &[Point3],
+    us: [f64; 2],
+    vs: [f64; 2],
+    closed: bool,
+    closed_v: bool,
+    tolerance: Tolerance,
+    projection: &mut Option<crate::nurbs::TrimProjection<'a>>,
+) -> Result<Vec<Point3>, KernelError> {
+    let mut loop_ = Vec::with_capacity(ring.len());
+    let mut prev_uv: Option<(f64, f64)> = None;
+    for point in ring {
+        let base_tol = tolerance.linear().max(1e-12);
+        let warm = prev_uv.and_then(|seed| {
+            let mut admitted = base_tol;
+            loop {
+                if let Some(found) = warm_start_nurbs_uv(surface, *point, seed, admitted) {
+                    return Some(found);
+                }
+                if admitted >= 1e-3 {
+                    return None;
+                }
+                admitted *= 10.0;
+            }
+        });
+        let (u, v) = match warm {
+            Some(uv) => uv,
+            None => {
+                let mut admitted = base_tol;
+                let inverted = loop {
+                    match crate::nurbs::invert(surface, *point, admitted) {
+                        Some(found) => break Some(found),
+                        None if admitted < 1e-2 => admitted *= 10.0,
+                        None => break None,
+                    }
+                };
+                match inverted {
+                    Some(uv) => uv,
+                    None => {
+                        let patch_ext = patch_extent(surface);
+                        let max_gap = face
+                            .tolerance
+                            .linear()
+                            .max(tolerance.linear())
+                            .max(0.05 * patch_ext)
+                            .max(0.1);
+                        projection
+                            .get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface))
+                            .parameters(*point, max_gap)
+                            .ok_or_else(|| {
+                                KernelError::unsupported(
+                                    Capability::MassProperties,
+                                    "a trim sample is not on its own surface within the body's tolerance, so it cannot be \
+                     inverted into the parameter domain",
+                                )
+                            })?
+                    }
+                }
+            }
+        };
+        prev_uv = Some((u, v));
+        loop_.push(Point3::new(u, v, 0.0));
+    }
+    if closed {
+        align_seam(&mut loop_, us, |p| &mut p.x);
+    }
+    if closed_v {
+        align_seam(&mut loop_, vs, |p| &mut p.y);
+    }
+    Ok(loop_)
+}
+
+/// Split a single loop containing paired F/R seam edges into 1 or 2 contiguous non-seam rings
+/// (e.g. a truncated polar cap with a meridian seam, or a seam-split periodic band).
+fn split_nurbs_seam_chains(
+    body: &Body,
+    loop_: &cadio_model::Loop,
+    edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
+    tolerance: Tolerance,
+) -> Option<Vec<Vec<Point3>>> {
+    let mut dir_seen: BTreeMap<EntityId, (bool, bool)> = BTreeMap::new();
+    for c in &loop_.coedges {
+        let entry = dir_seen.entry(c.edge).or_insert((false, false));
+        match c.sense {
+            Sense::Forward => entry.0 = true,
+            Sense::Reversed => entry.1 = true,
+        }
+    }
+    let seam_edges: BTreeSet<EntityId> = dir_seen
+        .into_iter()
+        .filter_map(|(id, (f, r))| (f && r).then_some(id))
+        .collect();
+    if seam_edges.is_empty() {
+        return None;
+    }
+    let n = loop_.coedges.len();
+    let first_seam = loop_
+        .coedges
+        .iter()
+        .position(|c| seam_edges.contains(&c.edge))?;
+    let mut chains: Vec<Vec<&cadio_model::Coedge>> = Vec::new();
+    let mut current: Vec<&cadio_model::Coedge> = Vec::new();
+    for offset in 0..n {
+        let c = &loop_.coedges[(first_seam + 1 + offset) % n];
+        if seam_edges.contains(&c.edge) {
+            if !current.is_empty() {
+                chains.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        chains.push(current);
+    }
+    if chains.is_empty() || chains.len() > 2 {
+        return None;
+    }
+    let mut rings = Vec::with_capacity(chains.len());
+    for chain in chains {
+        let pts = super::rings::ring_of_chain_cached(body, chain, edge_cache, tolerance);
+        if pts.len() < 3 {
+            return None;
+        }
+        rings.push(pts);
+    }
+    Some(rings)
 }
 
 /// Closest-point UV projection fallback on a `NurbsSurface` when `nurbs::invert` cannot reach

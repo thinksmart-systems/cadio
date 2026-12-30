@@ -132,9 +132,9 @@ pub(super) fn trimmed_parameter_surface(
     }
     if let Some(period) = period_u {
         open_perforated_band(&mut rings, &mut parameter, period);
-        // If `parameter[0]` is a seam-split outer boundary spanning one full period (so
-        // `open_perforated_band` did not run) and there are inner hole loops, align every
-        // hole's `u` coordinate into `parameter[0]`'s `[u_min, u_max]` chart window.
+        // Align every closed inner hole loop's `u` coordinate into `parameter[0]`'s `[u_min, u_max]`
+        // chart window (both for seam-split full-period cylinders and partial cylindrical sectors
+        // where the outer and inner loops started unwrapping on opposite sides of the seam).
         if parameter.len() >= 2 {
             let outer_min = parameter[0]
                 .iter()
@@ -144,18 +144,16 @@ pub(super) fn trimmed_parameter_surface(
                 .iter()
                 .map(|p| p.x)
                 .fold(f64::NEG_INFINITY, f64::max);
-            if (outer_max - outer_min) >= period * 0.5 {
-                let outer_mid = 0.5 * (outer_min + outer_max);
-                for hole in parameter.iter_mut().skip(1) {
-                    let h_min = hole.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-                    let h_max = hole.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-                    if (h_max - h_min) < period * 0.75 {
-                        let h_mid = 0.5 * (h_min + h_max);
-                        let shift = ((outer_mid - h_mid) / period).round() * period;
-                        if shift != 0.0 {
-                            for p in hole.iter_mut() {
-                                p.x += shift;
-                            }
+            let outer_mid = 0.5 * (outer_min + outer_max);
+            for hole in parameter.iter_mut().skip(1) {
+                let h_min = hole.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                let h_max = hole.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                if (h_max - h_min) < period * 0.75 {
+                    let h_mid = 0.5 * (h_min + h_max);
+                    let shift = ((outer_mid - h_mid) / period).round() * period;
+                    if shift != 0.0 {
+                        for p in hole.iter_mut() {
+                            p.x += shift;
                         }
                     }
                 }
@@ -754,7 +752,7 @@ fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>,
 /// still span a complete turn. Build the angular interior independently
 /// of rim density. A constrained edge is an exact copy of a neighbour's
 /// chord, including at a hole, so no new point may split one.
-fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3; 3]>> {
+pub(super) fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3; 3]>> {
     use spade::{
         ConstrainedDelaunayTriangulation as Cdt, Point2, RefinementParameters, Triangulation,
     };
@@ -783,18 +781,45 @@ fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3
         .flatten()
         .map(|p| p.y)
         .fold(f64::INFINITY, f64::min);
-    let du = parameter_span(rings, true) / u as f64;
-    let dv = parameter_span(rings, false) / v as f64;
+    let span_u = parameter_span(rings, true);
+    let span_v = parameter_span(rings, false);
+    let du = span_u / u as f64;
+    let dv = span_v / v as f64;
+    // Keep interior lattice samples clear of boundary vertices and constraint edges so a
+    // sample never lands within 3D vertex-quantization distance of a rim vertex (`count = 4`).
+    let min_clearance = (du.min(dv) * 1e-5).max(1e-7 * span_u.max(span_v));
+    let min_clearance2 = min_clearance * min_clearance;
+    let point_seg_dist2 = |px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64| -> f64 {
+        let abx = bx - ax;
+        let aby = by - ay;
+        let len2 = abx * abx + aby * aby;
+        if len2 <= 1e-30 {
+            return (px - ax).powi(2) + (py - ay).powi(2);
+        }
+        let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+        let qx = ax + t * abx;
+        let qy = ay + t * aby;
+        (px - qx).powi(2) + (py - qy).powi(2)
+    };
     for i in 1..u {
         for j in 1..v {
             let p = Point2::new(min_u + i as f64 * du, min_v + j as f64 * dv);
-            if let spade::PositionInTriangulation::OnEdge(e) = mesh.locate(p)
-                && mesh.directed_edge(e).is_constraint_edge()
-            {
+            let spade::PositionInTriangulation::OnFace(face_handle) = mesh.locate(p) else {
+                continue;
+            };
+            let verts = mesh.face(face_handle).positions();
+            let too_close = [(0, 1), (1, 2), (2, 0)].into_iter().any(|(a, b)| {
+                point_seg_dist2(p.x, p.y, verts[a].x, verts[a].y, verts[b].x, verts[b].y)
+                    <= min_clearance2
+            });
+            if too_close {
                 continue;
             }
             mesh.insert(p).ok()?;
         }
+    }
+    if mesh.num_constraints() != n {
+        return None;
     }
     // Ask the triangulator to mark the outside and holes by crossing
     // constraints. The lattice already supplied all interior samples.
@@ -808,12 +833,53 @@ fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3
         .excluded_faces
         .into_iter()
         .collect::<BTreeSet<_>>();
-    Some(
-        mesh.inner_faces()
-            .filter(|f| !skip.contains(&f.fix()))
-            .map(|f| f.positions().map(|p| Point3::new(p.x, p.y, 0.)))
-            .collect(),
-    )
+    // Certify exact 2-manifold boundary conformance: every original constraint chord must appear
+    // on exactly 1 kept triangle and every interior chord on exactly 2 kept triangles. If Spade
+    // excluded or included a degenerate sliver across a rim edge, fall back cleanly.
+    let constraint_edges: BTreeSet<(usize, usize)> = mesh
+        .undirected_edges()
+        .filter(|e| e.is_constraint_edge())
+        .map(|e| {
+            let [a, b] = e.vertices().map(|v| v.fix().index());
+            if a < b { (a, b) } else { (b, a) }
+        })
+        .collect();
+    if constraint_edges.len() != n {
+        return None;
+    }
+    let mut edge_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut triangles = Vec::new();
+    for f in mesh.inner_faces() {
+        if skip.contains(&f.fix()) {
+            continue;
+        }
+        let ids = f.vertices().map(|v| v.fix().index());
+        for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+        triangles.push(f.positions().map(|p| Point3::new(p.x, p.y, 0.)));
+    }
+    if triangles.is_empty() {
+        return None;
+    }
+    for (edge, count) in &edge_counts {
+        let expected = if constraint_edges.contains(edge) {
+            1
+        } else {
+            2
+        };
+        if *count != expected {
+            return None;
+        }
+    }
+    if !constraint_edges
+        .iter()
+        .all(|edge| edge_counts.get(edge) == Some(&1))
+    {
+        return None;
+    }
+    Some(triangles)
 }
 
 #[cfg(test)]
@@ -850,5 +916,27 @@ mod tests {
     #[test]
     fn a_crossing_trim_cannot_be_dropped_from_the_angular_grid() {
         assert!(angular_grid(&[square(0., 4.), square(2., 6.)], 4, 4).is_none());
+    }
+
+    #[test]
+    fn angular_grid_skips_lattice_samples_within_quantization_distance_of_rim() {
+        // Place a boundary vertex 1e-11 off the (2.0, 2.0) interior lattice point; `angular_grid`
+        // must skip inserting that near-duplicate lattice sample rather than emitting sliver pairs
+        // that collapse to count=4 edges under 3D quantization.
+        let rim = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(4.0, 4.0, 0.0),
+            Point3::new(2.0 + 1e-11, 2.0 - 1e-11, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        let cells = angular_grid(&[rim], 2, 2).expect("valid concave rim");
+        assert!(
+            cells.iter().flatten().all(|p| {
+                let d = (p.x - 2.0).hypot(p.y - 2.0);
+                (p.x == 2.0 + 1e-11 && p.y == 2.0 - 1e-11) || d > 1e-3
+            }),
+            "near-duplicate lattice point must not be inserted beside rim vertex"
+        );
     }
 }

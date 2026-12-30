@@ -12,7 +12,7 @@ use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
 pub use projection::TrimProjection;
 pub(crate) use region::{
-    PolarRim, Region, collapsed_side, is_full_collapsed_patch, polar_axis, region,
+    PolarRim, Region, collapsed, collapsed_side, is_full_collapsed_patch, polar_axis, region,
 };
 
 /// The knot spans a patch is smooth over.
@@ -868,13 +868,117 @@ pub fn loop_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64) 
     parameter_coverage(surface, points, tolerance)
 }
 
+/// Whether a NURBS surface closes periodically along one parameter direction and collapses to
+/// poles at both ends of the transverse direction (such as an ellipsoid or closed dome).
+/// Returns `Some(true)` when closed in `u` with collapsed `v` ends, or `Some(false)` when closed
+/// in `v` with collapsed `u` ends.
+pub fn is_closed_polar_surface(surface: &NurbsSurface) -> Option<bool> {
+    [true, false].into_iter().find(|&along_u| {
+        crate::nurbs_intersect::closes_along(surface, along_u)
+            && region::collapsed(surface, along_u, 0)
+            && region::collapsed(surface, along_u, 1)
+    })
+}
+
+/// Extract an exact rational B-spline iso-parameter curve from `surface`.
+///
+/// When `along_u` is `true`, fixes `v = fixed` and returns the curve varying in `u`;
+/// when `along_u` is `false`, fixes `u = fixed` and returns the curve varying in `v`.
+pub fn iso_curve(
+    surface: &NurbsSurface,
+    along_u: bool,
+    fixed: f64,
+) -> Option<cadio_model::NurbsCurve> {
+    let n_u = surface.control.len();
+    let n_v = surface.control.first().map_or(0, Vec::len);
+    if n_u == 0 || n_v == 0 || !fixed.is_finite() {
+        return None;
+    }
+    let ([u0, u1], [v0, v1]) = surface.domain();
+    if along_u {
+        let v = fixed.clamp(v0, v1);
+        let span_v = find_span(&surface.knots_v, surface.degree_v, n_v, v);
+        let basis_v = degree_basis(&surface.knots_v, surface.degree_v, span_v, v);
+        let mut control = Vec::with_capacity(n_u);
+        let mut weights = Vec::with_capacity(n_u);
+        for i in 0..n_u {
+            let mut hom = [0.0_f64; 4];
+            for (col, &bv) in basis_v.as_slice().iter().enumerate() {
+                let j = span_v - surface.degree_v + col;
+                let w = surface.weights[i][j] * bv;
+                let p = surface.control[i][j];
+                hom[0] += p.x * w;
+                hom[1] += p.y * w;
+                hom[2] += p.z * w;
+                hom[3] += w;
+            }
+            if !hom[3].is_finite() || hom[3] <= 0.0 {
+                return None;
+            }
+            control.push(Point3::new(
+                hom[0] / hom[3],
+                hom[1] / hom[3],
+                hom[2] / hom[3],
+            ));
+            weights.push(hom[3]);
+        }
+        cadio_model::NurbsCurve::new(surface.degree_u, control, weights, surface.knots_u.clone())
+            .ok()
+    } else {
+        let u = fixed.clamp(u0, u1);
+        let span_u = find_span(&surface.knots_u, surface.degree_u, n_u, u);
+        let basis_u = degree_basis(&surface.knots_u, surface.degree_u, span_u, u);
+        let mut control = Vec::with_capacity(n_v);
+        let mut weights = Vec::with_capacity(n_v);
+        for j in 0..n_v {
+            let mut hom = [0.0_f64; 4];
+            for (row, &bu) in basis_u.as_slice().iter().enumerate() {
+                let i = span_u - surface.degree_u + row;
+                let w = surface.weights[i][j] * bu;
+                let p = surface.control[i][j];
+                hom[0] += p.x * w;
+                hom[1] += p.y * w;
+                hom[2] += p.z * w;
+                hom[3] += w;
+            }
+            if !hom[3].is_finite() || hom[3] <= 0.0 {
+                return None;
+            }
+            control.push(Point3::new(
+                hom[0] / hom[3],
+                hom[1] / hom[3],
+                hom[2] / hom[3],
+            ));
+            weights.push(hom[3]);
+        }
+        cadio_model::NurbsCurve::new(surface.degree_v, control, weights, surface.knots_v.clone())
+            .ok()
+    }
+}
+
 fn parameter_coverage(surface: &NurbsSurface, points: &[Point3], tolerance: f64) -> Option<f64> {
     if points.len() < 3 {
         return None;
     }
+    let ([u_low, u_high], [v_low, v_high]) = surface.domain();
     let mut parameter = Vec::with_capacity(points.len());
-    for point in points {
-        parameter.push(invert(surface, *point, tolerance)?);
+    let mut prev_uv: Option<(f64, f64)> = None;
+    for &point in points {
+        let uv = prev_uv
+            .and_then(|seed| {
+                crate::surface_eval::refine_spline(
+                    surface,
+                    Vector3::from(point),
+                    seed,
+                    (u_low, u_high),
+                    (v_low, v_high),
+                )
+                .filter(|(dist, _, _)| *dist <= tolerance)
+                .map(|(_, u, v)| (u, v))
+            })
+            .or_else(|| invert(surface, point, tolerance))?;
+        prev_uv = Some(uv);
+        parameter.push(uv);
     }
     // Both visits to a seam invert to the same point. Follow the rim
     // continuously so the outgoing and returning sides bound a strip.

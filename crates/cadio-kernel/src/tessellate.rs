@@ -483,6 +483,17 @@ fn face_triangles(
             }
         }
         SurfaceDef::Nurbs(surface) => {
+            if face.is_pure_seam_loop() {
+                triangles.extend(patch_grid_with_ring(
+                    surface,
+                    face.sense,
+                    tolerance,
+                    None,
+                    false,
+                    face.tolerance.linear().max(body.tolerance.linear()),
+                ));
+                return Ok(triangles);
+            }
             let rings = rings_of_cached(body, face, edge_cache, tolerance);
             let region = nurbs_region(body, face, surface, &rings, tolerance);
             let folded = crate::nurbs::folds(surface);

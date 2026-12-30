@@ -555,13 +555,30 @@ pub(super) fn bridge_and_ear_clip(
     let mut remaining = m;
     let mut curr = 0usize;
     let mut no_clip_streak = 0usize;
-    while remaining > 3 && no_clip_streak < remaining {
+    let mut allow_collinear = false;
+    while remaining > 3 {
+        if no_clip_streak >= remaining {
+            if !allow_collinear {
+                allow_collinear = true;
+                no_clip_streak = 0;
+            } else {
+                break;
+            }
+        }
         let p = prev[curr];
         let nx = next[curr];
         let (a3, a2) = points[p];
         let (b3, b2) = points[curr];
         let (c3, c2) = points[nx];
-        if cross2(a2, b2, c2) <= 0.0 {
+        let area2 = cross2(a2, b2, c2);
+        let min_area2 = if allow_collinear {
+            0.0
+        } else {
+            let e1 = (b2.0 - a2.0).hypot(b2.1 - a2.1);
+            let e2 = (c2.0 - b2.0).hypot(c2.1 - b2.1);
+            1e-9 * e1 * e2
+        };
+        if area2 <= min_area2 {
             curr = nx;
             no_clip_streak += 1;
             continue;
@@ -606,6 +623,7 @@ pub(super) fn bridge_and_ear_clip(
         prev[nx] = p;
         remaining -= 1;
         no_clip_streak = 0;
+        allow_collinear = false;
         curr = nx;
     }
     if remaining == 3 {
@@ -962,8 +980,14 @@ fn triangulate_monotone_face<F, G>(
                 // Diagonal (u, prev.0) is inside iff:
                 // - on left chain (`u_left == true`): `orient2d(prev.0, last.0, u) > 0`
                 // - on right chain (`u_left == false`): `orient2d(prev.0, last.0, u) < 0`
+                // Keep collinear boundary runs on the stack so they fan to the opposite chain
+                // instead of emitting zero-area boundary slivers that drop shared rim vertices.
                 let cross = orient2d(prev.0, last.0, u);
-                let inside = if u_left { cross > 0.0 } else { cross < 0.0 };
+                let (p0, p1, p2) = (pts2[prev.0], pts2[last.0], pts2[u]);
+                let e1 = (p1.0 - p0.0).hypot(p1.1 - p0.1);
+                let e2 = (p2.0 - p1.0).hypot(p2.1 - p1.1);
+                let eps = 1e-9 * e1 * e2;
+                let inside = if u_left { cross > eps } else { cross < -eps };
                 if !inside {
                     break;
                 }
@@ -985,5 +1009,54 @@ fn triangulate_monotone_face<F, G>(
         {
             out.push((bot, v1, v2));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn triangle_area(t: Triangle) -> f64 {
+        let ab = t.b - t.a;
+        let ac = t.c - t.a;
+        0.5 * ab.cross(ac).length()
+    }
+
+    #[test]
+    fn monotone_and_ear_clip_preserve_collinear_boundary_vertices_without_slivers() {
+        // Rectangle [0, 10] x [0, 4] with three collinear intermediate vertices on the left edge
+        // (matching subdivided cylinder generator / NURBS iso-curve rims shared with neighbours).
+        let ring = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+            Point3::new(0.0, 3.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ];
+        let outward = Vector3::new(0.0, 0.0, 1.0);
+
+        // Monotone PSLG path (via `triangulate_rings`).
+        let mono_tris = triangulate_rings(std::slice::from_ref(&ring), outward)
+            .expect("monotone triangulate_rings succeeds");
+        assert_eq!(mono_tris.len(), ring.len() - 2);
+        let mono_area: f64 = mono_tris.iter().copied().map(triangle_area).sum();
+        assert!((mono_area - 40.0).abs() < 1e-9, "monotone area {mono_area}");
+        assert!(
+            mono_tris.iter().all(|&t| triangle_area(t) > 1e-6),
+            "monotone path must not emit zero-area boundary slivers on collinear runs"
+        );
+
+        // Ear-clipping fallback path (`bridge_and_ear_clip`).
+        let ear_tris =
+            bridge_and_ear_clip(std::slice::from_ref(&ring), outward).expect("ear clip succeeds");
+        assert_eq!(ear_tris.len(), ring.len() - 2);
+        let ear_area: f64 = ear_tris.iter().copied().map(triangle_area).sum();
+        assert!((ear_area - 40.0).abs() < 1e-9, "ear-clip area {ear_area}");
+        assert!(
+            ear_tris.iter().all(|&t| triangle_area(t) > 1e-6),
+            "ear-clip path must defer collinear boundary ears instead of emitting slivers"
+        );
     }
 }

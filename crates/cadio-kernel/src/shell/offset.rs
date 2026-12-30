@@ -671,17 +671,38 @@ pub(super) fn compute_offset_edge_curve(
             span,
         } => {
             if edge.vertices[0] == edge.vertices[1] {
-                // Closed circle: project old centre onto plane through p0 with `normal`.
+                // Closed circle: project old centre onto plane through p0 with `normal`, then
+                // verify the circle actually lies on all adjacent offset surfaces (e.g. a plane
+                // shifted parallel to a torus meridian intersects the offset torus in a non-circular
+                // curve, which must fall back to exact intersection fitting).
+                let adj_surfs =
+                    edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
                 let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
                 let new_c = *centre + n * ((p0 - *centre).dot(n));
                 let new_r = p0.distance(new_c);
-                if new_r <= tolerance.linear() {
-                    return Err(KernelError::Degenerate {
-                        what: "circle edge collapsed during offset",
+                if new_r > tolerance.linear() {
+                    let new_start = CurveDef::angle_of(new_c, n, p0);
+                    let circ = CurveDef::arc(new_c, n, new_r, new_start, *span);
+                    let fits_surfs = [0.25, 0.5, 0.75].into_iter().all(|t| {
+                        let q = circ.point_at(t);
+                        adj_surfs.iter().all(|(_, _, new_s)| {
+                            new_s
+                                .closest_point(q, None, tolerance.linear())
+                                .is_some_and(|p| p.distance <= tolerance.linear())
+                        })
                     });
+                    if fits_surfs {
+                        return Ok(circ);
+                    }
                 }
-                let new_start = CurveDef::angle_of(new_c, n, p0);
-                return Ok(CurveDef::arc(new_c, n, new_r, new_start, *span));
+                if !adj_surfs.is_empty() {
+                    return fit_offset_nurbs_curve(
+                        old_curve, &adj_surfs, p0, p1, distance, tolerance,
+                    );
+                }
+                return Err(KernelError::Degenerate {
+                    what: "circle edge collapsed during offset",
+                });
             }
             // Open arc: offset midpoint onto adjacent offset surfaces and fit circle through 3 pts.
             let old_mid = old_curve.point_at(0.5);
@@ -877,6 +898,8 @@ fn fit_offset_nurbs_curve(
 ) -> Result<CurveDef, KernelError> {
     let start = p0 - old_curve.point_at(0.);
     let end = p1 - old_curve.point_at(1.);
+    let closed = p0.distance(p1) <= tolerance.linear()
+        && old_curve.point_at(0.).distance(old_curve.point_at(1.)) <= tolerance.linear();
     crate::nurbs::fit::cubic(
         6,
         |t| {
@@ -884,6 +907,16 @@ fn fit_offset_nurbs_curve(
                 p0
             } else if t == 1. {
                 p1
+            } else if closed {
+                // Around a closed rim (e.g. a torus cross-section), surface normals turn 360°,
+                // so local-normal offset seeding tracks the opposite side accurately.
+                let old = old_curve.point_at(t);
+                project_point_onto_surfaces(old, adj_surfs, distance, tolerance)
+                    .or_else(|_| {
+                        let seed = old + start * (1. - t) + end * t;
+                        project_point_onto_surfaces_with_seed(seed, adj_surfs, tolerance)
+                    })
+                    .ok()?
             } else {
                 // A free intersection has no preferred point along its
                 // tangent. Anchor the prediction at both trimmed ends.

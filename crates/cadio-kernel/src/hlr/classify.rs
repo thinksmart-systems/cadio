@@ -78,15 +78,19 @@ pub(super) fn classify_line_segment(
     let mut params = vec![0.0_f64, 1.0_f64];
     let eps_t = (tol_2d / len_2d).min(1e-6);
 
-    for idx in splitter_index.query(seg_min, seg_max, tol_2d) {
-        match splitter_index.primitives[idx] {
+    splitter_index.visit(
+        seg_min,
+        seg_max,
+        z_max + depth_eps,
+        tol_2d,
+        |idx| match splitter_index.primitives[idx] {
             SplitPrimitive::Line {
                 start,
                 end,
                 min_depth,
             } => {
                 if min_depth > z_max + depth_eps {
-                    continue;
+                    return;
                 }
                 collect_segment_split_params(q0, q1, start, end, eps_t, tol_2d, &mut params);
             }
@@ -99,7 +103,7 @@ pub(super) fn classify_line_segment(
                 is_full,
             } => {
                 if depth > z_max + depth_eps {
-                    continue;
+                    return;
                 }
                 collect_segment_circle_split_params(
                     q0,
@@ -114,8 +118,8 @@ pub(super) fn classify_line_segment(
                     &mut params,
                 );
             }
-        }
-    }
+        },
+    );
 
     params.sort_by(f64::total_cmp);
     params.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
@@ -179,15 +183,19 @@ pub(super) fn classify_coplanar_circle(
     let c_max = [center[0] + radius, center[1] + radius];
     let mut params = vec![0.0_f64, 1.0_f64];
 
-    for idx in splitter_index.query(c_min, c_max, tol_2d) {
-        match splitter_index.primitives[idx] {
+    splitter_index.visit(
+        c_min,
+        c_max,
+        depth + depth_eps,
+        tol_2d,
+        |idx| match splitter_index.primitives[idx] {
             SplitPrimitive::Line {
                 start,
                 end,
                 min_depth,
             } => {
                 if min_depth > depth + depth_eps {
-                    continue;
+                    return;
                 }
                 collect_circle_segment_split_params(
                     center,
@@ -209,7 +217,7 @@ pub(super) fn classify_coplanar_circle(
                 is_full: full1,
             } => {
                 if d1 > depth + depth_eps {
-                    continue;
+                    return;
                 }
                 collect_circle_circle_split_params(
                     center,
@@ -225,8 +233,8 @@ pub(super) fn classify_coplanar_circle(
                     &mut params,
                 );
             }
-        }
-    }
+        },
+    );
 
     params.sort_by(f64::total_cmp);
     params.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
@@ -548,22 +556,24 @@ pub(super) fn is_point_occluded(
         ),
         Point3::new(q[0] + face_index.tol_2d, q[1] + face_index.tol_2d, max_z),
     );
-    let candidate_faces = face_index.face_bvh.query_aabb(query_box);
-    for idx in candidate_faces {
+    let mut occluded = false;
+    face_index.face_bvh.visit_aabb(query_box, |idx| {
         let occ = &face_index.faces[idx];
         if occ.min_depth >= z - depth_eps {
-            break;
+            return true;
         }
         if should_skip_face(occ.body_index, occ.face.id, occ.is_planar, candidate) {
-            continue;
+            return true;
         }
         if ray_hits_occluding_face(
             occ, candidate, ray_origin, ray_dir, z, depth_eps, face_index,
         ) {
-            return true;
+            occluded = true;
+            return false;
         }
-    }
-    false
+        true
+    });
+    occluded
 }
 
 pub(super) fn ray_hits_occluding_face(
