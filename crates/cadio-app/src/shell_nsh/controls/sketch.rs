@@ -318,8 +318,8 @@ pub(super) fn overlay(w: Window) -> View {
                 .w_full()
                 .h_full()
                 .pointer_events(nsh_core::PointerEvents::BoxNone);
-            for (i, ([x, y], label)) in dimension.get().unwrap_or_default().into_iter().enumerate()
-            {
+            let dims = dimension.get().unwrap_or_default();
+            for (i, ([x, y], label)) in dims.iter().enumerate() {
                 let t = w.colors();
                 layer = layer.child(
                     pane(
@@ -330,7 +330,7 @@ pub(super) fn overlay(w: Window) -> View {
                             "sketch:height"
                         },
                         row().child(
-                            text(label)
+                            text(label.clone())
                                 .font_family("monospace")
                                 .text_size(px(t.text_body))
                                 .text_color(crate::theme::nsh::foreground),
@@ -352,9 +352,29 @@ pub(super) fn overlay(w: Window) -> View {
                         .top(px(badge.y + 4.)),
                 );
             }
+            let mut placed_cues: Vec<[f32; 2]> = Vec::new();
             for (idx, cue) in live_cues.get().into_iter().enumerate() {
                 let t = w.colors();
                 let commits = cue.commits;
+                let cue_x = cue.x + 8.;
+                let mut cue_y = cue.y - 22.;
+                // Keep live constraint glyph badges (`H`, `V`, `⊥`, `∥`, ...) cleanly clear of
+                // inline dimension labels (`sketch:dim`) and any simultaneous cue badge.
+                for ([dim_x, dim_y], _) in &dims {
+                    if cue_x + 22. > dim_x - 74.
+                        && cue_x < dim_x + 74.
+                        && cue_y + 18. > dim_y - 12.
+                        && cue_y < dim_y + 12.
+                    {
+                        cue_y = dim_y - 32.;
+                    }
+                }
+                for &[px_x, px_y] in &placed_cues {
+                    if (cue_x - px_x).abs() < 26. && (cue_y - px_y).abs() < 20. {
+                        cue_y = px_y - 22.;
+                    }
+                }
+                placed_cues.push([cue_x, cue_y]);
                 let pill = view()
                     .flex()
                     .flex_row()
@@ -389,8 +409,8 @@ pub(super) fn overlay(w: Window) -> View {
                 layer = layer.child(
                     pane(w, format!("sketch:live_cue:{idx}"), pill)
                         .absolute()
-                        .left(px(cue.x + 8.))
-                        .top(px(cue.y - 22.))
+                        .left(px(cue_x))
+                        .top(px(cue_y))
                         .pointer_events(nsh_core::PointerEvents::None),
                 );
             }

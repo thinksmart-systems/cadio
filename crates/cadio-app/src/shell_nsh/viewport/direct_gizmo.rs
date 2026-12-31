@@ -482,8 +482,7 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
     };
     let feature = session.document_feature(id)?;
     if feature.occurrence().is_some() {
-        return wb
-            .focus_mode()
+        return (wb.focus_mode() && !wb.current_handles().iter().any(|h| h.is_bore()))
             .then(|| super::direct_callout::callout_target(session, feature, picks))
             .flatten();
     }
@@ -551,8 +550,7 @@ pub(in crate::shell_nsh) fn active_target(wb: &Workbench) -> Option<ActiveDirect
         let selected_faces = session.selected_body_faces(&feature.id);
         let first = *selected_faces.first()?;
         let Some(frame) = session.selected_planar_face(Some((&feature.id, first))) else {
-            return wb
-                .focus_mode()
+            return (wb.focus_mode() && !wb.current_handles().iter().any(|h| h.is_bore()))
                 .then(|| super::direct_callout::callout_target(session, feature, picks))
                 .flatten();
         };

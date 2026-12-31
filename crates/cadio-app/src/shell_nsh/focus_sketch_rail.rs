@@ -32,8 +32,13 @@ pub(in crate::shell_nsh) fn dimension_editor(w: Window) -> View {
             Some((editing, label))
         })
     });
+    let undo_sig = computed(move || {
+        w.changed.get();
+        w.read(|s| (s.active_tab_id(), s.sketch_draft().map(|d| d.undo_depth())))
+    });
     effect(move || {
         edit_state.get();
+        undo_sig.get();
         let _ = dim_error.try_set(None);
     });
 

@@ -67,6 +67,20 @@ fn sketch_depth_control(w: Window, show_label: bool) -> View {
             Some((format_depth(d.depth()), s.session().unit().as_str()))
         })
     });
+    let sketch_depth_key = computed(move || {
+        w.changed.get();
+        w.read(|s| {
+            (
+                s.active_tab_id(),
+                s.sketch_draft().map(|d| d.depth().to_bits()),
+            )
+        })
+    });
+    effect(move || {
+        sketch_depth_key.get();
+        let _ = depth_draft.try_set(None);
+        let _ = depth_invalid.try_set(false);
+    });
     let depth_parts = use_input_parts(InputPartsConfig::new(
         "cadio.focus:sketch:depth",
         "Extrude depth",
