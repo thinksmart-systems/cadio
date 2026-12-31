@@ -859,7 +859,15 @@ fn focus_dogfood_multi_sheet_a3_assembly_drawing_collision_free_and_live_rework(
                 );
             }
             assert!(resolved.views.iter().any(|v| v.label == "SECTION A-A"));
-            assert!(resolved.views.iter().any(|v| v.label == "DETAIL A"));
+            let detail_a = resolved
+                .views
+                .iter()
+                .find(|v| v.label == "DETAIL A")
+                .expect("sheet_2 must include DETAIL A");
+            assert!(
+                !detail_a.curves.is_empty(),
+                "DETAIL A must retain non-empty projected geometry"
+            );
         }
 
         // Click `+ Dim` 4 times on `sheet_2` and verify ZERO overlapping label boxes!
@@ -1167,4 +1175,69 @@ fn refused_toast_never_overlaps_focus_sketch_toolbar_at_wide_or_narrow_viewports
     sdk_press(&mut a, "cadio.outcome:refusal:dismiss");
     assert!(!a.has("outcome:refusal_card"));
     assert!(a.has("focus:sketch_bar"));
+}
+
+#[test]
+fn detail_view_on_plain_rectangular_block_anchors_on_projected_geometry() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+    a.call(
+        "doc.create_body",
+        json!({"shape": "box", "width": 40.0, "depth": 40.0, "height": 40.0}),
+    )
+    .unwrap();
+    a.frame();
+
+    // Enter 2D Drawing mode via top-bar Export and create an A3 production sheet seeded with
+    // orthographic views.
+    sdk_press(&mut a, "cadio.appbar:topbar_export");
+    sdk_press(&mut a, "cadio.focus:export:drawing");
+    sdk_press(&mut a, "cadio.drawing:new_sheet");
+
+    // Add DETAIL A via `+ View -> Detail` and verify its circular crop anchors on actual
+    // projected edges/corners of the 40x40x40 block rather than empty interior space!
+    sdk_press(&mut a, "cadio.drawing:add_view_trigger");
+    sdk_press(&mut a, "cadio.drawing:add_view:detail");
+
+    // Add a second detail (DETAIL B) and verify it anchors on a distinct projected feature too.
+    sdk_press(&mut a, "cadio.drawing:add_view_trigger");
+    sdk_press(&mut a, "cadio.drawing:add_view:detail");
+
+    let wb = a.state.borrow();
+    let resolved = wb
+        .session()
+        .resolve_drawing_sheet("sheet_1", false)
+        .expect("sheet_1 with DETAIL A and DETAIL B must resolve cleanly")
+        .sheet;
+    let detail_a = resolved
+        .views
+        .iter()
+        .find(|v| v.label == "DETAIL A")
+        .expect("DETAIL A must be present");
+    let detail_b = resolved
+        .views
+        .iter()
+        .find(|v| v.label == "DETAIL B")
+        .expect("DETAIL B must be present");
+    assert!(
+        !detail_a.curves.is_empty(),
+        "DETAIL A on plain 40x40x40 block must retain projected corner geometry"
+    );
+    assert!(
+        !detail_b.curves.is_empty(),
+        "DETAIL B on plain 40x40x40 block must retain projected corner geometry"
+    );
+
+    let sheet = wb.session().drawing_sheet("sheet_1").unwrap();
+    let crop_a = match &sheet.views["detail"] {
+        cadio_model::drawing::DrawingViewSpec::Detail { crop, .. } => crop.center_mm(),
+        other => panic!("expected Detail view spec, got {other:?}"),
+    };
+    let crop_b = match &sheet.views["detail_2"] {
+        cadio_model::drawing::DrawingViewSpec::Detail { crop, .. } => crop.center_mm(),
+        other => panic!("expected Detail view spec, got {other:?}"),
+    };
+    assert!(
+        (crop_a[0] - crop_b[0]).hypot(crop_a[1] - crop_b[1]) > 1.0,
+        "DETAIL A ({crop_a:?}) and DETAIL B ({crop_b:?}) should target distinct projected features"
+    );
 }

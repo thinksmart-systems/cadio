@@ -3,8 +3,13 @@
 
 use super::controls::{Window, named, pane};
 use crate::session::Session;
+use cadio_kernel::hlr::{
+    DrawingProjection, ProjectedCurve2D, ProjectedEdgeKind, ProjectionView, apply_break_view,
+    detail_view, project_scene,
+};
+use cadio_model::Tolerance;
 use cadio_model::drawing::{
-    AnnotationGeometry, DimensionBox2D, DrawingViewSpec, StandardView,
+    AnnotationGeometry, BreakInterval, DetailCrop, DimensionBox2D, DrawingViewSpec, StandardView,
     resolve_diameter_leader_angle, resolve_linear_dimension_offset,
     select_non_overlapping_view_origin,
 };
@@ -283,6 +288,191 @@ fn next_callout_letter(existing_count: usize) -> char {
     (b'A' + idx) as char
 }
 
+fn standard_projection_view(dir: StandardView) -> ProjectionView {
+    match dir {
+        StandardView::Front => ProjectionView::Front,
+        StandardView::Back => ProjectionView::Back,
+        StandardView::Top => ProjectionView::Top,
+        StandardView::Bottom => ProjectionView::Bottom,
+        StandardView::Right => ProjectionView::Right,
+        StandardView::Left => ProjectionView::Left,
+    }
+}
+
+fn detail_crop_retains_geometry(
+    parent: &DrawingProjection,
+    center_mm: [f64; 2],
+    radius_mm: f64,
+    tol: Tolerance,
+) -> Option<bool> {
+    let crop = DetailCrop::Circular {
+        center_mm,
+        radius_mm,
+    };
+    let detail = detail_view(parent, crop, 1.0, "DETAIL", tol).ok()?;
+    if detail.segments.is_empty() {
+        return None;
+    }
+    let has_solid_curve = detail.segments.iter().any(|seg| {
+        matches!(
+            seg.kind,
+            ProjectedEdgeKind::Visible | ProjectedEdgeKind::Silhouette | ProjectedEdgeKind::Hidden
+        )
+    });
+    Some(has_solid_curve)
+}
+
+/// Choose a circular detail crop anchored on actual projected parent geometry and verified to
+/// retain non-empty curves through [`detail_view`].
+fn select_detail_crop_on_parent(
+    doc: &Session,
+    parent_name: &str,
+    parent_dir: StandardView,
+    parent_breaks: &[BreakInterval],
+    existing_detail_centers: &[[f64; 2]],
+) -> Result<([f64; 2], f64), String> {
+    let scene = doc.drawing_scene();
+    if scene.is_empty() {
+        return Err("no solid geometry to detail".to_owned());
+    }
+    let scene_refs: Vec<(&str, &cadio_model::Body)> = scene
+        .iter()
+        .map(|(id, body)| (id.as_str(), body.as_ref()))
+        .collect();
+    let tol = Tolerance::default();
+    let mut parent_proj = project_scene(&scene_refs, standard_projection_view(parent_dir), tol);
+    if !parent_breaks.is_empty()
+        && let Ok(broken) = apply_break_view(parent_name, &parent_proj, parent_breaks)
+    {
+        parent_proj = broken.projection;
+    }
+    if parent_proj.segments.is_empty() {
+        return Err("parent orthographic view has no projected geometry to detail".to_owned());
+    }
+
+    let lo = parent_proj.bounds_min;
+    let hi = parent_proj.bounds_max;
+    let span_x = (hi[0] - lo[0]).max(1.0);
+    let span_y = (hi[1] - lo[1]).max(1.0);
+    let base_radius = (span_x.min(span_y) * 0.30).clamp(4.0, 28.0);
+
+    let mut curved_candidates: Vec<([f64; 2], f64)> = Vec::new();
+    let mut visible_vertices: Vec<[f64; 2]> = Vec::new();
+    let mut visible_midpoints: Vec<[f64; 2]> = Vec::new();
+    let mut other_points: Vec<[f64; 2]> = Vec::new();
+    let mut seen_vertices: BTreeSet<(i64, i64)> = BTreeSet::new();
+
+    for seg in &parent_proj.segments {
+        let is_primary = matches!(
+            seg.kind,
+            ProjectedEdgeKind::Visible | ProjectedEdgeKind::Silhouette
+        );
+        match seg.curve {
+            ProjectedCurve2D::Circle { center, radius } => {
+                let r = radius.abs();
+                if r <= base_radius * 0.85 {
+                    let tight_r = (r * 1.45).clamp(4.0, base_radius);
+                    if is_primary {
+                        curved_candidates.push((center, tight_r));
+                        curved_candidates.push((center, base_radius));
+                    } else {
+                        other_points.push(center);
+                    }
+                } else {
+                    let rim = [center[0] + r, center[1]];
+                    if is_primary {
+                        curved_candidates.push((rim, base_radius));
+                    } else {
+                        other_points.push(rim);
+                    }
+                }
+            }
+            ProjectedCurve2D::Arc {
+                center,
+                radius,
+                start_angle,
+                ..
+            } => {
+                let r = radius.abs();
+                let on_arc = [
+                    center[0] + r * start_angle.cos(),
+                    center[1] + r * start_angle.sin(),
+                ];
+                if is_primary {
+                    if r <= base_radius * 0.85 {
+                        curved_candidates.push((center, (r * 1.45).clamp(4.0, base_radius)));
+                    }
+                    curved_candidates.push((on_arc, base_radius));
+                } else {
+                    other_points.push(on_arc);
+                }
+            }
+            ProjectedCurve2D::Line { start, end } => {
+                if is_primary {
+                    for pt in [start, end] {
+                        let key = (
+                            (pt[0] * 100.0).round() as i64,
+                            (pt[1] * 100.0).round() as i64,
+                        );
+                        if seen_vertices.insert(key) {
+                            visible_vertices.push(pt);
+                        }
+                    }
+                    visible_midpoints.push([0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1])]);
+                } else {
+                    other_points.push(start);
+                    other_points.push([0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1])]);
+                }
+            }
+        }
+    }
+
+    // Order visible corners deterministically so upper-right corners come first on plain blocks.
+    visible_vertices.sort_by(|a, b| {
+        let sa = a[0] + a[1];
+        let sb = b[0] + b[1];
+        sb.total_cmp(&sa)
+            .then_with(|| b[0].total_cmp(&a[0]))
+            .then_with(|| b[1].total_cmp(&a[1]))
+    });
+
+    let mut candidates: Vec<([f64; 2], f64)> = curved_candidates;
+    candidates.extend(visible_vertices.into_iter().map(|pt| (pt, base_radius)));
+    candidates.extend(visible_midpoints.into_iter().map(|pt| (pt, base_radius)));
+    candidates.extend(other_points.into_iter().map(|pt| (pt, base_radius)));
+    let cover_radius = (0.5 * span_x.hypot(span_y) + 1.0).max(4.0);
+    candidates.push(([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])], cover_radius));
+
+    let far_from_existing = |center: [f64; 2], radius: f64| -> bool {
+        existing_detail_centers
+            .iter()
+            .all(|prev| (prev[0] - center[0]).hypot(prev[1] - center[1]) >= radius * 0.5)
+    };
+
+    // Pass 1: distinct anchor retaining solid (visible/silhouette/hidden) projected geometry.
+    for &(center, radius) in &candidates {
+        if !far_from_existing(center, radius) {
+            continue;
+        }
+        if detail_crop_retains_geometry(&parent_proj, center, radius, tol) == Some(true) {
+            return Ok((center, radius));
+        }
+    }
+    // Pass 2: allow reusing an anchor region if all distinct anchors already have details.
+    for &(center, radius) in &candidates {
+        if detail_crop_retains_geometry(&parent_proj, center, radius, tol) == Some(true) {
+            return Ok((center, radius));
+        }
+    }
+    // Pass 3: accept any non-empty crop (e.g. centerline-only parent projection).
+    for &(center, radius) in &candidates {
+        if detail_crop_retains_geometry(&parent_proj, center, radius, tol).is_some() {
+            return Ok((center, radius));
+        }
+    }
+    Err("parent orthographic view has no projected geometry to detail".to_owned())
+}
+
 pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Result<(), String> {
     let params = w.read(|s| -> Result<Value, String> {
         let doc = s.session();
@@ -307,26 +497,41 @@ pub(super) fn add_standard_view(w: Window, sheet_name: &str, preset: &str) -> Re
         let existing_boxes = existing_view_boxes_on_sheet(doc, sheet_name, extents);
 
         if preset == "detail" {
-            let (parent_name, parent_dir) = sheet
+            let (parent_name, parent_dir, parent_breaks) = sheet
                 .views
                 .get("front")
                 .and_then(|spec| match spec {
-                    DrawingViewSpec::Orthographic { view, .. } => Some(("front".to_owned(), *view)),
+                    DrawingViewSpec::Orthographic { view, breaks, .. } => {
+                        Some(("front".to_owned(), *view, breaks.clone()))
+                    }
                     _ => None,
                 })
                 .or_else(|| {
                     sheet.views.iter().find_map(|(name, spec)| match spec {
-                        DrawingViewSpec::Orthographic { view, .. } => Some((name.clone(), *view)),
+                        DrawingViewSpec::Orthographic { view, breaks, .. } => {
+                            Some((name.clone(), *view, breaks.clone()))
+                        }
                         _ => None,
                     })
                 })
                 .ok_or_else(|| "add an orthographic view before adding a detail view".to_owned())?;
-            let (lo, hi) =
-                projected_scene_bounds(doc, parent_dir).unwrap_or(([-20.0; 2], [20.0; 2]));
-            let span_x = (hi[0] - lo[0]).max(4.0);
-            let span_y = (hi[1] - lo[1]).max(4.0);
-            let crop_center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-            let crop_radius = (span_x.min(span_y) * 0.30).clamp(4.0, 28.0);
+            let existing_detail_centers: Vec<[f64; 2]> = sheet
+                .views
+                .values()
+                .filter_map(|v| match v {
+                    DrawingViewSpec::Detail { parent, crop, .. } if parent == &parent_name => {
+                        Some(crop.center_mm())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let (crop_center, crop_radius) = select_detail_crop_on_parent(
+                doc,
+                &parent_name,
+                parent_dir,
+                &parent_breaks,
+                &existing_detail_centers,
+            )?;
             let usable_w = (sheet_size[0] - 2.0 * SHEET_MARGIN_X).max(20.0);
             let usable_h = (sheet_size[1] - SHEET_MARGIN_BOTTOM - SHEET_MARGIN_TOP).max(20.0);
             let max_fit_scale =

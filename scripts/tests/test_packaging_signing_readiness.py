@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,6 +141,59 @@ class WindowsAuthenticodeSigningHookTest(unittest.TestCase):
             self.assertIn("digest_alg=sha256\n", proof_text)
             self.assertIn("binaries=bin/cadio-installer.exe,bin/cadio.exe\n", proof_text)
             self.assertNotIn(secret, proof_text)
+
+    def test_signing_subprocess_failure_redacts_pfx_password_and_severs_exception_chain(self):
+        secret = "ultra-secret-pfx-token-4242"
+        with tempfile.TemporaryDirectory(prefix="cadio-win-sign-fail-") as tmp:
+            root = Path(tmp)
+            pfx = root / "codesign.pfx"
+            pfx.write_bytes(b"fake-pfx-placeholder")
+            bundle = root / "Cadio"
+            (bundle / "bin").mkdir(parents=True)
+            (bundle / "bin" / "cadio.exe").write_bytes(b"MZ-cadio")
+            (bundle / "bin" / "cadio-installer.exe").write_bytes(b"MZ-installer")
+
+            env = {
+                "SIGNTOOL": r"C:\SDK\signtool.exe",
+                "CADIO_WIN_CERT_PFX": str(pfx),
+                "CADIO_WIN_CERT_PASSWORD": secret,
+            }
+
+            def failing_runner(cmd, check=False):
+                self.assertIn(secret, cmd)
+                raise subprocess.CalledProcessError(1, cmd)
+
+            with self.assertRaises(RuntimeError) as ctx:
+                pkg_win.run_authenticode_signing(
+                    bundle, env=env, dry_run=False, runner=failing_runner
+                )
+            exc = ctx.exception
+            self.assertIsNone(exc.__cause__)
+            self.assertTrue(exc.__suppress_context__)
+            msg = str(exc)
+            formatted_tb = "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
+            self.assertIn("exit status 1", msg)
+            self.assertIn("<REDACTED>", msg)
+            self.assertNotIn(secret, msg)
+            self.assertNotIn(secret, formatted_tb)
+
+            def missing_tool_runner(cmd, check=False):
+                raise FileNotFoundError(2, "No such file or directory", cmd[0])
+
+            with self.assertRaises(RuntimeError) as os_ctx:
+                pkg_win.run_authenticode_signing(
+                    bundle, env=env, dry_run=False, runner=missing_tool_runner
+                )
+            os_exc = os_ctx.exception
+            self.assertIsNone(os_exc.__cause__)
+            self.assertTrue(os_exc.__suppress_context__)
+            os_tb = "".join(
+                traceback.format_exception(type(os_exc), os_exc, os_exc.__traceback__)
+            )
+            self.assertNotIn(secret, str(os_exc))
+            self.assertNotIn(secret, os_tb)
 
     def test_sha1_store_mode_and_fail_closed_validation(self):
         good_sha1 = "a1b2c3d4" * 5

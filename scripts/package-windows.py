@@ -377,8 +377,24 @@ def run_authenticode_signing(
         redact_secrets=False,
         pfx_password=source.get("CADIO_WIN_CERT_PASSWORD", ""),
     )
-    for cmd in commands:
-        runner(cmd, check=True)
+    redacted_commands = build_signtool_commands(
+        bundle_dir,
+        config,
+        redact_secrets=True,
+    )
+    for cmd, safe_cmd in zip(commands, redacted_commands):
+        try:
+            runner(cmd, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f"Authenticode command failed with exit status {exc.returncode}: "
+                f"{subprocess.list2cmdline(safe_cmd)}"
+            ) from None
+        except OSError as exc:
+            detail = exc.strerror or type(exc).__name__
+            raise RuntimeError(
+                f"failed to invoke Authenticode tool ({safe_cmd[0]}): {detail}"
+            ) from None
     return {
         "mode": "signed",
         "ready": True,
@@ -572,7 +588,10 @@ def main():
             encoding="utf-8",
         )
         if a.sign:
-            sign_report = run_authenticode_signing(bundle, dry_run=False)
+            try:
+                sign_report = run_authenticode_signing(bundle, dry_run=False)
+            except (ValueError, RuntimeError) as exc:
+                sys.exit(f"error: {exc}")
             authenticode_status = "signed"
         elif a.sign_dry_run:
             sign_report = run_authenticode_signing(bundle, dry_run=True)
