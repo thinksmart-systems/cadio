@@ -28,6 +28,16 @@ on:
         type: string
         required: false
         default: ""
+      eval_receipt_release_asset:
+        description: "Optional Eval Receipt asset filename on the rolling beta Release (eval-receipt-<40-hex-sha>.json)"
+        type: string
+        required: false
+        default: ""
+      eval_receipt_sha256:
+        description: "Optional pinned lowercase 64-hex SHA-256 of the Eval Receipt file"
+        type: string
+        required: false
+        default: ""
       require_eval_receipt:
         description: "Fail closed unless a passing exact-SHA Eval Receipt matches the promoted beta SHA"
         type: boolean
@@ -56,6 +66,16 @@ on:
         default: ""
       eval_receipt_run_id:
         description: "Optional workflow run ID hosting eval_receipt_artifact"
+        type: string
+        required: false
+        default: ""
+      eval_receipt_release_asset:
+        description: "Optional Eval Receipt asset filename on the rolling beta Release (eval-receipt-<40-hex-sha>.json)"
+        type: string
+        required: false
+        default: ""
+      eval_receipt_sha256:
+        description: "Optional pinned lowercase 64-hex SHA-256 of the Eval Receipt file"
         type: string
         required: false
         default: ""
@@ -144,14 +164,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Download Eval Receipt artifact (current run)
-        if: ${{ inputs.eval_receipt_artifact != '' && inputs.eval_receipt_run_id == '' }}
+        if: ${{ inputs.eval_receipt_artifact != '' && inputs.eval_receipt_run_id == '' && inputs.eval_receipt_release_asset == '' }}
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.eval_receipt_artifact }}
           path: ${{ runner.temp }}/cadio-promote/eval-receipt
 
       - name: Download Eval Receipt artifact (external run)
-        if: ${{ inputs.eval_receipt_artifact != '' && inputs.eval_receipt_run_id != '' }}
+        if: ${{ inputs.eval_receipt_artifact != '' && inputs.eval_receipt_run_id != '' && inputs.eval_receipt_release_asset == '' }}
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.eval_receipt_artifact }}
@@ -160,24 +180,102 @@ jobs:
           path: ${{ runner.temp }}/cadio-promote/eval-receipt
 
       - name: Verify exact-SHA Eval Receipt
-        if: ${{ inputs.require_eval_receipt || inputs.eval_receipt_artifact != '' }}
+        if: ${{ inputs.require_eval_receipt || inputs.eval_receipt_artifact != '' || inputs.eval_receipt_release_asset != '' || inputs.eval_receipt_sha256 != '' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_EVAL_RECEIPT_ARTIFACT: ${{ inputs.eval_receipt_artifact }}
+          INPUT_EVAL_RECEIPT_RELEASE_ASSET: ${{ inputs.eval_receipt_release_asset }}
+          INPUT_EVAL_RECEIPT_SHA256: ${{ inputs.eval_receipt_sha256 }}
           INPUT_REQUIRE_EVAL_RECEIPT: ${{ inputs.require_eval_receipt }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/cadio-promote"
-          receipt="$work/eval-receipt/eval-receipt.json"
-          if [ -z "${INPUT_EVAL_RECEIPT_ARTIFACT:-}" ]; then
-            echo "error: require_eval_receipt=true requires eval_receipt_artifact" >&2
-            exit 1
-          fi
-          if [ ! -f "$receipt" ]; then
-            echo "error: missing eval-receipt.json inside artifact '${INPUT_EVAL_RECEIPT_ARTIFACT}'" >&2
-            exit 1
-          fi
-          beta_sha="$(jq -er '.target_sha' "$work/beta-assets/beta.json")"
+          beta_sha="$(jq -er '.target_sha' "$work/beta-assets/beta.json" | tr '[:upper:]' '[:lower:]')"
           beta_ver="$(jq -er '.version' "$work/beta-assets/beta.json")"
+          if [[ ! "$beta_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "error: invalid beta.json target_sha: '${beta_sha}'" >&2
+            exit 1
+          fi
+
+          if [ -n "${INPUT_EVAL_RECEIPT_ARTIFACT:-}" ] && [ -n "${INPUT_EVAL_RECEIPT_RELEASE_ASSET:-}" ]; then
+            echo "error: specify at most one Eval Receipt source (eval_receipt_artifact or eval_receipt_release_asset, not both)" >&2
+            exit 1
+          fi
+          if [ -z "${INPUT_EVAL_RECEIPT_ARTIFACT:-}" ] && [ -z "${INPUT_EVAL_RECEIPT_RELEASE_ASSET:-}" ]; then
+            echo "error: Eval Receipt verification requires either eval_receipt_artifact or eval_receipt_release_asset" >&2
+            exit 1
+          fi
+
+          if [ -n "${INPUT_EVAL_RECEIPT_ARTIFACT:-}" ]; then
+            receipt="$work/eval-receipt/eval-receipt.json"
+            if [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
+              echo "error: missing eval-receipt.json inside artifact '${INPUT_EVAL_RECEIPT_ARTIFACT}'" >&2
+              exit 1
+            fi
+          else
+            if [[ ! "$INPUT_EVAL_RECEIPT_RELEASE_ASSET" =~ ^eval-receipt-[0-9a-f]{40}\.json$ ]]; then
+              echo "error: invalid eval_receipt_release_asset '${INPUT_EVAL_RECEIPT_RELEASE_ASSET}' (expected eval-receipt-<40-hex-sha>.json)" >&2
+              exit 1
+            fi
+            expected_asset="eval-receipt-${beta_sha}.json"
+            if [ "$INPUT_EVAL_RECEIPT_RELEASE_ASSET" != "$expected_asset" ]; then
+              echo "error: eval_receipt_release_asset '${INPUT_EVAL_RECEIPT_RELEASE_ASSET}' does not match promoted beta SHA '${beta_sha}' (expected '${expected_asset}')" >&2
+              exit 1
+            fi
+
+            gh release view beta --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease,assets \
+              > "$work/rolling-beta-receipt-release.json"
+            jq -e --arg asset "$INPUT_EVAL_RECEIPT_RELEASE_ASSET" \
+              '.tagName == "beta" and .isDraft == false and .isPrerelease == true
+              and any(.assets[]; .name == $asset and .state == "uploaded")' \
+              "$work/rolling-beta-receipt-release.json" >/dev/null || {
+              echo "error: rolling beta Release does not contain uploaded asset '${INPUT_EVAL_RECEIPT_RELEASE_ASSET}'" >&2
+              exit 1
+            }
+
+            mkdir -p "$work/eval-receipt"
+            gh release download beta --repo "$GITHUB_REPOSITORY" \
+              --dir "$work/eval-receipt" \
+              --pattern "$INPUT_EVAL_RECEIPT_RELEASE_ASSET" \
+              --clobber
+            receipt="$work/eval-receipt/$INPUT_EVAL_RECEIPT_RELEASE_ASSET"
+            if [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
+              echo "error: failed to download regular receipt asset '${INPUT_EVAL_RECEIPT_RELEASE_ASSET}' from rolling beta Release" >&2
+              exit 1
+            fi
+            downloaded_sha="$(sha256sum "$receipt" | awk '{print $1}')"
+            jq -e --arg asset "$INPUT_EVAL_RECEIPT_RELEASE_ASSET" --arg digest "sha256:${downloaded_sha}" \
+              'any(.assets[]; .name == $asset and .state == "uploaded" and .digest == $digest)' \
+              "$work/rolling-beta-receipt-release.json" >/dev/null || {
+              echo "error: downloaded receipt asset '${INPUT_EVAL_RECEIPT_RELEASE_ASSET}' SHA-256 (${downloaded_sha}) does not match GitHub Release asset digest" >&2
+              exit 1
+            }
+
+            # Fail closed unless cross-OS CI (ci.yml) succeeded on a push to main for this exact beta SHA.
+            ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=${beta_sha}&event=push&per_page=100")"
+            ci_green="$(jq -r --arg sha "$beta_sha" '
+              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success")]
+              | if length > 0 then "true" else "false" end
+            ' <<< "$ci_runs")"
+            if [ "$ci_green" != "true" ]; then
+              echo "error: cross-OS CI (ci.yml) has no completed successful push run on main for promoted beta SHA ${beta_sha}" >&2
+              exit 1
+            fi
+          fi
+
+          if [ -n "${INPUT_EVAL_RECEIPT_SHA256:-}" ]; then
+            if [[ ! "$INPUT_EVAL_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "error: invalid eval_receipt_sha256 '${INPUT_EVAL_RECEIPT_SHA256}' (expected lowercase 64-hex SHA-256)" >&2
+              exit 1
+            fi
+            actual_receipt_sha="$(sha256sum "$receipt" | awk '{print $1}')"
+            if [ "$actual_receipt_sha" != "$INPUT_EVAL_RECEIPT_SHA256" ]; then
+              echo "error: Eval Receipt SHA-256 mismatch: actual=${actual_receipt_sha}, expected=${INPUT_EVAL_RECEIPT_SHA256}" >&2
+              exit 1
+            fi
+          fi
+
           python3 scripts/run_eval_scorecard.py verify-receipt \
             --receipt "$receipt" \
             --expected-sha "$beta_sha" \

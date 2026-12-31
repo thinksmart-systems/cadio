@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -83,8 +84,28 @@ def call_openai_chat(
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            raw_err = exc.read().decode("utf-8", errors="replace").strip()
+            if raw_err:
+                try:
+                    parsed_err = json.loads(raw_err)
+                    if isinstance(parsed_err, dict):
+                        err_obj = parsed_err.get("error")
+                        if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
+                            detail = err_obj["message"].strip()
+                        elif isinstance(err_obj, str):
+                            detail = err_obj.strip()
+                except json.JSONDecodeError:
+                    detail = raw_err[:240]
+        finally:
+            exc.close()
+        suffix = f" ({detail[:240]})" if detail else ""
+        raise RuntimeError(f"HTTP Error {exc.code}: {exc.reason}{suffix}") from None
 
 
 def estimate_cost_usd(prompt_tokens: int, completion_tokens: int, usd_per_1k_in: float, usd_per_1k_out: float) -> float:

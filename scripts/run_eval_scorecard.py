@@ -1811,6 +1811,7 @@ class NativeCadioEvalRunner:
 
         hard_redlines: list[str] = []
         failed_ids: list[str] = []
+        trial_errors: list[str] = []
         total_turns = 0
         total_tokens = 0
         is_offline = (self.mode == "offline") or (report.get("mode") == "offline_replay")
@@ -1834,6 +1835,11 @@ class NativeCadioEvalRunner:
                 total_turns += _non_negative_int(tr.get("turns"))
                 total_tokens += _non_negative_int(tr.get("tokens"))
                 status = tr.get("status")
+                raw_tr_err = tr.get("error")
+                if isinstance(raw_tr_err, str) and raw_tr_err.strip():
+                    cleaned_err = " ".join(raw_tr_err.strip().split())[:200]
+                    if cleaned_err and cleaned_err not in trial_errors:
+                        trial_errors.append(cleaned_err)
                 checks = tr.get("checks") if isinstance(tr.get("checks"), dict) else {}
                 is_timed_out = tr.get("timed_out") is True or status == "timeout"
                 is_crash = status in ("subprocess_error", "setup_error")
@@ -1914,12 +1920,13 @@ class NativeCadioEvalRunner:
         passed = len(hard_redlines) == 0 and len(failed_ids) == 0 and not budget_exhausted
         failure_reason = None
         if not passed:
+            err_suffix = f" [errors: {'; '.join(trial_errors[:3])}]" if trial_errors else ""
             if budget_exhausted and not failed_ids and not hard_redlines:
-                failure_reason = f"agent-bench budget_exhausted in {tid}"
+                failure_reason = f"agent-bench budget_exhausted in {tid}{err_suffix}"
             elif failed_ids:
-                failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}"
+                failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}{err_suffix}"
             else:
-                failure_reason = f"agent-bench hard redlines in {tid}: {', '.join(hard_redlines)}"
+                failure_reason = f"agent-bench hard redlines in {tid}: {', '.join(hard_redlines)}{err_suffix}"
         return {
             "status": "pass" if passed else "fail",
             "hard_redlines": hard_redlines,
