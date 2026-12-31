@@ -297,23 +297,6 @@ pub(super) fn trimmed_patch_cached(
     if let Some(corners) = filled {
         return Ok(place_corners(&corners));
     }
-    // For curved multi-loop or non-star-shaped NURBS faces, seed a constrained interior UV lattice
-    // via Spade CDT (certified 2-manifold in UV and verified non-collapsed in 3D) before falling
-    // back to ear-clipping + chordal edge refinement.
-    let (iso_u, iso_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
-    let dom_u = (us[1] - us[0]).abs().max(1e-12);
-    let dom_v = (vs[1] - vs[0]).abs().max(1e-12);
-    let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, 64);
-    let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, 64);
-    if (iso_u > 2 || iso_v > 2)
-        && let Some(cdt_tris) = super::periodic::angular_grid(&parameter, grid_u, grid_v)
-    {
-        let placed = place_corners(&cdt_tris);
-        if placed_is_manifold(&placed) {
-            return Ok(placed);
-        }
-    }
-    let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
     let mut rim: BTreeSet<RimEdge> = BTreeSet::new();
     for ring in &parameter {
         for index in 0..ring.len() {
@@ -323,6 +306,26 @@ pub(super) fn trimmed_patch_cached(
             rim.insert(if one < two { (one, two) } else { (two, one) });
         }
     }
+    // For curved multi-loop or non-star-shaped NURBS faces, seed a constrained interior UV lattice
+    // via Spade CDT, conformally refine interior edges to meet chordal/angular surface tolerance
+    // across nonuniform knots and localized bulges, and verify 3D manifoldness before accepting.
+    let (iso_u, iso_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
+    let dom_u = (us[1] - us[0]).abs().max(1e-12);
+    let dom_v = (vs[1] - vs[0]).abs().max(1e-12);
+    let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, 64);
+    let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, 64);
+    if (iso_u > 2 || iso_v > 2)
+        && let Some(cdt_tris) = super::periodic::angular_grid(&parameter, grid_u, grid_v)
+    {
+        let refined_cdt = refine_nurbs_parameter_mesh(
+            surface, cdt_tris, &rim, tolerance, unwrapped, us[0], period,
+        );
+        let placed = place_corners(&refined_cdt);
+        if placed_is_manifold(&placed) {
+            return Ok(placed);
+        }
+    }
+    let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
     let corners = refine_nurbs_parameter_mesh(
         surface,
         clipped
@@ -506,4 +509,191 @@ fn wraps_along_u(surface: &cadio_model::NurbsSurface) -> bool {
         surface.control[0][column] == surface.control[rows - 1][column]
             && surface.weights[0][column] == surface.weights[rows - 1][column]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::{
+        BodyKind, Coedge, CurveDef, CurveRef, Edge, Face, Loop, NurbsSurface, Shell, SurfaceDef,
+        SurfaceRef, Vertex,
+    };
+
+    #[test]
+    fn cdt_multi_loop_nurbs_mesh_refines_nonuniform_localized_bulge_within_tolerance() {
+        // Build a degree-3 NURBS surface on [0, 10] x [0, 10] with tightly clustered interior
+        // knots forming a localized C1 bulge at u in [2.1, 2.7], v in [2.1, 2.7]. Because the
+        // face carries an internal hole at [6, 8] x [6, 8], it takes the Spade CDT path.
+        let knots_u = vec![
+            0.0, 0.0, 0.0, 0.0, 2.1, 2.4, 2.4, 2.7, 10.0, 10.0, 10.0, 10.0,
+        ];
+        let knots_v = vec![
+            0.0, 0.0, 0.0, 0.0, 2.1, 2.4, 2.4, 2.7, 10.0, 10.0, 10.0, 10.0,
+        ];
+        // Greville abscissae for these knots: [0, 0.7, 1.5, 2.3, 2.5, 5.033, 7.567, 10].
+        let greville = [
+            0.0,
+            0.7,
+            1.5,
+            2.3,
+            2.5,
+            5.033333333333333,
+            7.566666666666666,
+            10.0,
+        ];
+        let mut control = vec![vec![Point3::new(0.0, 0.0, 0.0); 8]; 8];
+        for (i, &u) in greville.iter().enumerate() {
+            for (j, &v) in greville.iter().enumerate() {
+                let z = if (3..=4).contains(&i) && (3..=4).contains(&j) {
+                    2.5
+                } else {
+                    0.0
+                };
+                control[i][j] = Point3::new(u, v, z);
+            }
+        }
+        let weights = vec![vec![1.0; 8]; 8];
+        let surface = NurbsSurface::new(3, 3, control, weights, knots_u, knots_v)
+            .expect("valid localized-bulge NURBS surface");
+        let peak_z = crate::nurbs::evaluate(&surface, 2.4, 2.4).0.z;
+        assert!(
+            peak_z > 1.0,
+            "expected pronounced localized bulge, got {peak_z}"
+        );
+
+        let tol = Tolerance::stated(0.02, 1e-3, 1e-6).expect("valid tolerance");
+        // Verify unrefined uniform CDT alone misses the localized bulge peak significantly.
+        let outer_uv = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ];
+        let hole_uv = vec![
+            Point3::new(6.0, 6.0, 0.0),
+            Point3::new(6.0, 8.0, 0.0),
+            Point3::new(8.0, 8.0, 0.0),
+            Point3::new(8.0, 6.0, 0.0),
+        ];
+        let (iso_u, iso_v) = ChordalPatchSampler::new(tol).iso_steps(&surface);
+        let grid_u = iso_u.clamp(2, 64);
+        let grid_v = iso_v.clamp(2, 64);
+        let raw_cdt = super::super::periodic::angular_grid(&[outer_uv, hole_uv], grid_u, grid_v)
+            .expect("raw CDT succeeds");
+        let max_mesh_sag = |tris: &[Triangle]| -> f64 {
+            let mut worst = 0.0_f64;
+            for t in tris {
+                let centroid = Point3::new(
+                    (t.a.x + t.b.x + t.c.x) / 3.0,
+                    (t.a.y + t.b.y + t.c.y) / 3.0,
+                    (t.a.z + t.b.z + t.c.z) / 3.0,
+                );
+                if let Some((u, v)) = crate::nurbs::invert(&surface, centroid, 5.0) {
+                    let on_surf = crate::nurbs::evaluate(&surface, u, v).0;
+                    worst = worst.max(on_surf.distance(centroid));
+                }
+            }
+            worst
+        };
+        let raw_3d: Vec<Triangle> = raw_cdt
+            .iter()
+            .map(|c| Triangle {
+                a: crate::nurbs::evaluate(&surface, c[0].x, c[0].y).0,
+                b: crate::nurbs::evaluate(&surface, c[1].x, c[1].y).0,
+                c: crate::nurbs::evaluate(&surface, c[2].x, c[2].y).0,
+            })
+            .collect();
+        let raw_sag = max_mesh_sag(&raw_3d);
+        assert!(
+            raw_sag > tol.linear() * 2.0,
+            "expected unrefined uniform CDT to exceed tolerance on localized bulge (raw_sag={raw_sag})"
+        );
+
+        // Build a matching B-Rep face (outer rectangle + square hole, both on the flat z=0 apron)
+        // and verify `trimmed_patch_cached` refines the CDT mesh down within tolerance.
+        let mut vertices = Vec::new();
+        let mut curves = Vec::new();
+        let mut edges = Vec::new();
+        let mut edge_cache = BTreeMap::new();
+        let mut next_id = 1u64;
+        let mut add_loop = |pts: &[(f64, f64)], internal: bool| -> Loop {
+            let v_ids: Vec<EntityId> = pts
+                .iter()
+                .map(|&(x, y)| {
+                    let id = EntityId::new(next_id);
+                    next_id += 1;
+                    vertices.push(Vertex {
+                        id,
+                        point: Point3::new(x, y, 0.0),
+                        tolerance: tol,
+                    });
+                    id
+                })
+                .collect();
+            let mut coedges = Vec::new();
+            for i in 0..pts.len() {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % pts.len()];
+                let p0 = Point3::new(x0, y0, 0.0);
+                let p1 = Point3::new(x1, y1, 0.0);
+                let cref = CurveRef(curves.len());
+                curves.push(CurveDef::line(p0, p1));
+                let eid = EntityId::new(next_id);
+                next_id += 1;
+                edges.push(Edge {
+                    id: eid,
+                    curve: cref,
+                    vertices: [v_ids[i], v_ids[(i + 1) % pts.len()]],
+                    tolerance: tol,
+                });
+                edge_cache.insert(eid, vec![p0, p1]);
+                coedges.push(Coedge {
+                    edge: eid,
+                    sense: Sense::Forward,
+                    pcurve: None,
+                });
+            }
+            Loop {
+                coedges,
+                internal,
+                split: None,
+            }
+        };
+        let outer_loop = add_loop(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], false);
+        let hole_loop = add_loop(&[(6.0, 6.0), (6.0, 8.0), (8.0, 8.0), (8.0, 6.0)], true);
+        let face = Face {
+            id: EntityId::new(next_id),
+            surface: SurfaceRef(0),
+            loops: vec![outer_loop, hole_loop],
+            sense: Sense::Forward,
+            domain: None,
+            tolerance: tol,
+        };
+        let body = Body {
+            id: EntityId::new(next_id + 1),
+            kind: BodyKind::Sheet,
+            shells: vec![Shell::new(vec![face.clone()])],
+            edges,
+            vertices,
+            surfaces: vec![SurfaceDef::Nurbs(Box::new(surface.clone()))],
+            curves,
+            tolerance: tol,
+            sweep: None,
+        };
+
+        let refined =
+            trimmed_patch_cached(&body, &face, &surface, Sense::Forward, &edge_cache, tol)
+                .expect("trimmed_patch_cached succeeds");
+        assert!(
+            refined.len() > raw_3d.len(),
+            "CDT refinement must subdivide triangles over the localized bulge ({} vs {})",
+            refined.len(),
+            raw_3d.len()
+        );
+        let refined_sag = max_mesh_sag(&refined);
+        assert!(
+            refined_sag <= tol.linear() * 2.0,
+            "refined CDT mesh sag {refined_sag} exceeded tolerance budget (raw_sag={raw_sag})"
+        );
+    }
 }
