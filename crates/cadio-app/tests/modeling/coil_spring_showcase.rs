@@ -1246,3 +1246,46 @@ fn dirty_body_first_box_followed_by_imported_step_shifts_import_matching_cold_re
         "following STEP import x={live_x} must match cold replay x={cold_x}"
     );
 }
+
+#[test]
+fn dirty_body_revolve_solid_cone_with_omitted_top_preserves_cone_matching_cold_replay() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Solid cone (`inner = 0.0`, `top` omitted -> `Session::create_revolve` normalizes `top` to 0.0).
+    let mut doc = Document::new(
+        cadio_model::DocumentId::new("revolve_cone").expect("id"),
+        "Revolve Cone".to_owned(),
+        cadio_model::Unit::Millimetre,
+    );
+    doc.push(cadio_model::Record::new(
+        "c1",
+        "doc.revolve",
+        json!({ "inner": 0.0, "outer": 10.0, "height": 12.0, "angle": 360.0 }),
+    ));
+    doc.parameters.insert("h".to_owned(), "12".to_owned());
+    doc.bindings.insert("c1.height".to_owned(), "h".to_owned());
+
+    let text = doc.to_text();
+    registry
+        .call("doc.load_text", json!({ "text": text }), &mut session, &ui)
+        .expect("load revolve cone doc");
+
+    session
+        .set_parameter(&registry, "h", "24")
+        .expect("update cone height");
+    assert_session_matches_cold_replay(&registry, &session, "revolve_cone_h24");
+
+    let cone_vol = mass::volume(
+        session.features()[0]
+            .body
+            .as_deref()
+            .expect("revolved cone body"),
+    );
+    let expected_cone = (std::f64::consts::PI / 3.0) * 10.0 * 10.0 * 24.0;
+    assert!(
+        (cone_vol - expected_cone).abs() / expected_cone < 1e-3,
+        "solid cone volume must remain pi*r^2*h/3 ({expected_cone:.2}), not cylinder, got {cone_vol:.2}"
+    );
+}

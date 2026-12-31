@@ -281,10 +281,10 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    let mut next_params = new.params.clone();
-                    if let Some(obj) = next_params.as_object_mut() {
-                        obj.remove("name");
-                    }
+                    let Some(next_params) = normalize_dirty_creation_params(cmd, &new.params)
+                    else {
+                        return Ok(false);
+                    };
                     let next_recipe = Recipe {
                         params: next_params,
                         ..existing_recipe.clone()
@@ -586,6 +586,88 @@ pub(super) fn has_later_mate_mutation(later: &[Record], mate_id: &str) -> bool {
         matches!(rec.command.as_str(), MATE | REMOVE_MATE | SET_MATE_VALUE)
             && rec.params.get("id").and_then(serde_json::Value::as_str) == Some(mate_id)
     })
+}
+
+/// Normalize raw record parameters using the exact command parameter struct & defaults used by
+/// `Session::create_*` (e.g. `doc.revolve` normalizing omitted/zero `top` to `0.0` for solid
+/// profiles and `outer` for annular profiles) so incremental rebuilds match cold replay bit-for-bit.
+fn normalize_dirty_creation_params(
+    cmd: &str,
+    raw: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    match cmd {
+        CREATE_COIL_SPRING => {
+            let params: cadio_model::commands::CoilSpringParams =
+                serde_json::from_value(raw.clone()).ok()?;
+            let mut value = serde_json::to_value(&params).ok()?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.remove("name");
+            }
+            Some(value)
+        }
+        CREATE_BODY => {
+            let p: super::builtin::CreateBodyParams = serde_json::from_value(raw.clone()).ok()?;
+            let mut value = serde_json::json!({
+                "width": p.width,
+                "height": p.height,
+                "below": p.below,
+                "above": p.above,
+            });
+            if let Some(plane) = p.plane {
+                value["plane"] = serde_json::Value::from(plane);
+            }
+            Some(value)
+        }
+        "doc.create_cylinder" => {
+            let p: super::builtin::CylinderParams = serde_json::from_value(raw.clone()).ok()?;
+            Some(serde_json::json!({
+                "radius": p.radius,
+                "height": p.height,
+            }))
+        }
+        "doc.create_slot" => {
+            let p: super::builtin::SlotParams = serde_json::from_value(raw.clone()).ok()?;
+            let mut value = serde_json::json!({
+                "length": p.length,
+                "width": p.width,
+                "height": p.height,
+            });
+            if let Some(plane) = p.plane {
+                value["plane"] = serde_json::Value::from(plane);
+            }
+            Some(value)
+        }
+        TORUS => {
+            let p: super::builtin::TorusParams = serde_json::from_value(raw.clone()).ok()?;
+            let mut value = serde_json::json!({
+                "major_radius": p.major_radius,
+                "minor_radius": p.minor_radius,
+            });
+            if let Some(inner_radius) = p.inner_radius {
+                value["inner_radius"] = serde_json::Value::from(inner_radius);
+            }
+            Some(value)
+        }
+        "doc.revolve" => {
+            let p: super::builtin::RevolveParams = serde_json::from_value(raw.clone()).ok()?;
+            let top = if p.top > 0.0 {
+                p.top
+            } else if p.inner > 0.0 {
+                p.outer
+            } else {
+                0.0
+            };
+            Some(serde_json::json!({
+                "inner": p.inner,
+                "outer": p.outer,
+                "top": top,
+                "height": p.height,
+                "angle": p.angle,
+                "axis": p.axis,
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn record_single_created_id(record: &Record) -> Option<String> {

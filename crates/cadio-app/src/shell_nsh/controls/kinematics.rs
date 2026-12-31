@@ -219,9 +219,8 @@ fn motion_playback_panel(w: Window) -> impl IntoElement {
                                 looping.get_untracked(),
                                 &mut dir,
                             );
-                            direction.set(dir);
-                            live_value.set(next);
                             let name = param_step.name.clone();
+                            let mut applied_ok = false;
                             let ok = w.viewport_event(|wb| {
                                 let applied = wb
                                     .session_mut()
@@ -229,10 +228,21 @@ fn motion_playback_panel(w: Window) -> impl IntoElement {
                                     .map_err(crate::session::CommandError::Refused)?;
                                 if applied {
                                     wb.finish_fast_motion_edit(false);
+                                    applied_ok = true;
+                                    Ok(())
+                                } else {
+                                    Err(crate::session::CommandError::Refused(format!(
+                                        "Live motion playback stopped: `{name}` requires full rebuild"
+                                    )))
                                 }
-                                Ok(())
                             });
-                            if !ok || !keep_playing {
+                            if ok && applied_ok {
+                                direction.set(dir);
+                                live_value.set(next);
+                                if !keep_playing {
+                                    playing.set(false);
+                                }
+                            } else {
                                 playing.set(false);
                             }
                         },
