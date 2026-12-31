@@ -18,6 +18,9 @@
 //!    integration and `BREP_WITH_VOIDS` inward void shell orientation normalization.
 //! 7. `H25`–`H54` Cluster 6 (`H31`): 54-solid VTOL assembly with closed polar `VERTEX_LOOP`
 //!    NURBS ellipsoids, meridian seam-split caps, multi-hole periodic skins, and thin airfoils.
+//! 8. Performance & algorithmic redlines (`H13`, `H31`): guard `validate_rebuilt_planar_loops`
+//!    against `O(N^2)` hangs on high-hole-count PCBs (`H13`) and guard bounded CDT NURBS
+//!    refinement + multi-span curve projection on the 54-solid VTOL assembly (`H31`).
 
 #![allow(clippy::expect_used, reason = "integration test assertions")]
 
@@ -27,18 +30,22 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use cadio_exchange::step::{
     StepError, StepExportAssembly, StepPartSpec, parse_assembly, read_assembly_with_report_as,
     read_step_with_report_as, write_step, write_step_assembly,
 };
 use cadio_exchange::svg::svg_sheet;
+use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::hlr::orthographic_sheet;
 use cadio_kernel::shell::shell;
 use cadio_kernel::validate::validate;
 use cadio_kernel::{is_closed, mass, tessellate_faces};
 use cadio_model::commands::ShellParams;
-use cadio_model::{Body, BodyKind, OccurrencePlacement, SolidBoundary, Unit};
+use cadio_model::{
+    Body, BodyKind, CurveDef, EntityId, OccurrencePlacement, SolidBoundary, SurfaceDef, Unit,
+};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -819,4 +826,223 @@ fn open_hardware_h25_h54_cluster6_vtol_polar_nurbs_and_thin_airfoils() {
     let out = TempStep::new("h31");
     export_assembly_bodies(&out.0, &export_items);
     verify_occt_solids_if_available(&out.0, 54, expected_vol);
+}
+
+#[test]
+fn open_hardware_perf_redline_h13_planar_loops_and_h31_vtol_nurbs() {
+    let dir = openhw_dir();
+
+    // 1. H13 (13_silakka54_pcb.step, 544 cylindrical hole faces across 225-loop planar faces):
+    //    Guard against O(N^2) edge discretization / pairwise planar-loop validation hangs when
+    //    `blend::ruled::ruled` runs `validate_rebuilt_planar_loops` on the high-hole-count PCB.
+    let h13_start = Instant::now();
+    let pcb = read_single_solid(&dir.join("13_silakka54_pcb.step"));
+    assert_eq!(pcb.kind, BodyKind::Solid);
+    validate(&pcb).expect("H13 raw validate");
+    let pcb_meshes = tessellate_faces(&pcb, pcb.tolerance).expect("H13 tessellate");
+    let pcb_tris: Vec<_> = pcb_meshes
+        .iter()
+        .flat_map(|(_, t)| t.iter().copied())
+        .collect();
+    assert!(is_closed(&pcb_tris), "H13 base mesh must be watertight");
+    let pcb_vol = mass::try_volume(&pcb).expect("H13 volume");
+    let pcb_expected = 16_960.567_66;
+    assert!(
+        (pcb_vol - pcb_expected).abs() / pcb_expected < 1e-6,
+        "H13 base volume {pcb_vol} vs expected {pcb_expected}"
+    );
+
+    // Select plane-plane straight edges incident to a planar face with >= 200 loops (the two
+    // 225-loop PCB faces) so `fillet_edges` is guaranteed to take `blend::ruled::ruled` and run
+    // `validate_rebuilt_planar_loops` across every internal hole loop.
+    let mut high_loop_planar_faces: BTreeMap<EntityId, usize> = BTreeMap::new();
+    let mut edge_faces: BTreeMap<EntityId, Vec<(EntityId, usize, bool)>> = BTreeMap::new();
+    for shell in &pcb.shells {
+        for face in &shell.faces {
+            let is_plane = matches!(pcb.surface(face.surface), Some(SurfaceDef::Plane { .. }));
+            let n_loops = face.loops.len();
+            if is_plane && n_loops >= 200 {
+                high_loop_planar_faces.insert(face.id, n_loops);
+            }
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    let entry = edge_faces.entry(coedge.edge).or_default();
+                    if !entry.iter().any(|(fid, _, _)| *fid == face.id) {
+                        entry.push((face.id, n_loops, is_plane));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        high_loop_planar_faces.len() >= 2,
+        "H13 must expose both high-hole-count planar PCB faces (>= 200 loops each)"
+    );
+
+    let mut candidate_edges: Vec<(EntityId, f64)> = Vec::new();
+    for edge in &pcb.edges {
+        let Some(faces) = edge_faces.get(&edge.id) else {
+            continue;
+        };
+        if faces.len() != 2 || !faces.iter().all(|(_, _, is_plane)| *is_plane) {
+            continue;
+        }
+        if !faces
+            .iter()
+            .any(|(fid, _, _)| high_loop_planar_faces.contains_key(fid))
+        {
+            continue;
+        }
+        if let Some(CurveDef::Line { length, .. }) = pcb.curve(edge.curve)
+            && *length > 1.0
+        {
+            candidate_edges.push((edge.id, *length));
+        }
+    }
+    assert!(
+        !candidate_edges.is_empty(),
+        "H13 must expose plane-plane straight edges incident to its 225-loop planar faces"
+    );
+
+    let fillet_start = Instant::now();
+    let mut filleted_body: Option<Body> = None;
+    for &(edge_id, len) in candidate_edges.iter().take(16) {
+        let radius = (len * 0.05).clamp(0.05, 0.4);
+        if let Ok(res) = fillet_edges(&pcb, &[edge_id], radius, pcb.tolerance) {
+            validate(&res.body).expect("H13 filleted body must validate");
+            assert_shells_watertight("H13_filleted", &res.body);
+            let vol_after = mass::try_volume(&res.body).expect("H13 filleted volume");
+            assert!(
+                vol_after < pcb_vol - 1e-4,
+                "H13 fillet must remove material ({vol_after} vs {pcb_vol})"
+            );
+            let retained_high_loop = res
+                .body
+                .shells
+                .iter()
+                .flat_map(|s| &s.faces)
+                .filter(|f| {
+                    f.loops.len() >= 200
+                        && matches!(res.body.surface(f.surface), Some(SurfaceDef::Plane { .. }))
+                })
+                .count();
+            assert!(
+                retained_high_loop >= 2,
+                "H13 filleted solid must preserve both >= 200-loop planar PCB faces"
+            );
+            filleted_body = Some(res.body);
+            break;
+        }
+    }
+    let h13_fillet_elapsed = fillet_start.elapsed();
+    let h13_total_elapsed = h13_start.elapsed();
+    assert!(
+        filleted_body.is_some(),
+        "H13 must fillet at least one plane-plane edge incident to its 225-loop planar faces"
+    );
+
+    // Calibrated against local measurements: ~1.1s fillet / ~2.2s total in `--profile ci` and
+    // ~4.8s fillet / ~8.8s total in unoptimized `dev`, vs. >90s O(N^2) hang prior to #518.
+    let (h13_fillet_ceiling, h13_total_ceiling) = if cfg!(debug_assertions) {
+        (Duration::from_secs(30), Duration::from_secs(45))
+    } else {
+        (Duration::from_secs(10), Duration::from_secs(15))
+    };
+    assert!(
+        h13_fillet_elapsed < h13_fillet_ceiling,
+        "H13 planar-loop fillet regressed beyond {h13_fillet_ceiling:?}: {h13_fillet_elapsed:?}"
+    );
+    assert!(
+        h13_total_elapsed < h13_total_ceiling,
+        "H13 Stage 1 + planar-loop fillet regressed beyond {h13_total_ceiling:?}: {h13_total_elapsed:?}"
+    );
+
+    // 2. H31 (31_hornbill_vtol_54b_asm.step, 54 solids):
+    //    Guard against unbounded CDT NURBS refinement and multi-span curve projection blow-up.
+    let h31_start = Instant::now();
+    let (h31_asm, h31_report) =
+        read_assembly_with_report_as(&dir.join("31_hornbill_vtol_54b_asm.step"), Unit::Millimetre)
+            .expect("import H31");
+    assert!(h31_report.diagnostic.closed, "H31 must import closed");
+    let h31_solids: usize = h31_asm
+        .instances
+        .iter()
+        .map(|inst| logical_solid_count(&inst.body))
+        .sum();
+    assert_eq!(h31_solids, 54, "H31 solid count");
+
+    let mut h31_vol = 0.0;
+    let mut h31_total_tris = 0usize;
+    let mut h31_max_face_tris = 0usize;
+    let mut h31_max_multiloop_nurbs_tris = 0usize;
+    let mut h31_multiloop_nurbs_faces = 0usize;
+    for (idx, inst) in h31_asm.instances.iter().enumerate() {
+        validate(&inst.body).expect("H31 validate");
+        let face_meshes =
+            tessellate_faces(&inst.body, inst.body.tolerance).expect("H31 tessellate_faces");
+        let mut offset = 0usize;
+        for (si, shell) in inst.body.shells.iter().enumerate() {
+            let end = offset + shell.faces.len();
+            let mut shell_tris = Vec::new();
+            for (face, (_, tris)) in shell.faces.iter().zip(&face_meshes[offset..end]) {
+                h31_max_face_tris = h31_max_face_tris.max(tris.len());
+                h31_total_tris += tris.len();
+                if face.loops.len() >= 2
+                    && matches!(inst.body.surface(face.surface), Some(SurfaceDef::Nurbs(_)))
+                {
+                    h31_multiloop_nurbs_faces += 1;
+                    h31_max_multiloop_nurbs_tris = h31_max_multiloop_nurbs_tris.max(tris.len());
+                }
+                shell_tris.extend_from_slice(tris);
+            }
+            offset = end;
+            assert!(
+                !shell_tris.is_empty() && is_closed(&shell_tris),
+                "H31[{idx}] shell[{si}] must tessellate watertight"
+            );
+        }
+        h31_vol += mass::try_volume(&inst.body).expect("H31 volume");
+    }
+    let h31_elapsed = h31_start.elapsed();
+    let h31_expected = 34_258_157.375_203;
+    let h31_rel = (h31_vol - h31_expected).abs() / h31_expected;
+    assert!(
+        h31_rel < 1e-3,
+        "H31 volume {h31_vol} vs expected {h31_expected} (rel={h31_rel:.2e})"
+    );
+
+    // Deterministic algorithmic mesh-budget redlines (independent of CI runner CPU speed):
+    // baseline on df73b957 measures 1 multi-loop NURBS face (12,139 tris), max single face
+    // 135,420 tris, and 2,025,256 total triangles across all 54 solids.
+    const MAX_MULTILOOP_NURBS_FACE_TRIS: usize = 24_576;
+    const MAX_SINGLE_FACE_TRIS: usize = 180_000;
+    const MAX_ASSEMBLY_TOTAL_TRIS: usize = 2_600_000;
+    assert!(
+        h31_multiloop_nurbs_faces >= 1,
+        "H31 must exercise at least one multi-loop NURBS face"
+    );
+    assert!(
+        h31_max_multiloop_nurbs_tris <= MAX_MULTILOOP_NURBS_FACE_TRIS,
+        "H31 multi-loop NURBS CDT face exploded to {h31_max_multiloop_nurbs_tris} tris (budget {MAX_MULTILOOP_NURBS_FACE_TRIS})"
+    );
+    assert!(
+        h31_max_face_tris <= MAX_SINGLE_FACE_TRIS,
+        "H31 single-face triangle count exploded to {h31_max_face_tris} (budget {MAX_SINGLE_FACE_TRIS})"
+    );
+    assert!(
+        h31_total_tris <= MAX_ASSEMBLY_TOTAL_TRIS,
+        "H31 total triangle count exploded to {h31_total_tris} (budget {MAX_ASSEMBLY_TOTAL_TRIS})"
+    );
+
+    // Wall-clock redline calibrated across both `--profile ci` (~13s local) and unoptimized `dev`
+    // (~126s local) so busy CI runners and local debug builds stay non-flaky while catching hangs.
+    let h31_wall_ceiling = if cfg!(debug_assertions) {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(45)
+    };
+    assert!(
+        h31_elapsed < h31_wall_ceiling,
+        "H31 Stage 1 exceeded wall-clock ceiling {h31_wall_ceiling:?}: {h31_elapsed:?}"
+    );
 }
