@@ -803,3 +803,114 @@ fn a_winding_spline_trim_encloses_the_pole_and_excludes_the_other_side() {
         assert!(trim.hits(centre, vector(-0.8, 0., 0.6)).is_empty());
     }
 }
+
+/// Preserve the same geometry on non-unit knot intervals. Interchanging
+/// the two axes reverses the parameter normal, so turn the face over too.
+fn reframe_lens(lens: &mut Body, swap: bool) {
+    fn transposed<T: Copy>(net: &[Vec<T>]) -> Vec<Vec<T>> {
+        (0..net[0].len())
+            .map(|j| net.iter().map(|row| row[j]).collect())
+            .collect()
+    }
+    let SurfaceDef::Nurbs(patch) = &mut lens.surfaces[0] else {
+        panic!("rational cap")
+    };
+    for u in &mut patch.knots_u {
+        *u = 11. + 4. * *u;
+    }
+    for v in &mut patch.knots_v {
+        *v = -2. + 5. * *v;
+    }
+    let face = &mut lens.shells[0].faces[0];
+    if swap {
+        **patch = NurbsSurface::new(
+            patch.degree_v,
+            patch.degree_u,
+            transposed(&patch.control),
+            transposed(&patch.weights),
+            patch.knots_v.clone(),
+            patch.knots_u.clone(),
+        )
+        .expect("transposed patch");
+        face.sense = face.sense.flipped();
+    }
+    let ([u0, u1], [v0, v1]) = patch.domain();
+    face.domain = Some(Domain::new(u0, u1, v0, v1));
+}
+
+#[test]
+fn a_trim_crossing_the_pole_preserves_mesh_orientation_and_volume() {
+    let centre = Point3::new(-42., 17., 103.);
+    // At z = 0.9 the trim plane passes through the collapsed row. Tilting
+    // either way moves the pole inside or outside without changing the lens.
+    for (z, start_at_pole) in [
+        (0.8999_f64, false),
+        (0.9, false),
+        (0.9, true),
+        (0.9001, false),
+    ] {
+        let axis = vector((1. - z * z).sqrt(), 0., z);
+        for high in [true, false] {
+            for swap in [false, true] {
+                let mut lens = tilted_lens(axis, high);
+                if start_at_pole {
+                    // Move just the start of the same full circle. The pole
+                    // cannot supply a unique longitude for the first sample.
+                    let CurveDef::Circle {
+                        centre: origin,
+                        normal,
+                        start,
+                        ..
+                    } = &mut lens.curves[0]
+                    else {
+                        panic!("circle")
+                    };
+                    *start = CurveDef::angle_of(*origin, *normal, centre + vector(0., 0., 1.));
+                    lens.vertices[0].point = lens.curves[0].point_at(0.);
+                }
+                reframe_lens(&mut lens, swap);
+                check_lens_mesh(&lens);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_knot_span_can_cover_a_whole_quadrant() {
+    for x in [-0.12_f64, -0.6] {
+        let axis = vector(x, 0., (1. - x * x).sqrt());
+        for swap in [false, true] {
+            let mut lens = tilted_lens(axis, true);
+            let SurfaceDef::Nurbs(patch) = &mut lens.surfaces[0] else {
+                panic!("rational cap")
+            };
+            // The four Bézier arcs meet at double knots. Moving their
+            // stations changes parameter speed while preserving the sphere.
+            for (i, t) in [0.26, 0.27, 0.65].into_iter().enumerate() {
+                patch.knots_u[3 + 2 * i..5 + 2 * i].fill(t);
+            }
+            reframe_lens(&mut lens, swap);
+            check_lens_mesh(&lens);
+        }
+    }
+}
+
+fn check_lens_mesh(lens: &Body) {
+    use cadio_kernel::tessellate::{mesh_volume, tessellate_faces};
+    let centre = Point3::new(-42., 17., 103.);
+    let volume = 2. * PI * 0.1_f64.powi(2) * (1. - 0.1 / 3.);
+    let faces = tessellate_faces(lens, lens.tolerance).expect("mesh across a pole");
+    for t in &faces[0].1 {
+        assert!(
+            (t.b - t.a).cross(t.c - t.a).dot(t.a - centre) > 0.,
+            "folded cap"
+        );
+    }
+    let mesh = faces
+        .into_iter()
+        .flat_map(|(_, tris)| tris)
+        .collect::<Vec<_>>();
+    assert!(is_closed(&mesh));
+    let relative = mesh_volume(&mesh) / volume - 1.;
+    assert!(relative.abs() < 0.002, "relative volume error {relative}");
+}

@@ -4,6 +4,52 @@ use super::{
 use crate::nurbs::{PolarRim, evaluate};
 use cadio_model::NurbsSurface;
 
+/// Fill in a disk around the collapsed row and reuse the exact
+/// edge samples wherever this patch borders another face.
+pub(super) fn trimmed_disk(
+    surface: &NurbsSurface,
+    sense: Sense,
+    tolerance: Tolerance,
+    rim: &[Point3],
+    parameters: &[Point3],
+) -> Option<Vec<Triangle>> {
+    use super::{RingRows, parameter_key, ring_fill, signed_parameter_area};
+    let chart = crate::nurbs::PolarDisk::new(surface, sense)?;
+    let mut originals = std::collections::BTreeMap::new();
+    let mut disk = Vec::with_capacity(parameters.len());
+    for (uv, point) in parameters.iter().zip(rim) {
+        let (x, y) = chart.project((uv.x, uv.y));
+        if originals.insert(parameter_key(x, y), *point).is_some() {
+            return None;
+        }
+        disk.push(Point3::new(x, y, 0.));
+    }
+    // A winding rim may retain the exterior strip instead.
+    if signed_parameter_area(&disk) <= 0. {
+        return None;
+    }
+    let rows = RingRows::Chordal(super::patch_steps(surface, tolerance));
+    let corners = ring_fill(&disk, rows)?;
+    let lift = |p: Point3| {
+        originals
+            .get(&parameter_key(p.x, p.y))
+            .copied()
+            .unwrap_or_else(|| {
+                let (u, v) = chart.uv((p.x, p.y));
+                evaluate(surface, u, v).0
+            })
+    };
+    Some(
+        corners
+            .into_iter()
+            .map(|t| {
+                let [a, b, c] = t.map(lift);
+                Triangle { a, b, c }
+            })
+            .collect(),
+    )
+}
+
 /// The cached outer rim constrains only the first strip. Interior rows
 /// follow the surface's angular resolution and include its crease lines.
 pub(super) fn mesh(

@@ -301,6 +301,120 @@ pub(crate) fn polar_axis(surface: &NurbsSurface) -> Option<(bool, usize)> {
     })
 }
 
+/// A singly collapsed patch has a disk chart. All longitudes at the
+/// pole coincide, even if a boundary starts or ends there. Positive
+/// winding in the disk follows the oriented face.
+pub(crate) struct PolarDisk {
+    // Native knot and cumulative fraction of the outer rim.
+    rim: Vec<(f64, f64)>,
+    along_u: bool,
+    period: f64,
+    start: f64,
+    apex: f64,
+    span: f64,
+    turn: f64,
+}
+
+impl PolarDisk {
+    pub fn new(surface: &NurbsSurface, sense: cadio_model::Sense) -> Option<Self> {
+        use std::f64::consts::TAU;
+        let (along_u, pole) = polar_axis(surface)?;
+        let (u, v) = surface.domain();
+        let ([start, end], radial, sense) = if along_u {
+            (u, v, sense)
+        } else {
+            (v, u, sense.flipped())
+        };
+        let apex = radial[pole];
+        let span = radial[1 - pole] - apex;
+        let turn = if (pole == 1) == (sense == cadio_model::Sense::Forward) {
+            TAU
+        } else {
+            -TAU
+        };
+        // A short knot span can sweep an entire quadrant. Estimate its
+        // share of the disk with two chords of the uncollapsed rim. Use
+        // the same monotone map to place the boundary and lift the mesh.
+        let knots = if along_u {
+            &surface.knots_u
+        } else {
+            &surface.knots_v
+        };
+        let at = |t| {
+            let r = radial[1 - pole];
+            if along_u {
+                evaluate(surface, t, r).0
+            } else {
+                evaluate(surface, r, t).0
+            }
+        };
+        let mut rim = vec![(start, 0.)];
+        let mut distance = 0.;
+        let mut point = at(start);
+        for (a, b) in super::spans(knots, start, end) {
+            let mid = at(a.midpoint(b));
+            let next = at(b);
+            distance += point.distance(mid) + mid.distance(next);
+            rim.push((b, distance));
+            point = next;
+        }
+        if !distance.is_finite() || distance <= 0. {
+            return None;
+        }
+        let mut previous = 0.;
+        for (_, s) in rim.iter_mut().skip(1) {
+            *s /= distance;
+            if *s <= previous {
+                return None;
+            }
+            previous = *s;
+        }
+        Some(Self {
+            rim,
+            along_u,
+            start,
+            period: end - start,
+            apex,
+            span,
+            turn,
+        })
+    }
+
+    fn interpolate(&self, at: f64, reverse: bool) -> f64 {
+        let axes = |(u, s)| if reverse { (s, u) } else { (u, s) };
+        // At a station use the stored value exactly, including at the
+        // seam. Only interpolate between distinct neighbouring stations.
+        let (left, right) = match self.rim.binary_search_by(|&p| axes(p).0.total_cmp(&at)) {
+            Ok(i) => return axes(self.rim[i]).1,
+            Err(i) => self.rim.split_at(i),
+        };
+        let Some(&lo) = left.last() else {
+            return axes(right[0]).1;
+        };
+        let Some(&hi) = right.first() else {
+            return axes(lo).1;
+        };
+        let (a, x) = axes(lo);
+        let (b, y) = axes(hi);
+        x + (y - x) * ((at - a) / (b - a))
+    }
+
+    pub fn project(&self, (u, v): (f64, f64)) -> (f64, f64) {
+        let (angle, r) = if self.along_u { (u, v) } else { (v, u) };
+        let radius = (r - self.apex) / self.span;
+        let angle = self.start + (angle - self.start).rem_euclid(self.period);
+        let (s, c) = (self.turn * self.interpolate(angle, false)).sin_cos();
+        (radius * c, radius * s)
+    }
+
+    pub fn uv(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let position = (y.atan2(x) / self.turn).rem_euclid(1.);
+        let angle = self.interpolate(position, true);
+        let r = self.apex + self.span * x.hypot(y);
+        if self.along_u { (angle, r) } else { (r, angle) }
+    }
+}
+
 /// A full rim is a line in UV. Require both a collapsed opposite side and one
 /// complete traversal of the boundary. An interior latitude is still a trim.
 pub(super) fn polar_rim(

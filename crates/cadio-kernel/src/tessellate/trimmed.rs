@@ -144,6 +144,11 @@ pub(super) fn trimmed_patch_cached(
             return Ok(strip);
         }
     }
+    if let ([ring], [uv]) = (rings.as_slice(), parameter.as_slice())
+        && let Some(triangles) = super::polar::trimmed_disk(surface, sense, tolerance, ring, uv)
+    {
+        return Ok(triangles);
+    }
     // A winding rim bounds a strip up to the patch boundary or a second winding rim.
     // These loops enclose no polygon in the parameter chart.
     if parameter.len() == 1
@@ -372,18 +377,10 @@ fn invert_nurbs_ring<'a>(
     let mut prev_uv: Option<(f64, f64)> = None;
     for point in ring {
         let base_tol = tolerance.linear().max(1e-12);
-        let warm = prev_uv.and_then(|seed| {
-            let mut admitted = base_tol;
-            loop {
-                if let Some(found) = warm_start_nurbs_uv(surface, *point, seed, admitted) {
-                    return Some(found);
-                }
-                if admitted >= 1e-3 {
-                    return None;
-                }
-                admitted *= 10.0;
-            }
-        });
+        // A warm start may stop at the seam while the next point lies on
+        // its other side. Try the entire chart at the requested precision
+        // before considering any approximation of the trim.
+        let warm = prev_uv.and_then(|seed| warm_start_nurbs_uv(surface, *point, seed, base_tol));
         let (u, v) = match warm {
             Some(uv) => uv,
             None => {
@@ -514,6 +511,50 @@ mod tests {
         BodyKind, Coedge, CurveDef, CurveRef, Edge, Face, Loop, NurbsSurface, Shell, SurfaceDef,
         SurfaceRef, Vertex,
     };
+
+    #[test]
+    fn trim_projection_restarts_across_a_closed_seam_before_accepting_a_gap() {
+        // A rectangular tube with its seam in the middle of one flat side.
+        let control = [
+            (1., 0.),
+            (1., 1.),
+            (-1., 1.),
+            (-1., -1.),
+            (1., -1.),
+            (1., 0.),
+        ]
+        .map(|(x, y)| vec![Point3::new(x, y, 0.), Point3::new(x, y, 1.)])
+        .to_vec();
+        let surface = NurbsSurface::new(
+            1,
+            1,
+            control,
+            vec![vec![1.; 2]; 6],
+            vec![0., 0., 1., 2., 3., 4., 5., 5.],
+            vec![0., 0., 1., 1.],
+        )
+        .expect("tube");
+        let tol = Tolerance::for_scale(10.);
+        let face = Face {
+            id: EntityId::new(1),
+            surface: SurfaceRef(0),
+            loops: Vec::new(),
+            sense: Sense::Forward,
+            domain: None,
+            tolerance: tol,
+        };
+        let points = [(-0.01, 0.2), (0.0003, 0.2), (0.01, 0.8), (-0.0003, 0.8)]
+            .map(|(y, z)| Point3::new(1., y, z));
+        let (u, v) = surface.domain();
+        let ring = invert_nurbs_ring(&face, &surface, &points, u, v, true, false, tol, &mut None)
+            .expect("the entire trim lies on the patch");
+        for (uv, point) in ring.iter().zip(points) {
+            let gap = crate::nurbs::evaluate(&surface, uv.x, uv.y)
+                .0
+                .distance(point);
+            assert!(gap <= tol.linear(), "{uv:?} misses {point:?} by {gap}");
+        }
+    }
 
     #[test]
     fn cdt_multi_loop_nurbs_mesh_refines_nonuniform_localized_bulge_within_tolerance() {
