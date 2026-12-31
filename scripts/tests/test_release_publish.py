@@ -598,6 +598,30 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or draft"):
             self.publish(self.candidate("0.1.0-beta.20261226.243", with_proofs=True, channel_neutral=True))
 
+    def test_rolling_beta_tolerates_uploaded_eval_receipt_assets_across_publishes(self):
+        v_transition = "0.1.0-beta.20261227.1"
+        v_neutral_1 = "0.1.0-beta.20261227.2"
+        v_neutral_2 = "0.1.0-beta.20261227.3"
+        receipt_asset = f"eval-receipt-{'b' * 40}.json"
+        receipt_bytes = b'{"kind":"cadio-eval-receipt","passed":true}\n'
+
+        self.publish(self.candidate(v_transition, with_proofs=True, channel_neutral=False))
+        # Simulate local daily eval uploading eval-receipt-<sha>.json to the rolling beta release.
+        self.server.releases["beta"]["assets"][receipt_asset] = receipt_bytes
+
+        # Publishing subsequent channel-neutral beta releases must succeed and preserve the receipt asset.
+        neutral1 = self.candidate(v_neutral_1, with_proofs=True, channel_neutral=True)
+        self.publish(neutral1)
+        rolling = self.server.releases["beta"]["assets"]
+        self.assertEqual(rolling[receipt_asset], receipt_bytes)
+        self.assertEqual(rolling["beta-v2.json"], (neutral1 / "beta.json").read_bytes())
+
+        neutral2 = self.candidate(v_neutral_2, with_proofs=True, channel_neutral=True)
+        self.publish(neutral2)
+        rolling = self.server.releases["beta"]["assets"]
+        self.assertEqual(rolling[receipt_asset], receipt_bytes)
+        self.assertEqual(rolling["beta-v2.json"], (neutral2 / "beta.json").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

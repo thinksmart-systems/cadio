@@ -759,28 +759,30 @@ def evaluate_scorecard(
         total_cost_usd += cost_usd
         total_latency_ms += latency_ms
 
-        normalized_tasks.append(
-            {
-                "id": raw["id"],
-                "journey": journey_id,
-                "title": raw.get("title") or raw["id"],
-                "substrate": raw.get("substrate"),
-                "substrate_ref": raw.get("substrate_ref"),
-                "e2e_target": raw.get("e2e_target"),
-                "status": final_status,
-                "passed": task_passed,
-                "attempts": attempts,
-                "retries": retries,
-                "hard_redlines": task_hard_redlines,
-                "failure_reason": failure_reason,
-                "tool_steps": tool_steps,
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "cost_usd": _round6(cost_usd),
-                "latency_ms": latency_ms,
-                "reproducer": raw.get("reproducer"),
-            }
-        )
+        task_entry: dict[str, Any] = {
+            "id": raw["id"],
+            "journey": journey_id,
+            "title": raw.get("title") or raw["id"],
+            "substrate": raw.get("substrate"),
+            "substrate_ref": raw.get("substrate_ref"),
+            "e2e_target": raw.get("e2e_target"),
+            "status": final_status,
+            "passed": task_passed,
+            "attempts": attempts,
+            "retries": retries,
+            "hard_redlines": task_hard_redlines,
+            "failure_reason": failure_reason,
+            "tool_steps": tool_steps,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cost_usd": _round6(cost_usd),
+            "latency_ms": latency_ms,
+            "reproducer": raw.get("reproducer"),
+        }
+        raw_failed_cases = raw.get("failed_cases")
+        if not task_passed and isinstance(raw_failed_cases, list) and raw_failed_cases:
+            task_entry["failed_cases"] = raw_failed_cases
+        normalized_tasks.append(task_entry)
 
     total_tasks = len(normalized_tasks)
     failed_tasks = total_tasks - passed_tasks
@@ -1421,22 +1423,24 @@ def execute_catalog_with_runner(
             else:
                 failure_reason = "task_failed"
 
-        results.append(
-            {
-                **task,
-                "status": "pass" if passed else "fail",
-                "attempts": attempt,
-                "retries": max(0, attempt - 1),
-                "hard_redlines": list((final_outcome or {}).get("hard_redlines") or []),
-                "failure_reason": failure_reason,
-                "tool_steps": task_tool_steps,
-                "input_tokens": task_input_tokens,
-                "output_tokens": task_output_tokens,
-                "cost_usd": _round6(task_cost),
-                "latency_ms": task_latency,
-                "reproducer": (final_outcome or {}).get("reproducer"),
-            }
-        )
+        result_entry: dict[str, Any] = {
+            **task,
+            "status": "pass" if passed else "fail",
+            "attempts": attempt,
+            "retries": max(0, attempt - 1),
+            "hard_redlines": list((final_outcome or {}).get("hard_redlines") or []),
+            "failure_reason": failure_reason,
+            "tool_steps": task_tool_steps,
+            "input_tokens": task_input_tokens,
+            "output_tokens": task_output_tokens,
+            "cost_usd": _round6(task_cost),
+            "latency_ms": task_latency,
+            "reproducer": (final_outcome or {}).get("reproducer"),
+        }
+        outcome_failed_cases = (final_outcome or {}).get("failed_cases")
+        if not passed and isinstance(outcome_failed_cases, list) and outcome_failed_cases:
+            result_entry["failed_cases"] = outcome_failed_cases
+        results.append(result_entry)
 
     return results, budget_exceeded
 
@@ -1811,6 +1815,8 @@ class NativeCadioEvalRunner:
 
         hard_redlines: list[str] = []
         failed_ids: list[str] = []
+        failed_cases: list[dict[str, Any]] = []
+        trial_errors: list[str] = []
         total_turns = 0
         total_tokens = 0
         is_offline = (self.mode == "offline") or (report.get("mode") == "offline_replay")
@@ -1825,25 +1831,51 @@ class NativeCadioEvalRunner:
             default_geom_code = "step_corruption" if is_step_group else "geometry_corruption"
             if not trials:
                 failed_ids.append(f"{item['id']}:missing")
+                failed_cases.append(
+                    {
+                        "id": item["id"],
+                        "bad_checks": [],
+                        "errors": [],
+                        "has_non_error_failure": True,
+                    }
+                )
                 if is_offline:
                     add_redline(default_geom_code)
                 continue
             any_pass = any(tr.get("passed") is True for tr in trials)
             item_bad_checks: list[str] = []
+            item_errors: list[str] = []
+            item_has_non_error_failure = False
+            item_had_redline = False
+
+            def add_item_redline(code: str) -> None:
+                nonlocal item_had_redline
+                item_had_redline = True
+                add_redline(code)
+
             for tr in trials:
                 total_turns += _non_negative_int(tr.get("turns"))
                 total_tokens += _non_negative_int(tr.get("tokens"))
                 status = tr.get("status")
+                raw_tr_err = tr.get("error")
+                cleaned_err = ""
+                if isinstance(raw_tr_err, str) and raw_tr_err.strip():
+                    cleaned_err = " ".join(raw_tr_err.strip().split())[:200]
+                    if cleaned_err:
+                        if cleaned_err not in item_errors:
+                            item_errors.append(cleaned_err)
+                        if cleaned_err not in trial_errors:
+                            trial_errors.append(cleaned_err)
                 checks = tr.get("checks") if isinstance(tr.get("checks"), dict) else {}
                 is_timed_out = tr.get("timed_out") is True or status == "timeout"
                 is_crash = status in ("subprocess_error", "setup_error")
 
                 if tr.get("false_pass") is True:
-                    add_redline(default_geom_code)
+                    add_item_redline(default_geom_code)
                 if is_timed_out:
-                    add_redline("process_hang")
+                    add_item_redline("process_hang")
                 if is_crash:
-                    add_redline("process_crash")
+                    add_item_redline("process_crash")
 
                 step_keys = [k for k in checks if k == "independent_readback" or k.startswith("step_")]
                 reopen_keys = [k for k in checks if k == "reopen_survival" or k.startswith("reopened_")]
@@ -1854,6 +1886,16 @@ class NativeCadioEvalRunner:
                 for k in false_checks:
                     if k not in item_bad_checks:
                         item_bad_checks.append(k)
+                if tr.get("passed") is not True:
+                    is_error_only_failure = (
+                        is_crash
+                        and bool(cleaned_err)
+                        and not false_checks
+                        and tr.get("false_pass") is not True
+                        and not is_timed_out
+                    )
+                    if not is_error_only_failure:
+                        item_has_non_error_failure = True
 
                 if is_offline:
                     # Offline replay executes frozen deterministic reference actions (no LLM),
@@ -1865,28 +1907,28 @@ class NativeCadioEvalRunner:
                     trial_geom_redlined = False
                     if is_step_group:
                         if false_checks or tr.get("reopen_survived") is False or tr.get("independent_readback_ok") is False:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                             trial_geom_redlined = True
                     else:
                         if non_step_false or tr.get("reopen_survived") is False:
-                            add_redline("geometry_corruption")
+                            add_item_redline("geometry_corruption")
                             trial_geom_redlined = True
                         elif step_false or tr.get("independent_readback_ok") is False:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                             trial_geom_redlined = True
 
                     if not (is_timed_out or is_crash) and not trial_geom_redlined:
                         step_missing = [k for k in missing_check_keys if k in step_keys]
                         non_step_missing = [k for k in missing_check_keys if k not in step_keys]
                         if step_missing and not non_step_missing:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                         elif (
                             missing_check_keys
                             or tr.get("missing_check") is True
                             or status in ("failed", "unverified", "false_pass")
                             or (tr.get("passed") is False and status != "draft")
                         ):
-                            add_redline(default_geom_code)
+                            add_item_redline(default_geom_code)
                 else:
                     # Live LLM mode: an LLM modeling mistake (live checks failed) counts against
                     # the pass-rate allowance rather than kernel corruption, unless save/reopen
@@ -1898,29 +1940,45 @@ class NativeCadioEvalRunner:
                     )
                     if live_all_passed:
                         if tr.get("independent_readback_ok") is False or any(checks[k] is False for k in step_keys):
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                         if tr.get("reopen_survived") is False or any(checks[k] is False for k in reopen_keys):
-                            add_redline(default_geom_code)
-                    elif is_step_group and tr.get("independent_readback_ok") is False and (not live_keys or step_io_failed):
-                        add_redline("step_corruption")
+                            add_item_redline(default_geom_code)
+                    elif (
+                        is_step_group
+                        and tr.get("independent_readback_ok") is False
+                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out)))
+                    ):
+                        add_item_redline("step_corruption")
 
             if not any_pass or (is_offline and item_bad_checks):
                 if item_bad_checks:
                     failed_ids.append(f"{item['id']}({','.join(item_bad_checks[:4])})")
                 else:
                     failed_ids.append(item["id"])
+            if not any_pass or (is_offline and item_bad_checks) or item_had_redline:
+                failed_cases.append(
+                    {
+                        "id": item["id"],
+                        "bad_checks": list(item_bad_checks),
+                        "errors": list(item_errors),
+                        "has_non_error_failure": bool(
+                            item_has_non_error_failure or item_bad_checks or not item_errors
+                        ),
+                    }
+                )
 
         budget_exhausted = bool(bench.get("budget_exhausted"))
         passed = len(hard_redlines) == 0 and len(failed_ids) == 0 and not budget_exhausted
         failure_reason = None
         if not passed:
+            err_suffix = f" [errors: {'; '.join(trial_errors[:3])}]" if trial_errors else ""
             if budget_exhausted and not failed_ids and not hard_redlines:
-                failure_reason = f"agent-bench budget_exhausted in {tid}"
+                failure_reason = f"agent-bench budget_exhausted in {tid}{err_suffix}"
             elif failed_ids:
-                failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}"
+                failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}{err_suffix}"
             else:
-                failure_reason = f"agent-bench hard redlines in {tid}: {', '.join(hard_redlines)}"
-        return {
+                failure_reason = f"agent-bench hard redlines in {tid}: {', '.join(hard_redlines)}{err_suffix}"
+        outcome: dict[str, Any] = {
             "status": "pass" if passed else "fail",
             "hard_redlines": hard_redlines,
             "failure_reason": failure_reason,
@@ -1931,6 +1989,9 @@ class NativeCadioEvalRunner:
             "budget_exhausted": budget_exhausted,
             "latency_ms": bench.get("latency_ms", 0),
         }
+        if not passed and failed_cases:
+            outcome["failed_cases"] = failed_cases
+        return outcome
 
     def run_task(self, task: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         substrate = task.get("substrate")

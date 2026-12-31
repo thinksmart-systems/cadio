@@ -139,10 +139,22 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertRegex(promote, r"(?m)^\s{2}workflow_dispatch:\s*$")
         self.assertRegex(promote, r"(?m)^\s{2}workflow_call:\s*$")
         self.assertIn("eval_receipt_artifact:", promote)
+        self.assertIn("eval_receipt_release_asset:", promote)
+        self.assertIn("eval_receipt_sha256:", promote)
         self.assertIn("require_eval_receipt:", promote)
+        # Both workflow_dispatch and workflow_call must expose eval_receipt_release_asset and eval_receipt_sha256.
+        self.assertEqual(promote.count("eval_receipt_release_asset:"), 2)
+        self.assertEqual(promote.count("eval_receipt_sha256:"), 2)
         self.assertIn("actions: read", promote)
         self.assertIn("group: release-publish", promote)
         self.assertIn("cancel-in-progress: false", promote)
+        self.assertIn("^eval-receipt-[0-9a-f]{40}\\.json$", promote)
+        self.assertIn('expected_asset="eval-receipt-${beta_sha}.json"', promote)
+        self.assertIn("gh release download beta --repo \"$GITHUB_REPOSITORY\"", promote)
+        self.assertIn("^[0-9a-f]{64}$", promote)
+        self.assertIn("actions/workflows/ci.yml/runs?head_sha=${beta_sha}&event=push", promote)
+        self.assertIn('.head_branch == "main"', promote)
+        self.assertIn("specify at most one Eval Receipt source", promote)
         self.assertIn("python3 scripts/run_eval_scorecard.py verify-receipt", promote)
         self.assertIn('--expected-sha "$beta_sha"', promote)
         self.assertIn('--expected-beta-version "$beta_ver"', promote)
@@ -171,7 +183,11 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
 
     def test_daily_eval_promote_enforces_noop_cross_os_ci_exact_sha_and_handoff(self):
         daily = self._assert_valid_workflow(WORKFLOW_DAILY)
-        self.assertRegex(daily, r"(?m)^\s{2}schedule:\s*$")
+        # Daily schedule cron is commented out (local Mac/Mac-mini launchd runs scripts/run_local_daily_eval.py),
+        # while workflow_dispatch remains active for manual/dry-run cloud runs.
+        self.assertNotRegex(daily, r"(?m)^\s{2}schedule:\s*$")
+        self.assertRegex(daily, r"(?m)^\s{2}#\s*schedule:\s*$")
+        self.assertIn("scripts/run_local_daily_eval.py", daily)
         self.assertRegex(daily, r"(?m)^\s{2}workflow_dispatch:\s*$")
         self.assertRegex(daily, r"dry_run:[\s\S]*?default:\s*true")
         self.assertIn("group: daily-eval-promote", daily)
