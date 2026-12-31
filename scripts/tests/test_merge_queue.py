@@ -100,7 +100,7 @@ def _write_receipt(
             "reviewer_model": reviewer_model,
             "reviewer_family": reviewer_family,
             "reviewer_flagship": reviewer_flagship,
-            "isolation": {"mode": "ro", "backend": "seatbelt"},
+            "isolation": {"mode": "ro", "backend": "llmfs-tool-free"},
             "rounds": rounds,
             "max_rounds": 2,
             "decision": decision,
