@@ -2,6 +2,7 @@ use super::*;
 
 /// Build a surface-lying setback split leg connecting boundary point `p_vk` to interior rail
 /// endpoint `q_k` on `face`, snapping its pcurve endpoints cleanly to `(uv_vk, uv_qk)`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_setback_leg_split(
     surf: &SurfaceDef,
     dom: Option<Domain>,
@@ -9,99 +10,169 @@ pub(super) fn build_setback_leg_split(
     q_k: Point3,
     uv_vk: Point2,
     uv_qk: Point2,
+    v_tol: Tolerance,
     tolerance: Tolerance,
 ) -> Result<crate::face_split::SplitCurve, KernelError> {
     use crate::surface_eval::SurfaceEval;
 
-    let curve_3d = if matches!(surf, SurfaceDef::Plane { .. }) {
-        line_between(p_vk, q_k)
+    // Ensure `uv_vk` accurately maps to `p_vk` and unwrap periodic coordinates to the same
+    // branch as `uv_qk` so linear UV interpolation takes the short geodesic instead of wrapping
+    // a full period around a cylinder/torus.
+    let mut uv_vk = uv_vk;
+    if surf.eval(uv_vk.x, uv_vk.y).point.distance(p_vk) > tolerance.linear()
+        && let Some(pr) = surf.closest_point(p_vk, dom, tolerance.linear())
+    {
+        uv_vk = Point2::new(pr.u, pr.v);
+    }
+    let (pu, pv) = surf.period();
+    if let Some(p) = pu {
+        while uv_vk.x - uv_qk.x > 0.5 * p {
+            uv_vk.x -= p;
+        }
+        while uv_qk.x - uv_vk.x > 0.5 * p {
+            uv_vk.x += p;
+        }
+    }
+    if let Some(p) = pv {
+        while uv_vk.y - uv_qk.y > 0.5 * p {
+            uv_vk.y -= p;
+        }
+        while uv_qk.y - uv_vk.y > 0.5 * p {
+            uv_vk.y += p;
+        }
+    }
+
+    // Keep endpoints strictly on `surf` when an imported vertex carries a coarser tolerance than
+    // `tolerance` so the split leg satisfies `pcurve::agrees` at `tolerance` while remaining within
+    // the vertex's stated tolerance `v_tol`.
+    let end_admit = v_tol.linear().max(tolerance.linear() * 16.0);
+    let eval_start = surf.eval(uv_vk.x, uv_vk.y).point;
+    let p_start = if eval_start.distance(p_vk) <= tolerance.linear() * 0.5 {
+        p_vk
+    } else if eval_start.distance(p_vk) <= end_admit {
+        eval_start
     } else {
-        let samples = 16usize;
-        let pts: Vec<Point3> = (0..=samples)
-            .map(|i| {
-                if i == 0 {
-                    p_vk
-                } else if i == samples {
-                    q_k
-                } else {
-                    let s = i as f64 / samples as f64;
-                    let raw = Point3::new(
-                        p_vk.x + (q_k.x - p_vk.x) * s,
-                        p_vk.y + (q_k.y - p_vk.y) * s,
-                        p_vk.z + (q_k.z - p_vk.z) * s,
-                    );
-                    surf.closest_point(raw, dom, tolerance.linear())
-                        .map_or(raw, |pr| pr.point)
-                }
-            })
-            .collect();
-        let eval_pts = |u: f64| -> Point3 {
-            let scaled = (u.clamp(0.0, 1.0) * samples as f64).min(samples as f64);
-            let idx = (scaled.floor() as usize).min(samples - 1);
-            let frac = scaled - idx as f64;
-            Point3::new(
-                pts[idx].x + (pts[idx + 1].x - pts[idx].x) * frac,
-                pts[idx].y + (pts[idx + 1].y - pts[idx].y) * frac,
-                pts[idx].z + (pts[idx + 1].z - pts[idx].z) * frac,
-            )
+        p_vk
+    };
+    let eval_end = surf.eval(uv_qk.x, uv_qk.y).point;
+    let p_end = if eval_end.distance(q_k) <= tolerance.linear() * 0.5 {
+        q_k
+    } else if eval_end.distance(q_k) <= end_admit {
+        eval_end
+    } else {
+        q_k
+    };
+
+    let mut uv_chord_ok = false;
+    let curve_3d = if matches!(surf, SurfaceDef::Plane { .. }) {
+        line_between(p_start, p_end)
+    } else {
+        let chord_len = p_start.distance(p_end);
+        let mid_eval = surf
+            .eval(0.5 * (uv_vk.x + uv_qk.x), 0.5 * (uv_vk.y + uv_qk.y))
+            .point;
+        let uv_ends_fit = eval_start.distance(p_start) <= tolerance.linear()
+            && eval_end.distance(p_end) <= tolerance.linear()
+            && mid_eval.distance(p_start.midpoint(p_end))
+                <= chord_len * 1.5 + tolerance.linear() * 16.0;
+        let line_pc = cadio_model::PCurve::Line2 {
+            from: uv_vk,
+            to: uv_qk,
         };
-        let mut fit_spans = 1usize;
-        let mut ctrl = fit_uniform_cubic(eval_pts, fit_spans)?;
-        ctrl[0] = p_vk;
-        if let Some(last) = ctrl.last_mut() {
-            *last = q_k;
-        }
-        let mut nurbs = cadio_model::NurbsCurve::new(
-            3,
-            ctrl,
-            vec![1.0; fit_spans + 3],
-            uniform_cubic_knots(fit_spans),
-        )
-        .map_err(|_| KernelError::Degenerate {
-            what: "failed to construct setback leg NURBS curve",
-        })?;
-        let mut max_err = 0.0_f64;
-        for i in 1..samples {
-            let p = nurbs.point_at(i as f64 / samples as f64);
-            let d = surf
-                .closest_point(p, dom, tolerance.linear())
-                .map_or(0.0, |pr| pr.point.distance(p));
-            max_err = max_err.max(d);
-        }
-        if max_err > tolerance.linear() * 0.5 {
-            fit_spans = 4;
-            let mut ctrl4 = fit_uniform_cubic(eval_pts, fit_spans)?;
-            ctrl4[0] = p_vk;
-            if let Some(last) = ctrl4.last_mut() {
-                *last = q_k;
+        uv_chord_ok = uv_ends_fit;
+        let eval_path = |u: f64| -> Point3 {
+            let s = u.clamp(0.0, 1.0);
+            if s <= 1e-12 {
+                p_start
+            } else if s >= 1.0 - 1e-12 {
+                p_end
+            } else if uv_ends_fit {
+                let uu = uv_vk.x + (uv_qk.x - uv_vk.x) * s;
+                let vv = uv_vk.y + (uv_qk.y - uv_vk.y) * s;
+                surf.eval(uu, vv).point
+            } else {
+                let raw = Point3::new(
+                    p_start.x + (p_end.x - p_start.x) * s,
+                    p_start.y + (p_end.y - p_start.y) * s,
+                    p_start.z + (p_end.z - p_start.z) * s,
+                );
+                surf.closest_point(raw, dom, tolerance.linear())
+                    .map_or(raw, |pr| pr.point)
             }
-            nurbs = cadio_model::NurbsCurve::new(
+        };
+        let mut nurbs = None;
+        for fit_spans in [1usize, 4, 12, 24] {
+            let mut ctrl = fit_uniform_cubic(eval_path, fit_spans)?;
+            ctrl[0] = p_start;
+            if let Some(last) = ctrl.last_mut() {
+                *last = p_end;
+            }
+            let cand = cadio_model::NurbsCurve::new(
                 3,
-                ctrl4,
+                ctrl,
                 vec![1.0; fit_spans + 3],
                 uniform_cubic_knots(fit_spans),
             )
             .map_err(|_| KernelError::Degenerate {
-                what: "failed to refine setback leg NURBS curve",
+                what: "failed to construct setback leg NURBS curve",
             })?;
+            let cand_def = CurveDef::Nurbs(cand.clone());
+            let ok = if uv_ends_fit {
+                crate::pcurve::agrees(surf, &cand_def, &line_pc, tolerance.linear() * 0.5)
+            } else {
+                (1..24).all(|i| {
+                    let p = cand.point_at(i as f64 / 24.0);
+                    surf.closest_point(p, dom, tolerance.linear())
+                        .is_some_and(|pr| pr.point.distance(p) <= tolerance.linear() * 0.5)
+                })
+            };
+            nurbs = Some(cand);
+            if ok {
+                break;
+            }
         }
-        CurveDef::Nurbs(nurbs)
+        CurveDef::Nurbs(nurbs.ok_or(KernelError::Degenerate {
+            what: "failed to construct setback leg NURBS curve",
+        })?)
     };
-    let mut pc = parting::PartingContext::project_curve_pcurve(surf, dom, &curve_3d, tolerance)
-        .ok_or_else(|| refuse("failed to project setback leg onto face surface"))?;
-    if let cadio_model::PCurve::Line2 { from, to } = &mut pc {
-        *from = uv_vk;
-        *to = uv_qk;
-    } else if let cadio_model::PCurve::Nurbs2(spline) = &mut pc
+    let mut pc = if uv_chord_ok {
+        let cand = cadio_model::PCurve::Line2 {
+            from: uv_vk,
+            to: uv_qk,
+        };
+        if crate::pcurve::agrees(surf, &curve_3d, &cand, tolerance.linear()) {
+            cand
+        } else {
+            parting::PartingContext::project_curve_pcurve(surf, dom, &curve_3d, tolerance)
+                .ok_or_else(|| refuse("failed to project setback leg onto face surface"))?
+        }
+    } else {
+        parting::PartingContext::project_curve_pcurve(surf, dom, &curve_3d, tolerance)
+            .ok_or_else(|| refuse("failed to project setback leg onto face surface"))?
+    };
+    // Only snap pcurve endpoints when the snapped pcurve preserves exact `pcurve::agrees`.
+    let snap_tol = tolerance.linear() * 64.0 + 1e-4;
+    let mut snapped = pc.clone();
+    if let cadio_model::PCurve::Line2 { from, to } = &mut snapped {
+        if from.distance(uv_vk) <= snap_tol {
+            *from = uv_vk;
+        }
+        if to.distance(uv_qk) <= snap_tol {
+            *to = uv_qk;
+        }
+    } else if let cadio_model::PCurve::Nurbs2(spline) = &mut snapped
         && spline.control.len() >= 2
     {
-        if spline.control[0].distance(uv_vk) <= tolerance.linear() * 64.0 + 1e-4 {
+        if spline.control[0].distance(uv_vk) <= snap_tol {
             spline.control[0] = uv_vk;
         }
         let last = spline.control.len() - 1;
-        if spline.control[last].distance(uv_qk) <= tolerance.linear() * 64.0 + 1e-4 {
+        if spline.control[last].distance(uv_qk) <= snap_tol {
             spline.control[last] = uv_qk;
         }
+    }
+    if crate::pcurve::agrees(surf, &curve_3d, &snapped, tolerance.linear()) {
+        pc = snapped;
     }
     Ok(crate::face_split::SplitCurve::new(curve_3d, pc, false))
 }
@@ -295,6 +366,96 @@ pub(super) fn build_triangular_setback_cap_face(
         }
     })?;
     let surf_def = SurfaceDef::Nurbs(Box::new(nurbs));
+    let build_coons_surface = |spans: usize| -> Result<SurfaceDef, KernelError> {
+        let eval_a = |u: f64| -> Point3 { leg_a.0.point_at(if a_fwd { u } else { 1.0 - u }) };
+        let eval_b = |v: f64| -> Point3 { leg_b.0.point_at(if b_fwd { v } else { 1.0 - v }) };
+        let eval_c = |t: f64| -> Point3 { end_arc.0.point_at(if c_fwd { t } else { 1.0 - t }) };
+        let p0 = eval_a(0.0).midpoint(eval_b(0.0));
+        let pa = eval_a(1.0).midpoint(eval_c(0.0));
+        let pb = eval_b(1.0).midpoint(eval_c(1.0));
+        let lerp = |p: Point3, q: Point3, s: f64| -> Point3 {
+            Point3::new(
+                p.x + (q.x - p.x) * s,
+                p.y + (q.y - p.y) * s,
+                p.z + (q.z - p.z) * s,
+            )
+        };
+        let delta_a = |u: f64| -> Vector3 { eval_a(u) - lerp(p0, pa, u) };
+        let delta_b = |v: f64| -> Vector3 { eval_b(v) - lerp(p0, pb, v) };
+        let delta_c = |t: f64| -> Vector3 { eval_c(t) - lerp(pa, pb, t) };
+        let delta_tri = |u: f64, v: f64| -> Vector3 {
+            let w = (1.0 - u - v).max(0.0);
+            let wa = if 1.0 - u > 1e-9 {
+                (w / (1.0 - u)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let wb = if 1.0 - v > 1e-9 {
+                (w / (1.0 - v)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let uv_sum = u + v;
+            let tc = if uv_sum > 1e-9 {
+                (v / uv_sum).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            delta_a(u) * wa + delta_b(v) * wb + delta_c(tc) * uv_sum.clamp(0.0, 1.0)
+        };
+        let eval_coons = |u: f64, v: f64| -> Point3 {
+            let u = u.clamp(0.0, 1.0);
+            let v = v.clamp(0.0, 1.0);
+            let base = Point3::new(
+                p0.x + (pa.x - p0.x) * u + (pb.x - p0.x) * v,
+                p0.y + (pa.y - p0.y) * u + (pb.y - p0.y) * v,
+                p0.z + (pa.z - p0.z) * u + (pb.z - p0.z) * v,
+            );
+            let disp = if u + v <= 1.0 + 1e-12 {
+                delta_tri(u, v)
+            } else {
+                let tc = (0.5 * (1.0 - u + v)).clamp(0.0, 1.0);
+                delta_c(tc) * 2.0 - delta_tri(1.0 - v, 1.0 - u)
+            };
+            base + disp
+        };
+        let n_ctrl = spans + 3;
+        let knots = uniform_cubic_knots(spans);
+        let greville: Vec<f64> = (0..n_ctrl)
+            .map(|k| (knots[k + 1] + knots[k + 2] + knots[k + 3]) / 3.0)
+            .collect();
+        // Exact tensor-product Greville interpolation: fit each `u`-row at `v = greville[j]`,
+        // then fit each `v`-column through `row_ctrls[j][i]` at `v = greville[j]`.
+        let mut row_ctrls: Vec<Vec<Point3>> = Vec::with_capacity(n_ctrl);
+        for &vj in &greville {
+            let row = fit_uniform_cubic(|u| eval_coons(u, vj), spans)?;
+            row_ctrls.push(row);
+        }
+        let mut control = vec![vec![Point3::new(0.0, 0.0, 0.0); n_ctrl]; n_ctrl];
+        for i in 0..n_ctrl {
+            let col = fit_uniform_cubic(
+                |t| {
+                    let j = greville
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| (*a - t).abs().total_cmp(&(*b - t).abs()))
+                        .map_or(0, |(idx, _)| idx);
+                    row_ctrls[j][i]
+                },
+                spans,
+            )?;
+            control[i][..n_ctrl].copy_from_slice(&col[..n_ctrl]);
+        }
+        let weights = vec![vec![1.0; n_ctrl]; n_ctrl];
+        let nurbs =
+            NurbsSurface::new(3, 3, control, weights, knots.clone(), knots).map_err(|_| {
+                KernelError::Degenerate {
+                    what: "triangular setback cap Coons NURBS construction failed",
+                }
+            })?;
+        Ok(SurfaceDef::Nurbs(Box::new(nurbs)))
+    };
+
     let uv_runs = if !flip_cap {
         [
             (Point2::new(0.0, 0.0), Point2::new(1.0, 0.0), leg_a.0),
@@ -308,16 +469,122 @@ pub(super) fn build_triangular_setback_cap_face(
             (Point2::new(1.0, 0.0), Point2::new(0.0, 0.0), leg_a.0),
         ]
     };
-    for (c, (uv0, uv1, curve_3d)) in coedges.iter_mut().zip(uv_runs) {
-        let (from, to) = match c.sense {
-            Sense::Forward => (uv0, uv1),
-            Sense::Reversed => (uv1, uv0),
-        };
-        let cand = cadio_model::PCurve::Line2 { from, to };
-        if crate::pcurve::agrees(&surf_def, curve_3d, &cand, sink.tolerance.linear()) {
-            c.pcurve = Some(cand);
-        } else {
-            c.pcurve = None;
+    let tri_dom = Domain::new(0.0, 1.0, 0.0, 1.0);
+    type AttachError = (usize, f64, f64, f64);
+    let attach_pcurves = |surf_cand: &SurfaceDef,
+                          coedges_cand: &mut [Coedge]|
+     -> Result<Vec<(EntityId, f64)>, AttachError> {
+        let mut edge_tol_bumps: Vec<(EntityId, f64)> = Vec::new();
+        for (idx, (c, (uv0, uv1, curve_3d))) in coedges_cand.iter_mut().zip(uv_runs).enumerate() {
+            let (edge_tol, v_tol) = sink.edges.iter().find(|e| e.id == c.edge).map_or(
+                (sink.tolerance.linear(), sink.tolerance.linear()),
+                |e| {
+                    let vt = e
+                        .vertices
+                        .iter()
+                        .filter_map(|&vid| sink.vertices.iter().find(|v| v.id == vid))
+                        .map(|v| v.tolerance.linear())
+                        .fold(e.tolerance.linear(), f64::max);
+                    (
+                        e.tolerance.linear().max(sink.tolerance.linear()),
+                        vt.max(sink.tolerance.linear()),
+                    )
+                },
+            );
+            let (from, to) = match c.sense {
+                Sense::Forward => (uv0, uv1),
+                Sense::Reversed => (uv1, uv0),
+            };
+            let cand = cadio_model::PCurve::Line2 { from, to };
+            if crate::pcurve::agrees(surf_cand, curve_3d, &cand, edge_tol) {
+                c.pcurve = Some(cand);
+            } else if let Some(proj) = parting::PartingContext::project_curve_pcurve(
+                surf_cand,
+                Some(tri_dom),
+                curve_3d,
+                sink.tolerance,
+            ) && crate::pcurve::agrees(surf_cand, curve_3d, &proj, edge_tol)
+            {
+                c.pcurve = Some(proj);
+            } else {
+                use crate::surface_eval::SurfaceEval;
+                let (max_d, worst_t) = (0..=4)
+                    .map(|k| {
+                        let t = k as f64 / 4.0;
+                        let uv = cand.point_at(t);
+                        (
+                            surf_cand
+                                .eval(uv.x, uv.y)
+                                .point
+                                .distance(curve_3d.point_at(t)),
+                            t,
+                        )
+                    })
+                    .fold(
+                        (0.0_f64, 0.0_f64),
+                        |acc, item| {
+                            if item.0 > acc.0 { item } else { acc }
+                        },
+                    );
+                let needed = max_d * 1.05;
+                if max_d.is_finite()
+                    && needed <= v_tol
+                    && crate::pcurve::agrees(surf_cand, curve_3d, &cand, needed)
+                {
+                    c.pcurve = Some(cand);
+                    edge_tol_bumps.push((c.edge, needed));
+                } else {
+                    return Err((idx, max_d, v_tol, worst_t));
+                }
+            }
+        }
+        Ok(edge_tol_bumps)
+    };
+
+    let mut chosen_surf: Option<SurfaceDef> = None;
+    let mut chosen_bumps: Vec<(EntityId, f64)> = Vec::new();
+    let mut last_err: Option<(usize, f64, f64, f64)> = None;
+    let mut cand_surfs: Vec<SurfaceDef> = vec![surf_def];
+    for spans in [4usize, 8] {
+        if let Ok(s) = build_coons_surface(spans) {
+            cand_surfs.push(s);
+        }
+    }
+    for s in cand_surfs {
+        let mut try_coedges = coedges.clone();
+        match attach_pcurves(&s, &mut try_coedges) {
+            Ok(bumps) => {
+                coedges = try_coedges;
+                chosen_surf = Some(s);
+                chosen_bumps = bumps;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    let Some(surf_def) = chosen_surf else {
+        let (idx, err_d, vt, wt) = last_err.unwrap_or((0, f64::INFINITY, 0.0, 0.0));
+        let ea0 = leg_a.0.point_at(if a_fwd { 0.0 } else { 1.0 });
+        let ea1 = leg_a.0.point_at(if a_fwd { 1.0 } else { 0.0 });
+        let eb0 = leg_b.0.point_at(if b_fwd { 0.0 } else { 1.0 });
+        let eb1 = leg_b.0.point_at(if b_fwd { 1.0 } else { 0.0 });
+        let ec0 = end_arc.0.point_at(if c_fwd { 0.0 } else { 1.0 });
+        let ec1 = end_arc.0.point_at(if c_fwd { 1.0 } else { 0.0 });
+        let d0 = ea0.distance(eb0);
+        let da = ea1.distance(ec0);
+        let db = eb1.distance(ec1);
+        return Err(refuse(format!(
+            "triangular setback cap boundary curve #{idx} leaves the fitted cap patch (err={err_d:.3e}@{wt:.2}, vtol={vt:.3e}, gaps=({d0:.2e},{da:.2e},{db:.2e}))"
+        )));
+    };
+    for (eid, needed) in chosen_bumps {
+        if let Some(edge) = sink.edges.iter_mut().find(|e| e.id == eid)
+            && needed > edge.tolerance.linear()
+            && let Some(t) = edge.tolerance.with_linear(needed)
+        {
+            edge.tolerance = t;
         }
     }
     let cap_sense = if crate::surface_eval::SurfaceEval::eval(&surf_def, 1.0 / 3.0, 1.0 / 3.0)

@@ -298,6 +298,8 @@ fn nurbs_boundary_sources(
                 pcurve,
                 closed,
                 forward,
+                tolerance: Some(edge.tolerance),
+                end_tolerances: [None, None],
                 params: Vec::new(),
             });
         }
@@ -567,6 +569,8 @@ fn open_periodic_nurbs_band(
             pcurve,
             closed: false,
             forward,
+            tolerance: None,
+            end_tolerances: [None, None],
             params: Vec::new(),
         })
     };
@@ -632,6 +636,8 @@ fn clone_source(src: &Source) -> Source {
         pcurve: src.pcurve.clone(),
         closed: src.closed,
         forward: src.forward,
+        tolerance: src.tolerance,
+        end_tolerances: src.end_tolerances,
         params: Vec::new(),
     }
 }
@@ -1095,6 +1101,7 @@ fn append_nurbs_arcs(
             to: other,
             curve,
             pcurve,
+            tolerance: source.tolerance,
         });
     }
     Ok(())

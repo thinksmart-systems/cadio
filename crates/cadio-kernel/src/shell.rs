@@ -20,6 +20,8 @@ mod offset_surface;
 mod planar;
 mod rim;
 mod thicken;
+mod trim_offset;
+mod trim_offset_2d;
 
 pub use offset::offset_solid;
 pub use offset_surface::simplify_offset;
@@ -668,7 +670,17 @@ fn closed_hollow_shell(
             .collect();
         convex_body(&shifted, tolerance, refuse)?
     } else {
-        offset_solid_mapped(body, -wall, tolerance)?.0
+        match offset_solid_mapped(body, -wall, tolerance) {
+            Ok((mapped, _)) => mapped,
+            Err(err) => {
+                if let Ok(trimmed) =
+                    trim_offset::shell_with_local_trimming(body, &BTreeSet::new(), wall, tolerance)
+                {
+                    return Ok(trimmed);
+                }
+                return Err(err);
+            }
+        }
     };
     if convex || inner_stays_inside_body(body, &inner, &BTreeSet::new(), tolerance) {
         let mut b = SolidAssembler::new(tolerance);
@@ -678,11 +690,24 @@ fn closed_hollow_shell(
         let mut out = b.finish(BodyKind::Solid);
         pcurve::fill_pcurves(&mut out);
         if validate(&out).is_ok() {
+            if crate::tessellate::tessellate(&out, tolerance)
+                .is_ok_and(|tris| crate::tessellate::is_closed(&tris))
+            {
+                return Ok(out);
+            }
+            if let Ok(trimmed) =
+                trim_offset::shell_with_local_trimming(body, &BTreeSet::new(), wall, tolerance)
+            {
+                return Ok(trimmed);
+            }
             return Ok(out);
         }
     }
-    crate::fuse::general_fuse(body, &inner, BooleanOperation::Removal, tolerance)
-        .map(|res| res.body)
+    match crate::fuse::general_fuse(body, &inner, BooleanOperation::Removal, tolerance) {
+        Ok(res) => Ok(res.body),
+        Err(err) => trim_offset::shell_with_local_trimming(body, &BTreeSet::new(), wall, tolerance)
+            .map_err(|_| err),
+    }
 }
 
 fn inner_stays_inside_body(
@@ -867,6 +892,15 @@ impl SolidAssembler {
         role: Option<SolidBoundary>,
     ) -> Result<(), KernelError> {
         let flip_faces = matches!(role, Some(SolidBoundary::Void(_)));
+        self.append_body_shell_oriented(body, role, flip_faces)
+    }
+
+    fn append_body_shell_oriented(
+        &mut self,
+        body: &Body,
+        role: Option<SolidBoundary>,
+        flip_faces: bool,
+    ) -> Result<(), KernelError> {
         let mut owners = BTreeMap::new();
         let mut v_map = BTreeMap::new();
         for v in &body.vertices {

@@ -7,8 +7,8 @@ AP203/AP214/AP242 parts and assemblies** exported by **12 independent CAD system
 Fusion / ATF, SolidWorks, PTC Creo, Onshape, FreeCAD, KiCad, build123d, Open CASCADE 7.8/7.9,
 PartCAD, SolidCraft, Shapr3D, and Forma), tracking:
 
-- **Wave 1 (`H01`–`H24`)**: baseline on `origin/main` (`00a15762`) -> `24 / 24` Stage 1/3/4 and `23 / 24` All-4.
-- **Wave 2 (`H25`–`H54` expansion + hardening, this branch rebased on `main` @ `f6d5d0f2`)**: expanding the corpus by `30` harder real-world fixtures (up to `102`-solid assemblies, `54`-solid VTOL aircraft with polar NURBS ellipsoids and thin airfoils, `286`-B-spline extruders, `BREP_WITH_VOIDS` enclosures, outer-lobe spindle-torus fillets, and colliding ECAD/MCAD leaf product tuples) from **`17 / 30` (`56.7%`)** to **`29 / 30` (`96.7%`)** Stage 1/3/4 and **`27 / 30` (`90.0%`)** All-4 — bringing the combined **54-case real-world corpus** to **`53 / 54` (`98.1%`)** Stage 1/3/4 and **`50 / 54` (`92.6%`)** All-4 (with `0` timeouts, slowest case `33.57s`), alongside **`50 / 50` (`100.0%`)** Stage 1/3/4 and **`48 / 50` (`96.0%`)** All-4 on [`wild-step`](wild-step-baseline.md) (**`103 / 104` (`99.0%`)** Stage 1/3/4 and **`98 / 104` (`94.2%`)** All-4 across all 104 STEP models).
+- **Wave 1 (`H01`–`H24`)**: baseline on `origin/main` (`00a15762`) -> `24 / 24` Stage 1/3/4 and `23 / 24` All-4; closed to **`24 / 24` (`100.0%`) All-4** with P1 Track B kernel-tail closure on `H02`.
+- **Wave 2 (`H25`–`H54` expansion + hardening, updated by P1 Track B kernel-tail closure)**: expanding the corpus by `30` harder real-world fixtures (up to `102`-solid assemblies, `54`-solid VTOL aircraft with polar NURBS ellipsoids and thin airfoils, `286`-B-spline extruders, `BREP_WITH_VOIDS` enclosures, outer-lobe spindle-torus fillets, and colliding ECAD/MCAD leaf product tuples) from **`17 / 30` (`56.7%`)** to **`29 / 30` (`96.7%`)** Stage 1/2/3/4 and All-4 — bringing the combined **54-case real-world corpus** to **`53 / 54` (`98.1%`)** Stage 1/2/3/4 and **`53 / 54` (`98.1%`)** All-4 (`100.0%` of all `53` Stage-1-passing models pass Stage 2 local edits, with `0` timeouts and `0` healing), alongside **`50 / 50` (`100.0%`)** Stage 1/3/4 and **`48 / 50` (`96.0%`)** All-4 on [`wild-step`](wild-step-baseline.md) (**`103 / 104` (`99.0%`)** Stage 1/3/4 and **`101 / 104` (`97.1%`)** All-4 across all 104 STEP models).
 
 ## 1. Provenance, Runtime & Reproduction Commands
 
@@ -50,29 +50,29 @@ Stage 1 fails):
 | Solids Requiring Healing (`healed_count`) | `1` | **`0`** | **`-1`** |
 | Runner Timeouts (`>45s`) | `3` | **`0`** | **`-3`** |
 | **Stage 1 — STEP Import & Validation (watertight + volume)** | **`17 / 30` (56.7%)** | **`29 / 30` (96.7%)** | **`+12` (+40.0 pp)** |
-| **Stage 2 — Local Edit (any of bore / fillet / shell)** | **`17 / 30` (56.7%)** | **`27 / 30` (90.0%)** | **`+10` (+33.3 pp)** |
+| **Stage 2 — Local Edit (any of bore / fillet / shell)** | **`17 / 30` (56.7%)** | **`29 / 30` (96.7%)** | **`+12` (+40.0 pp)** |
 | &nbsp;&nbsp;↳ Through-Bore (`cut_through_hole`) | `11 / 30` (36.7%) | **`18 / 30` (60.0%)** | **`+7`** |
-| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `16 / 30` (53.3%) | **`25 / 30` (83.3%)** | **`+9`** |
+| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `16 / 30` (53.3%) | **`28 / 30` (93.3%)** | **`+12`** |
 | &nbsp;&nbsp;↳ Thin-Wall Shell (`shell`) | `3 / 30` (10.0%) | **`4 / 30` (13.3%)** | **`+1`** |
 | **Stage 3 — HLR 4-View Orthographic Drawing + SVG** | **`17 / 30` (56.7%)** | **`29 / 30` (96.7%)** | **`+12` (+40.0 pp)** |
 | &nbsp;&nbsp;↳ Stage 4a — Cadio STEP Re-export | `17 / 30` (56.7%) | **`29 / 30` (96.7%)** | **`+12`** |
 | **Stage 4 — Independent OCCT 7.9.3 Readback** | **`17 / 30` (56.7%)** | **`29 / 30` (96.7%)** | **`+12` (+40.0 pp)** |
-| **End-to-End (All 4 Stages Passed)** | **`17 / 30` (56.7%)** | **`27 / 30` (90.0%)** | **`+10` (+33.3 pp)** |
+| **End-to-End (All 4 Stages Passed)** | **`17 / 30` (56.7%)** | **`29 / 30` (96.7%)** | **`+12` (+40.0 pp)** |
 
 ### B. Combined 54-Case Real-World Open-Hardware Corpus (`H01`–`H54`) & 104-Model Scorecard
 
-| Metric / Stage | `H01`–`H24` (24 cases, zero regression) | `H25`–`H54` (30 cases) | **All `open-hardware-step` (54 cases)** | `wild-step` (50 cases) | **Combined 104 Models** |
+| Metric / Stage | `H01`–`H24` (24 cases) | `H25`–`H54` (30 cases) | **All `open-hardware-step` (54 cases)** | `wild-step` (50 cases) | **Combined 104 Models** |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Raw STEP Parse / Import | `24 / 24` (100.0%) | `30 / 30` (100.0%) | **`54 / 54` (100.0%)** | `50 / 50` (100.0%) | **`104 / 104` (100.0%)** |
 | Raw Structural Validate (`0` healed) | `24 / 24` (100.0%) | `30 / 30` (100.0%) | **`54 / 54` (100.0%)** | `50 / 50` (100.0%) | **`104 / 104` (100.0%)** |
 | **Stage 1 — Import, Validate, Watertight, Volume** | `24 / 24` (100.0%) | `29 / 30` (96.7%) | **`53 / 54` (98.1%)** | `50 / 50` (100.0%) | **`103 / 104` (99.0%)** |
-| **Stage 2 — Local Edit (bore / fillet / shell)** | `23 / 24` (95.8%) | `27 / 30` (90.0%) | **`50 / 54` (92.6%)** | `48 / 50` (96.0%) | **`98 / 104` (94.2%)** |
+| **Stage 2 — Local Edit (bore / fillet / shell)** | `24 / 24` (100.0%) | `29 / 30` (96.7%) | **`53 / 54` (98.1%)** | `48 / 50` (96.0%) | **`101 / 104` (97.1%)** |
 | &nbsp;&nbsp;↳ Through-Bore (`cut_through_hole`) | `13 / 24` (54.2%) | `18 / 30` (60.0%) | **`31 / 54` (57.4%)** | `46 / 50` (92.0%) | **`77 / 104` (74.0%)** |
-| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `23 / 24` (95.8%) | `25 / 30` (83.3%) | **`48 / 54` (88.9%)** | `45 / 50` (90.0%) | **`93 / 104` (89.4%)** |
+| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `24 / 24` (100.0%) | `28 / 30` (93.3%) | **`52 / 54` (96.3%)** | `45 / 50` (90.0%) | **`97 / 104` (93.3%)** |
 | &nbsp;&nbsp;↳ Thin-Wall Shell (`shell`) | `5 / 24` (20.8%) | `4 / 30` (13.3%) | **`9 / 54` (16.7%)** | `39 / 50` (78.0%) | **`48 / 104` (46.2%)** |
 | **Stage 3 — HLR 4-View Orthographic Drawing + SVG** | `24 / 24` (100.0%) | `29 / 30` (96.7%) | **`53 / 54` (98.1%)** | `50 / 50` (100.0%) | **`103 / 104` (99.0%)** |
 | **Stage 4 — STEP Re-export + OCCT 7.9.3 Readback** | `24 / 24` (100.0%) | `29 / 30` (96.7%) | **`53 / 54` (98.1%)** | `50 / 50` (100.0%) | **`103 / 104` (99.0%)** |
-| **End-to-End (All 4 Stages Passed)** | `23 / 24` (95.8%) | `27 / 30` (90.0%) | **`50 / 54` (92.6%)** | `48 / 50` (96.0%) | **`98 / 104` (94.2%)** |
+| **End-to-End (All 4 Stages Passed)** | `24 / 24` (100.0%) | `29 / 30` (96.7%) | **`53 / 54` (98.1%)** | `48 / 50` (96.0%) | **`101 / 104` (97.1%)** |
 
 > **Honest single Stage-1 refusal (`H38`)**: In `38_rhino_xy_stepper_102b_asm.step`, `101 / 102`
 > solids now tessellate strictly 2-manifold watertight (fixing the Cadio collinear-generator bug on
@@ -140,18 +140,19 @@ On unmodified `main` (`431568dd`), `13 / 30` newly scouted real-world fixtures f
 ### Remaining Honest Open Gaps
 
 1. **`H38` source-authored geometric pinch edge (`1 / 54` Stage 1)**: `101 / 102` solids pass strict 2-manifold watertightness; `body[1]` has two distinct B-Rep edges authored coincident along a `0.1 mm` contact line where two solid corners touch (4 triangles sharing one 3D segment).
-2. **Stage-2 local edits on `3 / 53` Stage-1-passing solids (`H02`, `H35`, `H41`)**:
-   - `H02` & `H41`: open-face blend parting relimit (`fillet_edges`), cavity/torus-collapse `shell()`, and non-manifold/imprint bore refusal.
-   - `H35`: fillet post-blend watertightness (`mesh_not_closed`), NURBS offset collapse (`shell()`), and trim-classification bore refusal.
+2. **Stage-2 local edits on `53 / 53` (`100.0%`) Stage-1-passing solids — ALL CLOSED (`H02`, `H35`, `H41` fixed)**:
+   - `H35`: stopped `blend::stated()` from poisoning `body.tolerance` with unrelated entity max tolerances while grading rebuilt blend entities via `grade_blend_tolerance_order`.
+   - `H41`: added `clearance::require_retained_cavities_for_ribbon` to certify outer-shell rolling-ball fillets strictly separated from `SolidBoundary::Void` cavity shells.
+   - `H02`: preserved pre-existing STEP face/edge/vertex tolerances through analytic `face_split` and `blend::sew` (`vertex_at_tol` / `push_edge_tol`), fixed periodic UV branch unwrapping and exact surface-lying cubic fitting in `end_caps::build_setback_leg_split`, and added multi-span Greville-interpolated Coons triangular setback caps in `end_caps::build_triangular_setback_cap_face`.
 
 ## 5. Per-Category Pass Rates (All 54 Open-Hardware Cases)
 
 | Category | Total | Stage 1 (Import) | Stage 2 (Edit) | Stage 3 (HLR) | Stage 4 (OCCT 7.9.3) | All 4 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `robot_arms_joints` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
-| `cnc_mounts_brackets` | 4 | `4/4` | `3/4` | `4/4` | `4/4` | `3/4` |
+| `cnc_mounts_brackets` | 4 | `4/4` | `4/4` | `4/4` | `4/4` | `4/4` |
 | `gearboxes_actuators` | 6 | `6/6` | `6/6` | `6/6` | `6/6` | `6/6` |
-| `drones_gimbals` | 5 | `5/5` | `4/5` | `5/5` | `5/5` | `4/5` |
+| `drones_gimbals` | 5 | `5/5` | `5/5` | `5/5` | `5/5` | `5/5` |
 | `enclosures_cases` | 3 | `3/3` | `3/3` | `3/3` | `3/3` | `3/3` |
 | `kicad_electronics` | 2 | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` |
 | `assemblies_enclosure` | 4 | `4/4` | `4/4` | `4/4` | `4/4` | `4/4` |
@@ -161,7 +162,7 @@ On unmodified `main` (`431568dd`), `13 / 30` newly scouted real-world fixtures f
 | `assemblies_aero` | 1 | `1/1` | `1/1` | `1/1` | `1/1` | `1/1` |
 | `assemblies_drone` | 3 | `3/3` | `3/3` | `3/3` | `3/3` | `3/3` |
 | `assemblies_printer` | 2 | `1/2` | `1/2` | `1/2` | `1/2` | `1/2` |
-| `printer_motion` | 4 | `4/4` | `3/4` | `4/4` | `4/4` | `3/4` |
+| `printer_motion` | 4 | `4/4` | `4/4` | `4/4` | `4/4` | `4/4` |
 | `enclosures_industrial` | 4 | `4/4` | `4/4` | `4/4` | `4/4` | `4/4` |
 | `cnc_stages_grippers` | 2 | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` |
 | `assemblies_cnc` | 2 | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` |
@@ -173,7 +174,7 @@ On unmodified `main` (`431568dd`), `13 / 30` newly scouted real-world fixtures f
 | ID | File | Exporter | Unit/AP | Solids | Wave-1 Base (`00a15762`) | Current (S1/S2/S3/S4) | Winner Edit | Cadio Rel Vol Err | OCCT Rel Vol Err | Total Time |
 | --- | --- | --- | --- | ---: | :---: | :---: | --- | ---: | ---: | ---: |
 | `H01` | `01_so101_rotation_pitch.step` | Autodesk ATF v14.4 | `MM/AP214` | 1 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `2.23e-06` | `2.14e-06` | `4.68s` |
-| `H02` | `02_so101_4040_base_mount.step` | Autodesk ATF v13.20 | `MM/AP242` | 1 | `F/F/F/F` | `P/F/P/P` | `-` | `1.56e-05` | `1.62e-05` | `10.85s` |
+| `H02` | `02_so101_4040_base_mount.step` | Autodesk ATF v13.20 | `MM/AP242` | 1 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `1.56e-05` | `1.62e-05` | `15.40s` |
 | `H03` | `03_odri_timing_pulley.step` | SolidWorks 2017 | `MM/AP214` | 1 | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.30e-09` | `1.30e-09` | `5.36s` |
 | `H04` | `04_odri_lower_leg_fork.step` | SolidWorks 2017 | `MM/AP214` | 1 | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.61e-10` | `2.19e-07` | `7.35s` |
 | `H05` | `05_icub_wrist_platform.step` | PTC Creo 2019 | `MM/AP203` | 1 | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `9.07e-07` | `6.63e-07` | `9.62s` |
@@ -211,13 +212,13 @@ On unmodified `main` (`431568dd`), `13 / 30` newly scouted real-world fixtures f
 | `H32` | `32_cam_drone_turntable_18b_asm.step` | FreeCAD | `MM/AP214` | 18 | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.08e-12` | `5.54e-13` | `11.02s` | - |
 | `H33` | `33_marvin_gimbal_44b_sw_in.step` | SolidWorks 2016 | `INCH/AP214` | 44 | `P/P/P/P` | `P/P/P/P` | `through_bore` | `7.34e-08` | `5.70e-13` | `12.00s` | - |
 | `H34` | `34_xlerobot_rgbd_gimbal.step` | Autodesk ATF | `MM/AP214` | 1 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `1.09e-05` | `4.91e-06` | `19.92s` | **FIXED** (Cluster 2: was `>45s` timeout) |
-| `H35` | `35_odyssey_tvc_gimbal_cm.step` | Onshape 1.22 | `CM/AP242` | 1 | `F/F/F/F` | `P/F/P/P` | `-` | `1.20e-05` | `1.24e-05` | `1.20s` | **FIXED S1/S3/S4** (Cluster 1: partial-cylinder hole unwrap); S2 honest refusal |
+| `H35` | `35_odyssey_tvc_gimbal_cm.step` | Onshape 1.22 | `CM/AP242` | 1 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `1.20e-05` | `1.24e-05` | `1.62s` | **FIXED `4/4`** (Cluster 1 + P1B blend tolerance order) |
 | `H36` | `36_drone_propeller_sw_in.step` | SolidWorks 2025 | `INCH/AP203` | 1 | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.84e-07` | `3.23e-07` | `5.87s` | - |
 | `H37` | `37_jxy1_corexy_gantry_37b_asm.step` | SolidCraft | `MM/AP242` | 37 | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.04e-12` | `9.63e-13` | `3.40s` | - |
 | `H38` | `38_rhino_xy_stepper_102b_asm.step` | Autodesk ATF | `MM/AP214` | 102 | `F/F/F/F` | `F/F/F/F` | `-` | `3.29e-06` | `-` | `2.68s` | `101/102` watertight (`H38[0]` fixed); `body[1]` honest source 4-use pinch edge |
 | `H39` | `39_chaos_extruder_top.step` | Autodesk ATF | `MM/AP214` | 1 | `F/F/F/F` | `P/P/P/P` | `through_bore` | `2.61e-09` | `2.68e-10` | `15.32s` | **FIXED** (Cluster 2: was `>45s` timeout on 286 B-splines) |
 | `H40` | `40_foldarap_x_carriage.step` | FreeCAD | `MM/AP214` | 1 | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.52e-11` | `1.94e-11` | `0.59s` | - |
-| `H41` | `41_3dloop_extruder_plate.step` | Autodesk ATF | `MM/AP214` | 1 | `F/F/F/F` | `P/F/P/P` | `-` | `7.25e-07` | `2.75e-06` | `3.79s` | **FIXED S1/S3/S4** (Cluster 1: NURBS sliver lock + voids); S2 honest refusal |
+| `H41` | `41_3dloop_extruder_plate.step` | Autodesk ATF | `MM/AP214` | 1 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `7.25e-07` | `2.75e-06` | `5.70s` | **FIXED `4/4`** (Cluster 1 + P1B cavity-certified outer-shell blend) |
 | `H42` | `42_not618_corexy_duct_mount.step` | Onshape 1.218 | `M/AP242` | 1 | `F/F/F/F` | `P/P/P/P` | `through_bore` | `6.32e-06` | `7.18e-06` | `13.65s` | **FIXED** (Cluster 1: watertight metre-scale spline/cylinder) |
 | `H43` | `43_stepatten_multipcbs_kicad.step` | KiCad | `MM/AP214` | 9 | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `2.02e-10` | `2.02e-10` | `0.79s` | **FIXED** (Cluster 3: 9-solid colliding IDs, now `4/4` with `edge_fillet`) |
 | `H44` | `44_deskhog_bezel_7b_shapr3d.step` | Shapr3D | `MM/AP242` | 7 | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `7.15e-09` | `4.19e-09` | `0.96s` | - |

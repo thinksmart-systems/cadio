@@ -43,11 +43,19 @@ pub(super) struct Sink {
 
 impl Sink {
     pub(super) fn vertex_at(&mut self, point: Point3) -> EntityId {
-        let reach = self.tolerance.linear().max(1e-12);
+        self.vertex_at_tol(point, self.tolerance)
+    }
+
+    pub(super) fn vertex_at_tol(&mut self, point: Point3, hint_tol: Tolerance) -> EntityId {
+        let base_reach = self.tolerance.linear().max(hint_tol.linear()).max(1e-12);
         if let Some(found) = self
             .vertices
             .iter()
-            .find(|vertex| vertex.point.distance(point) <= reach)
+            .filter(|vertex| {
+                let reach = base_reach.max(vertex.tolerance.linear());
+                vertex.point.distance(point) <= reach
+            })
+            .min_by(|a, b| a.point.distance(point).total_cmp(&b.point.distance(point)))
         {
             return found.id;
         }
@@ -55,7 +63,7 @@ impl Sink {
         self.vertices.push(Vertex {
             id,
             point,
-            tolerance: self.tolerance,
+            tolerance: self.tolerance.union(hint_tol),
         });
         id
     }
@@ -68,11 +76,21 @@ impl Sink {
     }
 
     pub(super) fn push_edge(&mut self, curve: CurveDef, ends: [EntityId; 2]) -> EntityId {
+        self.push_edge_tol(curve, ends, self.tolerance)
+    }
+
+    pub(super) fn push_edge_tol(
+        &mut self,
+        curve: CurveDef,
+        ends: [EntityId; 2],
+        edge_tol: Tolerance,
+    ) -> EntityId {
+        let tol = self.tolerance.union(edge_tol);
         let reference = CurveRef(self.curves.len());
         self.curves.push(curve);
         for vid in ends {
             if let Some(v) = self.vertices.iter_mut().find(|v| v.id == vid) {
-                v.tolerance = v.tolerance.union(self.tolerance);
+                v.tolerance = v.tolerance.union(tol);
             }
         }
         let id = self.builder.id();
@@ -80,7 +98,7 @@ impl Sink {
             id,
             curve: reference,
             vertices: ends,
-            tolerance: self.tolerance,
+            tolerance: tol,
         });
         id
     }
@@ -326,6 +344,7 @@ pub(super) fn ruled(
     };
     wind_outward(&mut out);
     crate::pcurve::fill_pcurves(&mut out);
+    grade_blend_tolerance_order(&mut out, &journal);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;

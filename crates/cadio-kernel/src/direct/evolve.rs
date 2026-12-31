@@ -4,23 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadio_model::{
     Body, CurveDef, CurveRef, EntityId, Face, Point3, Sense, SurfaceDef, SurfaceRef, Tolerance,
-    TopologyJournal, Vector3,
+    Vector3,
 };
 
-use crate::blend;
 use crate::error::KernelError;
 use crate::pcurve::fill_pcurves;
-use crate::recognition;
 use crate::surface_eval::SurfaceEval;
 
+use super::Adjacency;
 use super::delete::{
     close_outer_gap, prune_unreferenced_entities, recompute_touched_edges_and_pcurves,
 };
 use super::edge_curves::{recompute_edge_curve, recompute_seam_curve, update_face_domains};
-use super::rounds;
 use super::surface::solve_vertex_intersection;
-use super::validation::{self, validate_body};
-use super::{Adjacency, delete_faces, journal_id_diff, unsupported};
+use super::validation;
 
 /// Compute the signed area of `face`'s outer loop using `vertex_pts` projected onto the face's
 /// outward normal inside the face. Returns `None` for single-edge closed loops.
@@ -521,109 +518,4 @@ fn collapse_short_edge(body: &Body, edge_id: EntityId) -> Result<Body, KernelErr
     }
     recompute_touched_edges_and_pcurves(&mut out, &touched_edges, &affected_faces)?;
     Ok(out)
-}
-
-// -------------------------------------------------------------------------------------------------
-// Recognition-driven fillet preservation
-// -------------------------------------------------------------------------------------------------
-
-/// A recognized fillet that was temporarily removed before a direct or draft edit.
-#[derive(Clone, Debug)]
-pub(crate) struct PreservedFillet {
-    pub radius: f64,
-    pub support_faces: Vec<EntityId>,
-}
-
-/// Recognize fillets whose `support_faces` touch `edited_faces`, temporarily delete them via
-/// [`delete_faces`], and return the defilleted body along with the recorded fillet specs.
-pub(crate) fn prepare_fillet_preserving_edit(
-    body: &Body,
-    edited_faces: &[EntityId],
-    tol: Tolerance,
-) -> Result<(Body, Vec<PreservedFillet>), KernelError> {
-    let edited_set: BTreeSet<EntityId> = edited_faces.iter().copied().collect();
-    let Ok(report) = recognition::recognize_features(body, tol) else {
-        return Ok((body.clone(), Vec::new()));
-    };
-    let mut matching: Vec<_> = report
-        .fillets
-        .into_iter()
-        .filter(|f| {
-            !f.faces.is_empty()
-                && !f.faces.iter().any(|fid| edited_set.contains(fid))
-                && f.support_faces.iter().any(|sf| edited_set.contains(sf))
-        })
-        .collect();
-    if matching.is_empty() {
-        return Ok((body.clone(), Vec::new()));
-    }
-
-    let mut cur = body.clone();
-    let mut preserved = Vec::new();
-    for fillet in matching.drain(..) {
-        // Delete single-face or chain fillet faces one by one if multi-face, or all at once.
-        let deleted = if fillet.faces.len() == 1 {
-            delete_faces(&cur, &fillet.faces)
-        } else {
-            let mut tmp = cur.clone();
-            let mut ok = true;
-            for fid in &fillet.faces {
-                match delete_faces(&tmp, &[*fid]) {
-                    Ok(next) => tmp = next,
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
-                Ok(tmp)
-            } else {
-                delete_faces(&cur, &fillet.faces)
-            }
-        };
-        if let Ok(next) = deleted {
-            cur = next;
-            preserved.push(PreservedFillet {
-                radius: fillet.radius,
-                support_faces: fillet.support_faces,
-            });
-        }
-    }
-    Ok((cur, preserved))
-}
-
-/// Temporary sharp corners are internal to the edit. Only the transition
-/// between the original and the finished body belongs in its journal.
-pub(crate) fn reapply_preserved_fillets(
-    original: &Body,
-    mut cur: Body,
-    preserved: &[PreservedFillet],
-    tol: Tolerance,
-) -> Result<(Body, TopologyJournal), KernelError> {
-    if preserved.is_empty() {
-        let journal = journal_id_diff(original, &cur);
-        return Ok((cur, journal));
-    }
-    let retained = rounds::faces(&cur);
-    for fillet in preserved {
-        let edges: Vec<_> = Adjacency::build(&cur)
-            .edge_faces
-            .into_iter()
-            .filter(|(_, users)| {
-                users.len() == 2 && users.iter().all(|face| fillet.support_faces.contains(face))
-            })
-            .map(|(edge, _)| edge)
-            .collect();
-        if edges.is_empty() {
-            return Err(unsupported(
-                "the edited supports no longer share a fillet edge",
-            ));
-        }
-        cur = blend::fillet_edges(&cur, &edges, fillet.radius, tol)?.body;
-    }
-    rounds::restore(original, &retained, &mut cur)?;
-    validate_body(&cur)?;
-    let journal = journal_id_diff(original, &cur);
-    Ok((cur, journal))
 }

@@ -54,7 +54,7 @@ pub(super) fn point_inside_face_uv(
     tolerance: Tolerance,
 ) -> bool {
     use crate::surface_eval::SurfaceEval;
-    let Some(proj) = surface.closest_point(pt, None, tolerance.linear()) else {
+    let Some(proj) = surface.closest_point(pt, face.domain, tolerance.linear()) else {
         return false;
     };
     let delta = proj.point - pt;
@@ -63,7 +63,7 @@ pub(super) fn point_inside_face_uv(
     } else {
         delta.length()
     };
-    if tan_err > step * 0.25 {
+    if tan_err > (step * 0.25).max(tolerance.linear() * 64.0) {
         return false;
     }
     crate::classify::point_in_face_uv(body, face, (proj.u, proj.v), tolerance)

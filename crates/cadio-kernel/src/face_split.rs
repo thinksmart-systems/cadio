@@ -468,6 +468,10 @@ struct Source {
     /// Whether the loop walks this curve forwards. Only a boundary source states it; a cut is read
     /// in its own direction and the arrangement supplies the rest.
     forward: bool,
+    /// Pre-existing entity tolerance (`edge.tolerance` for boundary coedges, `None` for new cuts).
+    tolerance: Option<Tolerance>,
+    /// Pre-existing endpoint vertex tolerances along `curve` (`[t=0, t=1]`), if any.
+    end_tolerances: [Option<Tolerance>; 2],
     params: Vec<f64>,
 }
 
@@ -529,12 +533,18 @@ fn boundary_sources(
             };
             previous = Some(leaving);
             let closed = curve.is_closed();
+            let end_tolerances = [
+                body.vertex(edge.vertices[0]).map(|v| v.tolerance),
+                body.vertex(edge.vertices[1]).map(|v| v.tolerance),
+            ];
             members.push(sources.len());
             sources.push(Source {
                 curve,
                 pcurve,
                 closed,
                 forward,
+                tolerance: Some(edge.tolerance),
+                end_tolerances,
                 params: Vec::new(),
             });
         }
@@ -555,6 +565,7 @@ fn boundary_sources(
 struct Node {
     uv: Point2,
     point: Point3,
+    tolerance: Option<Tolerance>,
 }
 
 /// The nodes an arrangement is built from, merged so that one surface point is one node.
@@ -565,14 +576,34 @@ struct Nodes {
 
 impl Nodes {
     fn node(&mut self, uv: Point2, point: Point3, chart: &Chart) -> usize {
+        self.node_with_tol(uv, point, None, chart)
+    }
+
+    fn node_with_tol(
+        &mut self,
+        uv: Point2,
+        point: Point3,
+        tol: Option<Tolerance>,
+        chart: &Chart,
+    ) -> usize {
         // shortcut: a scan of the nodes found so far. A face's arrangement is tens of nodes; a
         // face cut into thousands would want the grid back. Upgrade when a face carries thousands.
-        for (index, node) in self.points.iter().enumerate() {
+        for (index, node) in self.points.iter_mut().enumerate() {
             if chart.apart(node.uv, uv) <= NODE_MERGE {
+                node.tolerance = match (node.tolerance, tol) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
                 return index;
             }
         }
-        self.points.push(Node { uv, point });
+        self.points.push(Node {
+            uv,
+            point,
+            tolerance: tol,
+        });
         self.points.len() - 1
     }
 }
@@ -583,6 +614,7 @@ struct Arc {
     to: usize,
     curve: CurveDef,
     pcurve: PCurve,
+    tolerance: Option<Tolerance>,
 }
 
 /// Cut one source at its imprint parameters and add the pieces.
@@ -621,12 +653,27 @@ fn append_arcs(
         if to - from <= 1e-12 {
             continue;
         }
-        let one = nodes.node(
+        let tol_at = |param: f64| -> Option<Tolerance> {
+            if param <= 1e-12 {
+                source.end_tolerances[0].or(source.tolerance)
+            } else if param >= 1.0 - 1e-12 {
+                source.end_tolerances[1].or(source.tolerance)
+            } else {
+                source.tolerance
+            }
+        };
+        let one = nodes.node_with_tol(
             source.pcurve.point_at(from),
             source.curve.point_at(from),
+            tol_at(from),
             chart,
         );
-        let other = nodes.node(source.pcurve.point_at(to), source.curve.point_at(to), chart);
+        let other = nodes.node_with_tol(
+            source.pcurve.point_at(to),
+            source.curve.point_at(to),
+            tol_at(to),
+            chart,
+        );
         if one == other {
             continue;
         }
@@ -646,6 +693,7 @@ fn append_arcs(
             to: other,
             curve,
             pcurve,
+            tolerance: source.tolerance,
         });
     }
     Ok(())
@@ -919,18 +967,37 @@ fn assemble(
     arcs_used.sort_unstable();
     arcs_used.dedup();
 
+    let face_tol = face.tolerance.union(tolerance);
+    let merge_cap = tolerance.linear() * (NODE_MERGE + 1.0);
+    let mut node_tols: BTreeMap<usize, Tolerance> = BTreeMap::new();
     let mut curves: Vec<CurveDef> = Vec::with_capacity(arcs_used.len());
     let mut edges: Vec<Edge> = Vec::with_capacity(arcs_used.len());
     let mut edge_of_arc: BTreeMap<usize, EntityId> = BTreeMap::new();
     for &index in &arcs_used {
         let arc = &arcs[index];
+        let edge_tol = arc.tolerance.map_or(face_tol, |t| t.union(face_tol));
+        for &node_idx in &[arc.from, arc.to] {
+            let base = nodes.points[node_idx]
+                .tolerance
+                .map_or(edge_tol, |t| t.union(edge_tol));
+            let d = crate::validate::distance_to_curve(&arc.curve, nodes.points[node_idx].point);
+            let graded = if d.is_finite() && d > base.linear() && d <= merge_cap {
+                base.with_linear(d * 1.05).unwrap_or(base)
+            } else {
+                base
+            };
+            node_tols
+                .entry(node_idx)
+                .and_modify(|cur| *cur = cur.union(graded))
+                .or_insert(graded);
+        }
         let id = builder.id();
         curves.push(arc.curve.clone());
         edges.push(Edge {
             id,
             curve: CurveRef(curves.len() - 1),
             vertices: [node_ids[&arc.from], node_ids[&arc.to]],
-            tolerance,
+            tolerance: edge_tol,
         });
         edge_of_arc.insert(index, id);
     }
@@ -939,7 +1006,7 @@ fn assemble(
         .map(|(node, id)| Vertex {
             id: *id,
             point: nodes.points[*node].point,
-            tolerance,
+            tolerance: node_tols.get(node).copied().unwrap_or(face_tol),
         })
         .collect();
 
@@ -958,7 +1025,7 @@ fn assemble(
             sense: face.sense,
             loops,
             domain: None,
-            tolerance,
+            tolerance: face_tol,
         });
     }
 

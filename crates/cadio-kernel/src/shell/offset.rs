@@ -45,7 +45,16 @@ pub fn offset_solid(body: &Body, distance: f64, tolerance: Tolerance) -> Result<
         return Ok(out);
     }
 
-    let (out, _) = offset_solid_mapped(body, distance, tolerance)?;
+    let out = match offset_solid_mapped(body, distance, tolerance) {
+        Ok((out, _)) => out,
+        Err(err) => {
+            if distance > 0.0 && is_pure_planar(body) {
+                trim_offset::outward_offset_with_local_trimming(body, distance, tolerance)?
+            } else {
+                return Err(err);
+            }
+        }
+    };
     ensure_positive_offset_volume(&out)?;
     Ok(out)
 }
