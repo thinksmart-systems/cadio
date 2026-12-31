@@ -158,6 +158,61 @@ external tools so the design can still replay without a mesher or solver.
    requires a model of the joints, backlash and controller, plus measurements
    of the assembled arm under the same excitation.
 
+## Dogfooding track: parametric interior layout and Studio RT visualization
+
+Can a person and an agent model a real residential room, iterate on soft
+furnishings and custom millwork, check circulation clearances and door swings
+as design rules, and produce clean Studio RT renders without leaving Cadio for
+Blender? Treat this as a general-purpose visualization and co-editing stress
+test rather than a BIM/DCC pivot: native `RVT`/`IFC` schemas and organic cloth
+or foliage sculpting stay out of scope, and every rendering gap below transfers
+directly to consumer-electronics, lighting, and industrial product design.
+
+Verified code-level gaps blocking closed-room visualization today:
+
+1. **Studio RT material parity (`bvh.rs`, `pathtrace.wgsl`, `pbr.rs`)**:
+   Interactive rasterization already loads external triplanar PBR packs
+   (`view.material` with `pack_dir`), but Studio RT falls back to a flat grey
+   scalar (`[0.62, 0.64, 0.68]`) for `pbr_packs`, lacks custom per-entity
+   RGB/roughness/metallic materials outside the 21 industrial `MaterialPreset`
+   slots, and caps dynamic packs at `256 × 256` (`PBR_TEX_SIZE`) and `10`
+   layers (`PBR_MAX_DYNAMIC_PACKS`), which blurs and exhausts slots across
+   meter-scale surfaces (flooring, wall paint, wood veneer, fabric, stone).
+2. **Emissive materials and scene lighting (`pathtrace.wgsl`, `pathtrace_restir.rs`, `environment.rs`)**:
+   Studio RT lighting currently comes solely from an exterior product-studio
+   dome and softboxes with no `emissive` material term and no scene lights
+   (area, point, spot, or directional sun). A closed room with ceiling and
+   walls blocks the dome, forcing a cutaway ("dollhouse") view until scene
+   lights and emissive fixtures (cove strips, lamps, screens, LEDs) feed
+   ReSTIR DI.
+3. **Configurable camera focal length / FOV (`cadio-viewer/src/camera.rs`)**:
+   `FIELD_OF_VIEW_Y` is hardcoded to `35°`, which frames benchtop parts cleanly
+   but cramps 3–4 m interior perspectives; expose focal-length / FOV presets
+   (e.g., 24 mm wide through 85 mm detail) on `CameraState` and `view.*`.
+4. **Display-only visual reference meshes (`cadio-exchange`, `cadio-app`)**:
+   Session imports currently accept exact CAD/2D formats (`STEP`, `DXF`, `SVG`),
+   leaving no way to place external `.glb` soft-furnishing assets (seating,
+   plants, lamps) or ergonomic/supplier reference meshes (hands, mannequins).
+   Any imported mesh reference must stay explicitly marked `display-only` so
+   B-Rep validation, mass, and boolean contracts remain strict and unpolluted.
+
+Milestones:
+
+1. **Baseline room & layout rules (zero renderer changes).** Model an exact
+   floorplan, custom cabinetry, and swappable `! config` furniture layouts with
+   declared `Clearance` / `Fit` rules (walkways, seating reach, door swings),
+   HLR millwork sheets, and cutaway ("dollhouse") Interactive PBR + Studio RT
+   maquette previews, keeping `.glb` export verified for external fallback.
+2. **Studio RT material & lighting closure.** Wire triplanar `pbr_packs` and
+   custom scalar RGB/roughness/metallic materials into Studio RT, raise
+   texture resolution/slot budgets for meter-scale surfaces, add `emissive`
+   materials plus scene area/point/sun lights through ReSTIR DI, and verify
+   closed-room interior convergence alongside backlit hardware fixtures.
+3. **Camera & display-only reference closure.** Add configurable FOV / focal
+   presets and `display-only` `.glb` reference placement with explicit
+   non-B-Rep refusal bounds on modeling operations, then render and review a
+   full closed-room layout end-to-end inside Cadio.
+
 ## 1. Positioning & Verified Baseline (`2026-12-31`, `main @ df73b957`)
 
 The CAD baseline supports the [mission](vision.md#mission) through a deterministic, inspectable and diffable engineering model.
@@ -252,7 +307,7 @@ To win as the daily-driver open-source mechanical & hardware CAD tool, Cadio mus
 Once Stage 1 closes everyday modeling and fabrication gaps, competition shifts to modeling fluidity, rendering craft, mid-scale assembly reliability, platform reach, extensibility, and human–agent collaboration:
 
 1. **Direct / Synchronous Push-Pull Modeling & Co-Editing**: On-canvas face push/pull, edge fillet/chamfer drag with AST write-back, `Focus | Pro` workspace modes, Canvas-Native Agent Bar with 3D Ghost Preview, direct 3D viewport joint dragging, occurrence-level GPU ID-buffer picking + viewport **Pin-to-Agent** spatial annotations, and atomic multi-view `observe.review_sheet` have shipped (`2026-12-25-deliver-agent-native-direct-ux`, `2026-12-25-deliver-interactive-coediting-loop`, `#356–#360`, `#372–#383`, `#394–#395`). Remaining in this pillar: local blend regeneration after arbitrary direct face replacements.
-2. **Real-Time Viewport Craft, Sketch Inference & Surface Diagnostics**: PBR presets, HDRI studio lighting, soft ground shadows, embedded pure-WGSL OIDN neural denoiser, OpenPBR dielectric/transmission transport (`glass`/`clear_acrylic`), 120 FPS 2-pass screen-space transmission (`#257–#319`), display-only real-time `wgpu` **Zebra reflection stripes** + exact `SurfaceEval` **Curvature Comb** diagnostics (`view.zebra`, `view.curvature_comb`, `2026-12-25-deliver-wave2-engineering-workbenches`, `#405`), and **Focus 2D sketch 8-constraint implicit inference & live snap cues** (`#514`) have shipped. Remaining: sustained 50+-step pure-mouse Focus rework dogfooding.
+2. **Real-Time Viewport Craft, Sketch Inference & Surface Diagnostics**: PBR presets, HDRI studio lighting, soft ground shadows, embedded pure-WGSL OIDN neural denoiser, OpenPBR dielectric/transmission transport (`glass`/`clear_acrylic`), 120 FPS 2-pass screen-space transmission (`#257–#319`), display-only real-time `wgpu` **Zebra reflection stripes** + exact `SurfaceEval` **Curvature Comb** diagnostics (`view.zebra`, `view.curvature_comb`, `2026-12-25-deliver-wave2-engineering-workbenches`, `#405`), and **Focus 2D sketch 8-constraint implicit inference & live snap cues** (`#514`) have shipped. Remaining: sustained 50+-step pure-mouse Focus rework dogfooding, plus Studio RT parity for external triplanar `pbr_packs` and custom per-entity RGB/roughness/metallic materials (with higher texture resolution/slot budgets), `emissive` materials and scene/interior lights feeding ReSTIR DI, configurable camera FOV / focal presets, and optional `display-only` `.glb` visual reference placement (see [parametric interior layout and Studio RT visualization](#dogfooding-track-parametric-interior-layout-and-studio-rt-visualization)).
 3. **Built-In Standard-Parts Library & Custom Feature Ecosystem (Cadio's FeatureScript Equivalent)**: The curated, deterministic `cadio-design::standard` **Standard Parts & Engineering Features** library — ISO metric fasteners, exact `cadio_kernel::thread` helical threads (and cosmetic mode), `cadio_kernel::gear` involute spur/helical gears, rolling bearings, and `2020`/`3030`/`4040` aluminum T-slot extrusions — shipped (`2026-12-25-deliver-wave2-engineering-workbenches`, `#407`), and **Custom Feature Packages** ([`2026-12-30-deliver-custom-feature-packages`](../../openspec/changes/archive/2026-12-30-deliver-custom-feature-packages/proposal.md), `#499`) plus the **7-package open-source `.rs` DSL seed library** (`#513`, [custom-features.md](../custom-features.md): `mounting_gusset`, `snap_fit_hook`, `vent_grille`, `bearing_boss`, `rib_web`, `cable_clip`, `mounting_lug`) and optional zero-import sandboxed `.wasm` compute backend (`wasmi`, `cadio.wasm/finned_heatsink`) share one unified `CustomFeatureSchema`, `doc.register_custom_feature`, Focus Create one-click insert, Adaptive Context Rail `Edit Feature`, and Focus Inspector live parameter editing with bounds validation and undo/redo. Remaining: first-class analytic `Helix` / `CoilSpring` standard/custom feature and expanding the community `.rs` library to 20+ packages.
 4. **Sheet Metal MVP & Workshop Drawing Polish**: Both the **Sheet Metal MVP** (`doc.sheet_base_flange`, `doc.sheet_edge_flange` with K-factor / bend allowance / bend deduction, `doc.sheet_corner_relief`, `observe.sheet_metal`, `cadio-design::sheet_metal`, and layered flat-pattern DXF R12 export via `doc.export_flat_pattern_dxf`, `#403`) and workshop drafting polish (**associative assembly BOM callout balloons** synchronized with `observe.bom` and **orthographic Break Views** preserving true unshortened B-Rep dimensions across the 2D workbench and SVG/PDF/DXF, `#408`) have shipped (`2026-12-25-deliver-wave2-engineering-workbenches`). Remaining: detail/section styling refinement and Stage 3 progressive sheet metal / GD&T expansion. Keep DXF R12/R2010 as the primary 2D exchange target; proprietary DWG remains explicitly out of scope unless backed by an open, clean-provenance specification.
 5. **Mid-Scale Assembly Benchmark Tier (500–2,000+ Components), Coupled Constraints, 3D Sketch & TNP Survival Gate**: Shipped (`2026-12-26-deliver-wave3-scale-constraints-and-3d-sketch`, `#414`, `#415`, `#416`):
@@ -287,6 +342,7 @@ Every cross-crate capability gap maps either to a landed milestone, an active Op
 | **Next-wave P1 (approved)** | **P1A**: First-class analytic `Helix` / `CoilSpring` B-Rep primitive + dirty-body incremental rebuild fast path + 38 mm travel coil-over shock absorber showcase.<br>**P1B**: Remaining kernel tail closures (`H02`/`H35`/`H41` Stage-2 edits, local 3D shell self-intersection recovery, direct face push-pull/replace blend regeneration) + expansion toward a 100-case real-world open-hardware STEP corpus.<br>**P1C**: Heavy 50+-step pure-mouse Focus UI rework & multi-sheet A3 drawing polish (label/balloon collision avoidance) + tri-platform packaging & Windows Authenticode signing readiness. | [open-hardware-step-baseline.md](../evidence/open-hardware-step-baseline.md) · [kernel-roadmap.md](../kernel-roadmap.md#7-verified-progress-snapshot-2026-12-25-main) · Stages 1–2 above |
 | **Next-wave P2 (approved)** | **20+ `.rs` custom feature ecosystem** + **`/app/` URL-open parametric sharing** (and live headless Chrome WebGPU smoke) + **Agent-Bench v2 & `se_10` setup-cylinder fix** + **physical hardware measurement validation** (Month 2 robot joint machining/CMM & Gearbox Milestone 4 mass correlation). | [custom-features.md](../custom-features.md) · [web-app-wasm-bundle.md](../evidence/web-app-wasm-bundle.md) · [agent-bench-30-live-compare-v4.md](../evidence/agent-bench-30-live-compare-v4.md) · [gearbox-blend-lab.md](../evidence/gearbox-blend-lab.md) |
 | **Next-wave P3 (approved)** | **Advanced Sheet Metal** (hems, jogs, lofted bends, forming tools); **Agent-assisted conceptual CAE closed loop** (cantilever beam verification → edit replay → robot arm link trade-offs); **3-axis / indexed `3+2` GRBL / LinuxCNC / Fanuc / Haas CAM post-processors**; plus long-horizon 100k+ distributed assembly streaming, dynamic rigid-body/friction simulation, and full multi-physics CFD/thermal/nonlinear FEA (native proprietary DWG/RVT/IFC remain explicitly out of scope). | [Agent-assisted conceptual CAE](#agent-assisted-conceptual-cae) · Stage 3 above |
+| **Dogfooding candidate (not yet drafted)** | **Parametric interior layout & Studio RT visualization**: Studio RT triplanar `pbr_packs` + custom per-entity RGB/roughness/metallic parity, higher texture resolution/slot budgets, `emissive` materials + scene area/point/sun lights via ReSTIR DI, configurable camera FOV / focal presets, and `display-only` `.glb` visual reference placement (keeping native `RVT`/`IFC` and organic DCC sculpting out of scope). | [interior & Studio RT dogfooding](#dogfooding-track-parametric-interior-layout-and-studio-rt-visualization) · Stage 2 above |
 
 ## 7. Execution Guardrails
 
