@@ -11,7 +11,11 @@ use std::{
 use cadio_viewer::{
     CameraState, EntityId, PickFilter, PickKind, RenderMode, SceneEntity, Viewport,
 };
-use nsh_core::{PointerEvents, element::NativeEvent, prelude::*};
+use nsh_core::{
+    PointerEvents, ResizeMode,
+    element::{ImageSrc, NativeEvent, image},
+    prelude::*,
+};
 use nsh_gpu::{GpuFrame, GpuRenderer, renderer_source};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,8 +43,8 @@ pub(in crate::shell_nsh) mod tag_input;
 use diagnostics::displayed_scene_with_rt;
 use diagnostics::{
     Diagnostics, FrameBudgetRecorder, GPU_DEVICE_OPEN_TIMEOUT, GPU_READY_SAFETY_TIMEOUT,
-    MeshLodKey, geometry_caption, patch_tint, should_activate_software_fallback, software_model,
-    source_tint, viewport_status_caption,
+    MeshLodKey, geometry_caption, patch_tint, should_activate_software_fallback,
+    software_viewport_image, source_tint, viewport_status_caption,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
 
@@ -1285,23 +1289,16 @@ pub(super) fn viewport(
     let rt_caption_state = state.clone();
     let overlay_state = state.clone();
     let under_key_state = state.clone();
+    let software_active = computed(move || fallback.get() && !ready.get());
     let under_key = computed(move || {
-        let tick = changed.get();
+        changed.get();
         let size = bounds.get();
-        let software_active = fallback.get() && !ready.get();
         let wb = under_key_state.borrow();
-        (
-            size,
-            wb.dark,
-            wb.session().view().grid(),
-            wb.sketch_open(),
-            software_active.then(|| (tick, camera_rev.get())),
-        )
+        (size, wb.dark, wb.session().view().grid(), wb.sketch_open())
     });
     let under = canvas(move || {
-        let (size, is_dark, grid_enabled, sketch_open, software_tick) = under_key.get();
+        let (size, is_dark, grid_enabled, sketch_open) = under_key.get();
         let t = crate::theme::tokens(is_dark);
-        let vp = Viewport::new(size[0], size[1]);
         let mut paint = Painter::new();
         if grid_enabled {
             let spacing = 20.;
@@ -1331,23 +1328,6 @@ pub(super) fn viewport(
             }
             paint = paint.stroke();
         }
-        if software_tick.is_some() {
-            let wb = state.borrow();
-            paint = software_model(paint, &wb, vp, is_dark);
-            paint = super::gizmo::paint(paint, &wb);
-            paint = joint_gizmo::paint_software(paint, &wb);
-            paint = direct_gizmo::paint_software(paint, &wb);
-            if size[0] > 0.
-                && size[1] > 0.
-                && !traced_software.replace(true)
-                && std::env::var_os("CADIO_TRACE_VIEW").is_some()
-            {
-                let _ = std::io::Write::write_fmt(
-                    &mut std::io::stderr(),
-                    format_args!("CADIO_VIEWPORT software {}x{}\n", size[0], size[1]),
-                );
-            }
-        }
         paint
     })
     .absolute()
@@ -1356,25 +1336,64 @@ pub(super) fn viewport(
     .right(px(0.))
     .bottom(px(0.))
     .pointer_events(PointerEvents::None);
+    let sw_state = state.clone();
+    let software_src = computed(move || {
+        if !software_active.get() {
+            return ImageSrc::from("");
+        }
+        paint_revision.get();
+        let size = bounds.get();
+        let wb = sw_state.borrow();
+        let Some(img) = software_viewport_image(&wb, size, wb.dark) else {
+            return ImageSrc::from("");
+        };
+        if !traced_software.replace(true) && std::env::var_os("CADIO_TRACE_VIEW").is_some() {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("CADIO_VIEWPORT software {}x{}\n", size[0], size[1]),
+            );
+        }
+        ImageSrc::rgba(img.width, img.height, img.rgba).size(Size::new(px(size[0]), px(size[1])))
+    });
+    let software_layer = image(move || software_src.get())
+        .test_id("viewport:software")
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .object_fit(ResizeMode::Stretch)
+        .pointer_events(PointerEvents::None)
+        .style_when(
+            move || !software_active.get() || software_src.get().is_empty(),
+            |v| v.hidden(),
+        );
     let marker_key_state = overlay_state.clone();
     let marker_key = computed(move || {
         let tick = changed.get();
         let wb = marker_key_state.borrow();
+        let sw_active = software_active.get();
         let has_patch = wb.review().pending.is_some();
         let has_leader = direct_gizmo::has_active_leader(&wb);
         (
-            (has_patch || has_leader).then(|| (tick, camera_rev.get(), bounds.get())),
+            (sw_active || has_patch || has_leader).then(|| (tick, camera_rev.get(), bounds.get())),
+            sw_active,
             marquee.get(),
             wb.dark,
         )
     });
     let marker = canvas(move || {
-        let (overlay_state_key, marquee_rect, is_dark) = marker_key.get();
+        let (overlay_state_key, sw_active, marquee_rect, is_dark) = marker_key.get();
         let mut p = Painter::new();
         if let Some((_, _, [w, h])) = overlay_state_key {
             let wb = overlay_state.borrow();
             let t = crate::theme::tokens(is_dark);
             let vp = Viewport::new(w, h);
+            if sw_active {
+                p = super::gizmo::paint(p, &wb);
+                p = joint_gizmo::paint_software(p, &wb);
+                p = direct_gizmo::paint_software(p, &wb);
+            }
             if let Some(patch) = wb.review().pending.as_ref() {
                 p = p
                     .begin_path()
@@ -1414,6 +1433,7 @@ pub(super) fn viewport(
             p
         }
     })
+    .test_id("viewport:overlay")
     .absolute()
     .left(px(0.))
     .top(px(0.))
@@ -1430,6 +1450,7 @@ pub(super) fn viewport(
         .overflow_hidden()
         .bg(move || color!(colors(), viewport))
         .child(under)
+        .child(software_layer)
         .child(gpu)
         .child(marker)
         .child(joint_tag)

@@ -42,6 +42,8 @@ mod frame;
 #[cfg(feature = "nsh-workbench")]
 mod framing;
 #[cfg(feature = "nsh-workbench")]
+mod software_zbuf;
+#[cfg(feature = "nsh-workbench")]
 mod view;
 
 mod geometry_pixels;

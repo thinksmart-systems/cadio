@@ -571,3 +571,51 @@ test('cloudflare.config.ts routes /app and /app/* through the Worker first', () 
   assert.match(configText, /'\/app'/)
   assert.match(configText, /'\/app\/\*'/)
 })
+
+test('favicon.ico exists with valid 16x16 + 32x32 ICO entries, HTML links it, and Worker serves /favicon.ico 200', async () => {
+  const icoBytes = readFileSync(new URL('../public/favicon.ico', import.meta.url))
+  assert.ok(icoBytes.length > 6 + 32, 'favicon.ico must contain ICO header, directory, and bitmap payloads')
+  assert.equal(icoBytes.readUInt16LE(0), 0, 'ICO reserved header word must be 0')
+  assert.equal(icoBytes.readUInt16LE(2), 1, 'ICO type word must be 1 (icon)')
+  const count = icoBytes.readUInt16LE(4)
+  assert.ok(count >= 2, `expected at least 2 icon sizes (16x16 + 32x32), got ${count}`)
+  const sizes = new Set()
+  for (let i = 0; i < count; i++) {
+    const base = 6 + i * 16
+    const w = icoBytes[base] || 256
+    const h = icoBytes[base + 1] || 256
+    const size = icoBytes.readUInt32LE(base + 8)
+    const offset = icoBytes.readUInt32LE(base + 12)
+    assert.ok(size > 0 && offset + size <= icoBytes.length, `entry ${i} bounds must fit in favicon.ico`)
+    sizes.add(`${w}x${h}`)
+  }
+  assert.ok(sizes.has('16x16') && sizes.has('32x32'), `expected 16x16 and 32x32 entries, got ${[...sizes]}`)
+
+  const rootHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  const appHtml = readFileSync(new URL('../public/app/index.html', import.meta.url), 'utf8')
+  for (const [name, html] of [
+    ['website/index.html', rootHtml],
+    ['website/public/app/index.html', appHtml],
+  ]) {
+    assert.match(html, /<link\s+rel="icon"\s+href="\/favicon\.ico"/, `${name} must link /favicon.ico`)
+    assert.match(html, /<link\s+rel="icon"\s+type="image\/svg\+xml"/, `${name} must include SVG favicon`)
+  }
+
+  await withMockEnv(
+    {
+      assets: {
+        '/favicon.ico': icoBytes,
+      },
+      fetchImpl: async () => {
+        throw new Error('upstream fetch should not be called for /favicon.ico')
+      },
+    },
+    async ({ env, ctx }) => {
+      const res = await worker.fetch(new Request('https://usecad.io/favicon.ico'), env, ctx)
+      assert.equal(res.status, 200)
+      const body = new Uint8Array(await res.arrayBuffer())
+      assert.equal(Buffer.compare(Buffer.from(body), icoBytes), 0)
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    },
+  )
+})
