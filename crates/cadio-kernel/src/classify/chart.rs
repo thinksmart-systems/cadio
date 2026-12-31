@@ -510,7 +510,7 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
                 return None;
             }
             let (lo, hi) = rim.uv_bounds?;
-            let v_mid = 0.5 * (lo.1 + hi.1);
+            let v_mid = lo.1.midpoint(hi.1);
             let tol_v = bound.max(1e-7 * v_mid.abs().max(1.0));
             (hi.1 - lo.1 <= tol_v).then_some(v_mid)
         };
@@ -759,15 +759,16 @@ pub(crate) fn band_senses(body: &Body, face: &Face) -> Option<[Sense; 2]> {
     if face.loops.len() != 2 || face.states_holes() {
         return None;
     }
-    let (Some(_), None) = body.surface(face.surface)?.period() else {
+    let (Some(period), None) = body.surface(face.surface)?.period() else {
         return None;
     };
     let chart = chart_of(body, face, body.tolerance)?;
-    let (low, high) = chart.flat_band_v?;
+    let (low, _) = chart.flat_band_v?;
     let sense = |rim: &Rim| {
         let ((_, a), (_, b)) = rim.uv_bounds?;
-        let lower = a + b < low + high;
-        let forward = rim.uv.last()?.0 > rim.uv.first()?.0;
+        // The band stores the smaller of these two rim midpoints.
+        let lower = a.midpoint(b) == low;
+        let forward = Chart::winding_sign(period, rim)?.is_sign_positive();
         Some(if forward == lower {
             Sense::Forward
         } else {

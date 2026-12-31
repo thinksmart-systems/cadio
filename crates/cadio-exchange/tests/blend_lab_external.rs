@@ -540,10 +540,11 @@ fn a_shared_band_repair_is_reported_once_and_survives_step_transfer() {
 }
 
 #[test]
-fn an_inverted_rim_on_one_side_alone_cannot_turn_its_neighbour() {
+fn only_a_complete_shared_rim_with_two_witnesses_can_be_repaired() {
     let fixture = external_dir().join("unseen_stepped_pocket.step");
     let (part, _) = read_step(&fixture).expect("stepped bore");
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeMap::new();
+    let mut pair = None;
     for (i, face) in part.shells[0].faces.iter().enumerate() {
         if !matches!(
             part.surface(face.surface),
@@ -555,15 +556,43 @@ fn an_inverted_rim_on_one_side_alone_cannot_turn_its_neighbour() {
             let [c] = rim.coedges.as_slice() else {
                 continue;
             };
-            if !seen.insert(c.edge) {
-                let mut damaged = part.clone();
-                damaged.shells[0].faces[i].loops[j].coedges[0].sense = c.sense.flipped();
-                let before = damaged.clone();
-                assert!(cadio_kernel::heal::heal_inverted_band_rims(&mut damaged).is_empty());
-                assert_eq!(damaged, before);
-                return;
+            if let Some(other) = seen.insert(c.edge, (i, j)) {
+                pair = Some([other, (i, j)]);
             }
         }
     }
-    panic!("expected a shared circular boundary");
+    let [a, b] = pair.expect("shared circular boundary");
+    let flip = |body: &mut Body, (i, j): (usize, usize)| {
+        let c = &mut body.shells[0].faces[i].loops[j].coedges[0];
+        c.sense = c.sense.flipped();
+    };
+    let unchanged = |mut body: Body| {
+        let before = body.clone();
+        assert!(cadio_kernel::heal::heal_inverted_band_rims(&mut body).is_empty());
+        assert_eq!(body, before);
+    };
+
+    let mut inverted = part.clone();
+    flip(&mut inverted, a);
+    unchanged(inverted.clone());
+    flip(&mut inverted, b);
+
+    let mut hole = inverted.clone();
+    hole.shells[0].faces[a.0].loops[a.1].internal = true;
+    unchanged(hole);
+
+    let mut open = inverted.clone();
+    open.shells[0].faces.retain(|f| {
+        !matches!(
+            part.surface(f.surface),
+            Some(cadio_model::SurfaceDef::Plane { .. })
+        )
+    });
+    unchanged(open);
+
+    assert_eq!(
+        cadio_kernel::heal::heal_inverted_band_rims(&mut inverted).len(),
+        1
+    );
+    assert_eq!(inverted, part);
 }

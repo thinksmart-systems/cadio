@@ -822,16 +822,16 @@ pub fn heal_inverted_band_rims(body: &mut Body) -> Vec<(EntityId, EntityId)> {
             // must independently select the opposite use of every edge.
             let index = if first != face.sense { 0 } else { 1 };
             let rim = &face.loops[index];
-            let uses = |sense| {
-                rim.coedges
-                    .iter()
-                    .map(|c| (c.edge, c.sense == sense))
-                    .collect::<BTreeSet<_>>()
-            };
-            if let Some(other) = pending.remove(&uses(Sense::Reversed)) {
+            let mut direct = BTreeSet::new();
+            let mut opposite = BTreeSet::new();
+            for c in &rim.coedges {
+                direct.insert((c.edge, c.sense == Sense::Forward));
+                opposite.insert((c.edge, c.sense == Sense::Reversed));
+            }
+            if let Some(other) = pending.remove(&opposite) {
                 pairs.push((other, (i, index)));
             } else {
-                pending.insert(uses(Sense::Forward), (i, index));
+                pending.insert(direct, (i, index));
             }
         }
         if pairs.is_empty() || !super::pcurve_repair::is_closed_shell(shell) {
