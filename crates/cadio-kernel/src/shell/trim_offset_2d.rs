@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use cadio_model::Point2;
 
+use crate::error::KernelError;
 use crate::spatial::orient2d;
 
 /// Compute all surviving positive-area CCW inner offset loops of `points` at inward distance `wall`,
@@ -490,4 +491,52 @@ pub(super) fn ring_self_intersects(poly: &[Point2]) -> bool {
         }
     }
     false
+}
+
+pub(super) fn expand_polygon_per_edge(
+    poly: &[Point2],
+    exts: &[f64],
+    thickness: f64,
+) -> Result<Vec<Point2>, KernelError> {
+    let n = poly.len();
+    if n < 3 || exts.len() != n {
+        return Err(KernelError::Degenerate {
+            what: "mismatched polygon and extension counts",
+        });
+    }
+    if exts.iter().all(|&e| e.abs() <= 1e-12) {
+        return Ok(poly.to_vec());
+    }
+    let mut lines: Vec<(Point2, Point2)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let dir = unit_2d(a, b).ok_or(KernelError::Degenerate {
+            what: "zero-length edge in planar slab",
+        })?;
+        // Outward normal for CCW polygon is `(dir.y, -dir.x)`.
+        let out_n = Point2::new(dir.y, -dir.x);
+        let d = exts[i];
+        lines.push((Point2::new(a.x + out_n.x * d, a.y + out_n.y * d), dir));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let p = intersect_lines_2d(lines[prev].0, lines[prev].1, lines[i].0, lines[i].1)
+            .unwrap_or(lines[i].0);
+        if out
+            .last()
+            .is_none_or(|last: &Point2| last.distance(p) > 1e-9)
+        {
+            out.push(p);
+        }
+    }
+    let cleaned = clean_ring_2d(&out);
+    if cleaned.len() >= 3 && signed_area_2d(&cleaned) > 1e-12 && !ring_self_intersects(&cleaned) {
+        return Ok(cleaned);
+    }
+    let _ = thickness;
+    Err(KernelError::Degenerate {
+        what: "expanded wall slab self-intersected",
+    })
 }

@@ -18,7 +18,8 @@ use cadio_kernel::validate::validate;
 use cadio_kernel::{is_closed, mass, tessellate};
 use cadio_model::commands::ShellParams;
 use cadio_model::{
-    Body, EntityId, Plane, Point2, Point3, Profile, Sense, SurfaceDef, Tolerance, Vector3,
+    Body, EntityId, Plane, Point2, Point3, Profile, Segment, Sense, SurfaceDef, Tolerance, Turn,
+    Vector3,
 };
 
 fn box_from_bounds(x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) -> Body {
@@ -523,6 +524,94 @@ fn shell_refuses_partial_sector_quarter_cylinder_corner_instead_of_adding_360_wa
     assert!(
         shell_faces(&rounded, &[bottom], 3.0, Tolerance::default()).is_err(),
         "partial-sector quarter-cylinder corner must be refused rather than fabricated as 360-deg tube"
+    );
+}
+
+#[test]
+fn shell_stepped_bracket_with_split_rim_cylindrical_boss_opens_cavity_into_boss() {
+    // Regression (Codex P2): bracket with a narrow 4 mm top rib (< 2 * wall = 6 mm, forcing the
+    // 3D local-trimming fallback) AND a wide cylindrical boss (R = 7 mm > wall = 3 mm) whose base
+    // rim consists of two 180-degree semicircular edges (`loop_.coedges.len() == 2`). The deck
+    // wall slab must recognize the split coaxial circular rim as one opening so the cavity rises
+    // cleanly into the boss with no unwanted diaphragm.
+    let base = box_from_bounds(0.0, 40.0, 0.0, 20.0, 0.0, 16.0);
+    let narrow_rib = box_from_bounds(4.0, 8.0, 0.0, 20.0, 16.0, 22.0);
+    let ribbed = combine_bodies(
+        &base,
+        &narrow_rib,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("ribbed base");
+
+    let boss_profile = Profile::from_segments(vec![
+        Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            radius: 7.0,
+            from: Point2::new(7.0, 0.0),
+            to: Point2::new(-7.0, 0.0),
+            turn: Turn::Ccw,
+        },
+        Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            radius: 7.0,
+            from: Point2::new(-7.0, 0.0),
+            to: Point2::new(7.0, 0.0),
+            turn: Turn::Ccw,
+        },
+    ]);
+    let boss = extrude_on(
+        &boss_profile,
+        Plane::new(
+            Point3::new(28.0, 10.0, 21.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        Tolerance::default(),
+    )
+    .expect("split-rim cylindrical boss");
+    let part = combine_bodies(
+        &ribbed,
+        &boss,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("union split-rim boss");
+
+    // Verify the top deck at z=16 indeed carries a 2-edge internal rim loop around the boss.
+    let has_split_boss_loop = part.shells.iter().flat_map(|s| &s.faces).any(|f| {
+        matches!(part.surface(f.surface), Some(SurfaceDef::Plane { origin, .. }) if (origin.z - 16.0).abs() < 1e-4)
+            && f.loops.iter().skip(1).any(|l| l.coedges.len() >= 2)
+    });
+    assert!(
+        has_split_boss_loop,
+        "test fixture must have a split (>= 2 coedge) circular boss rim on the z=16 deck"
+    );
+
+    let bottom = find_plane_face_at(
+        &part,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 10.0, 0.0),
+    );
+    let wall = 3.0;
+    let shelled = shell_faces(&part, &[bottom], wall, Tolerance::default())
+        .expect("shell ribbed bracket with split-rim cylindrical boss");
+
+    // Analytical volume:
+    //   Outer = 40*20*16 + 4*20*6 + PI*7^2*10
+    //   Cavity = base inset (34*14*13) + boss cavity (PI*(7-3)^2 * (23 - 13)) with NO diaphragm!
+    //   (If a 3 mm diaphragm were mistakenly left across z in [13, 16], volume would be +150.8 mm^3
+    //    higher, or +502.7 mm^3 higher if the whole boss stayed solid!)
+    let outer_vol = 40.0 * 20.0 * 16.0 + 4.0 * 20.0 * 6.0 + PI * 49.0 * 10.0;
+    let cavity_vol = 34.0 * 14.0 * 13.0 + PI * 16.0 * 10.0;
+    let expected_vol = outer_vol - cavity_vol;
+    assert_watertight_and_volume(
+        &shelled,
+        expected_vol,
+        0.5,
+        "ribbed bracket with split-rim cylindrical boss (no diaphragm)",
     );
 }
 

@@ -26,10 +26,7 @@ use crate::tessellate::{is_closed, tessellate};
 use crate::validate::validate;
 
 pub(super) use super::trim_offset_2d::erode_profile_trimmed;
-use super::trim_offset_2d::{
-    clean_ring_2d, dilate_polygon_2d, intersect_lines_2d, ring_self_intersects, signed_area_2d,
-    unit_2d,
-};
+use super::trim_offset_2d::{dilate_polygon_2d, expand_polygon_per_edge, signed_area_2d, unit_2d};
 use super::{Adjacency, SolidAssembler, find_face, is_pure_planar};
 
 // -------------------------------------------------------------------------------------------------
@@ -70,6 +67,7 @@ pub(super) fn shell_with_local_trimming(
     //    lie on the same carrier plane (e.g., split decks on either side of a narrow rib) so they
     //    carve cleanly in one cut without coplanar grazing, and subtract each slab per shell.
     let mut planar_groups: Vec<(Point3, Vector3, bool, Vec<Body>)> = Vec::new();
+    let mut seen_cyls: Vec<(Point3, Vector3, f64, Sense, f64, f64)> = Vec::new();
     let mut other_slabs: Vec<(bool, Body)> = Vec::new();
     for face in &faces {
         if open_set.contains(&face.id) {
@@ -103,10 +101,51 @@ pub(super) fn shell_with_local_trimming(
                 axis,
                 radius,
             } => {
-                let slab = build_cylinder_wall_slab(
-                    body, face, *origin, *axis, *radius, open_set, &adj, wall, open_ext, tolerance,
-                )?;
-                other_slabs.push((false, slab));
+                let ax = axis.normalized().ok_or(KernelError::Degenerate {
+                    what: "zero cylinder axis",
+                })?;
+                let (mut cz0, mut cz1) = (f64::INFINITY, f64::NEG_INFINITY);
+                for c in face.loops.iter().flat_map(|l| &l.coedges) {
+                    if let Some(e) = body.edge(c.edge)
+                        && let Some(cv) = body.curve(e.curve)
+                    {
+                        for s in 0..=4 {
+                            let z = (cv.point_at(s as f64 / 4.0) - *origin).dot(ax);
+                            cz0 = cz0.min(z);
+                            cz1 = cz1.max(z);
+                        }
+                    }
+                }
+                let cyl_tol = tolerance.linear().max(1e-5) * 16.0;
+                let dup_cyl = seen_cyls.iter().any(|&(o0, ax0, r0, s0, z0, z1)| {
+                    if s0 != face.sense || (r0 - *radius).abs() > cyl_tol {
+                        return false;
+                    }
+                    let dot = ax.dot(ax0);
+                    if dot.abs() < 1.0 - 1e-6 {
+                        return false;
+                    }
+                    let d_o = *origin - o0;
+                    let perp = d_o - ax0 * d_o.dot(ax0);
+                    if perp.length() > cyl_tol {
+                        return false;
+                    }
+                    let oz = d_o.dot(ax0);
+                    let (a0, a1) = if dot >= 0.0 {
+                        (cz0 + oz, cz1 + oz)
+                    } else {
+                        (-cz1 + oz, -cz0 + oz)
+                    };
+                    (a0 - z0).abs() <= cyl_tol && (a1 - z1).abs() <= cyl_tol
+                });
+                if !dup_cyl {
+                    seen_cyls.push((*origin, ax, *radius, face.sense, cz0, cz1));
+                    let slab = build_cylinder_wall_slab(
+                        body, face, *origin, *axis, *radius, open_set, &adj, wall, open_ext,
+                        tolerance,
+                    )?;
+                    other_slabs.push((false, slab));
+                }
             }
             _ => {
                 return Err(KernelError::unsupported(
@@ -670,18 +709,6 @@ fn build_planar_wall_slabs(
         what: "planar face has no outer loop",
     })?;
 
-    // Collect outer-loop edges in guaranteed CCW order (material on the left) with exact per-edge extensions.
-    let (outer_poly, outer_exts, has_concave_ext) = extract_loop_with_extensions(
-        body, face, outer_loop, origin, outward, right, up, open_set, adj, thickness, open_ext,
-        inward, tolerance,
-    )?;
-
-    // Preserve internal openings appropriately:
-    // - `inward == true`: preserve boss loops (protruding above `face`) eroded inward by
-    //   `thickness` so cavities still enter wide bosses while narrow bosses seal cleanly.
-    // - `inward == false`: preserve through-hole / recessed pocket loops (recessing below `face`)
-    //   eroded inward by `thickness` so wide openings shrink instead of being capped, while
-    //   openings narrower than `2 * thickness` seal naturally.
     let mut holes: Vec<Vec<Segment>> = Vec::new();
     for (li, loop_) in face.loops.iter().enumerate() {
         let is_hole = if face.states_holes() {
@@ -694,8 +721,65 @@ fn build_planar_wall_slabs(
         }
         holes.extend(eroded_internal_opening_holes(
             body, face, loop_, origin, outward, right, up, adj, thickness, inward, tolerance,
-        ));
+        )?);
     }
+
+    // Exact circular cap slab (single or split-arc rim) avoids polygon chord slivers around bosses.
+    if inward && holes.is_empty() && !outer_loop.coedges.is_empty() {
+        let c_tol = tolerance.linear().max(1e-5) * 16.0;
+        let mut cap_circ: Option<(Point3, f64)> = None;
+        let mut span_sum = 0.0_f64;
+        let all_circ = outer_loop.coedges.iter().all(|c| {
+            let Some(e) = body.edge(c.edge) else {
+                return false;
+            };
+            let Some(CurveDef::Circle {
+                centre,
+                radius,
+                span,
+                ..
+            }) = body.curve(e.curve)
+            else {
+                return false;
+            };
+            match cap_circ {
+                Some((c0, r0))
+                    if c0.distance(*centre) <= c_tol && (r0 - *radius).abs() <= c_tol =>
+                {
+                    span_sum += span.abs();
+                    true
+                }
+                None => {
+                    cap_circ = Some((*centre, *radius));
+                    span_sum += span.abs();
+                    true
+                }
+                _ => false,
+            }
+        });
+        if all_circ
+            && let Some((centre, radius)) = cap_circ
+            && (span_sum - std::f64::consts::TAU).abs() <= 1e-3
+        {
+            let pad = (thickness * 0.05).min(0.1);
+            let half = 0.5 * (thickness + pad);
+            let plane = Plane::new(centre + outward * (0.5 * (pad - thickness)), outward, right);
+            let slab = extrude_on(
+                &Profile::circle(radius + pad),
+                plane,
+                Limit::offset(half),
+                Limit::offset(half),
+                tolerance,
+            )?;
+            return Ok((false, vec![slab]));
+        }
+    }
+
+    // Collect outer-loop edges in guaranteed CCW order (material on the left) with exact per-edge extensions.
+    let (outer_poly, outer_exts, has_concave_ext) = extract_loop_with_extensions(
+        body, face, outer_loop, origin, outward, right, up, open_set, adj, thickness, open_ext,
+        inward, tolerance,
+    )?;
 
     // For outward slabs, overlap `body` inward by a small `eps` so every sequential `Union` has
     // genuine 3D volumetric overlap instead of zero-thickness coplanar grazing.
@@ -948,56 +1032,6 @@ fn edge_extension_distance(
     Ok((ext, inward))
 }
 
-fn expand_polygon_per_edge(
-    poly: &[Point2],
-    exts: &[f64],
-    thickness: f64,
-) -> Result<Vec<Point2>, KernelError> {
-    let n = poly.len();
-    if n < 3 || exts.len() != n {
-        return Err(KernelError::Degenerate {
-            what: "mismatched polygon and extension counts",
-        });
-    }
-    if exts.iter().all(|&e| e.abs() <= 1e-12) {
-        return Ok(poly.to_vec());
-    }
-    let mut lines: Vec<(Point2, Point2)> = Vec::with_capacity(n);
-    for i in 0..n {
-        let a = poly[i];
-        let b = poly[(i + 1) % n];
-        let dir = unit_2d(a, b).ok_or(KernelError::Degenerate {
-            what: "zero-length edge in planar slab",
-        })?;
-        // Outward normal for CCW polygon is `(dir.y, -dir.x)`.
-        let out_n = Point2::new(dir.y, -dir.x);
-        let d = exts[i];
-        lines.push((Point2::new(a.x + out_n.x * d, a.y + out_n.y * d), dir));
-    }
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let prev = (i + n - 1) % n;
-        let p = intersect_lines_2d(lines[prev].0, lines[prev].1, lines[i].0, lines[i].1)
-            .unwrap_or(lines[i].0);
-        if out
-            .last()
-            .is_none_or(|last: &Point2| last.distance(p) > 1e-9)
-        {
-            out.push(p);
-        }
-    }
-    let cleaned = clean_ring_2d(&out);
-    if cleaned.len() >= 3 && signed_area_2d(&cleaned) > 1e-12 && !ring_self_intersects(&cleaned) {
-        return Ok(cleaned);
-    }
-    // If asymmetric extensions locally folded a concave step inside `face`, fall back to uniform
-    // conservative expansion of `face`'s outer bbox on concave directions via simple clipping.
-    let _ = thickness;
-    Err(KernelError::Degenerate {
-        what: "expanded wall slab self-intersected",
-    })
-}
-
 /// Return CW inward-eroded opening loop(s) in `face`'s 2D basis for an internal loop:
 /// - When `inward == true`: keeps protruding boss rims (`+outward`) so cavities enter wide bosses.
 /// - When `inward == false`: keeps recessed through-hole / pocket rims (`-outward`) so outward
@@ -1015,10 +1049,13 @@ fn eroded_internal_opening_holes(
     wall: f64,
     inward: bool,
     tolerance: Tolerance,
-) -> Vec<Vec<Segment>> {
+) -> Result<Vec<Vec<Segment>>, KernelError> {
     let mut matches_kind = false;
-    let mut single_cyl: Option<(Point3, Vector3, f64)> = None;
+    let mut common_cyl: Option<(Point3, Vector3, f64)> = None;
+    let mut all_cyl = !loop_.coedges.is_empty();
+    let mut cyl_span_sum = 0.0_f64;
     let sign_check = if inward { 1.0 } else { -1.0 };
+    let z_tol = tolerance.linear().max(1e-5) * 16.0;
     for coedge in &loop_.coedges {
         let Some(nid) = adj
             .edge_faces
@@ -1026,20 +1063,20 @@ fn eroded_internal_opening_holes(
             .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
             .copied()
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(nface) = find_face(body, nid) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(nsurf) = body.surface(nface.surface) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(edge) = body.edge(coedge.edge) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        if body.curve(edge.curve).is_none() {
-            return Vec::new();
-        }
+        let Some(curve) = body.curve(edge.curve) else {
+            return Ok(Vec::new());
+        };
         let has_expected_side = nface.loops.iter().flat_map(|l| &l.coedges).any(|c| {
             body.edge(c.edge).is_some_and(|e| {
                 e.vertices.iter().any(|&v| {
@@ -1050,42 +1087,65 @@ fn eroded_internal_opening_holes(
             })
         });
         if !has_expected_side {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         matches_kind = true;
-        if let SurfaceDef::Cylinder {
-            origin: co,
-            axis,
-            radius,
-        } = *nsurf
-            && loop_.coedges.len() == 1
+        if let (
+            SurfaceDef::Cylinder {
+                origin: co,
+                axis,
+                radius,
+            },
+            CurveDef::Circle { span, .. },
+        ) = (nsurf, curve)
             && ((inward && nface.sense == Sense::Forward)
                 || (!inward && nface.sense == Sense::Reversed))
+            && let Some(ax) = axis.normalized()
         {
-            single_cyl = Some((co, axis, radius));
+            if let Some((co0, ax0, r0)) = common_cyl {
+                let d_orig = *co - co0;
+                let perp = d_orig - ax0 * d_orig.dot(ax0);
+                if (*radius - r0).abs() <= z_tol
+                    && ax.dot(ax0).abs() >= 1.0 - 1e-6
+                    && perp.length() <= z_tol
+                {
+                    cyl_span_sum += span.abs();
+                } else {
+                    all_cyl = false;
+                }
+            } else {
+                common_cyl = Some((*co, ax, *radius));
+                cyl_span_sum += span.abs();
+            }
+        } else {
+            all_cyl = false;
         }
     }
     if !matches_kind {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    if let Some((co, _axis, radius)) = single_cyl {
+    if all_cyl
+        && let Some((co, _axis, radius)) = common_cyl
+        && (cyl_span_sum - std::f64::consts::TAU).abs() <= 1e-3
+    {
         let inner_r = radius - wall;
         if inner_r <= tolerance.linear() * 10.0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let d = co - origin;
         let cx = d.dot(right);
         let cy = d.dot(up);
         let start = Point2::new(cx + inner_r, cy);
-        return vec![vec![Segment::Arc {
+        return Ok(vec![vec![Segment::Arc {
             centre: Point2::new(cx, cy),
             radius: inner_r,
             from: start,
             to: start,
             turn: Turn::Cw,
-        }]];
+        }]]);
     }
-    // General planar internal opening: collect 2D polygon and erode inward by `wall`.
+    // General planar internal opening (straight and/or circular arc segments): sample into a 2D
+    // polygon and erode inward by `wall`.
     let project = |p: Point3| {
         let d = p - origin;
         Point2::new(d.dot(right), d.dot(up))
@@ -1093,21 +1153,36 @@ fn eroded_internal_opening_holes(
     let mut pts = Vec::new();
     for coedge in &loop_.coedges {
         let Some(edge) = body.edge(coedge.edge) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let Some(curve) = body.curve(edge.curve) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let p = curve.point_at(if coedge.sense == Sense::Forward {
-            0.0
-        } else {
-            1.0
-        });
-        pts.push(project(p));
+        let forward = coedge.sense == Sense::Forward;
+        match curve {
+            CurveDef::Line { .. } => {
+                let p = curve.point_at(if forward { 0.0 } else { 1.0 });
+                pts.push(project(p));
+            }
+            CurveDef::Circle { span, .. } => {
+                let steps = ((span.abs() / 0.15).ceil() as usize).clamp(8, 64);
+                for s in 0..steps {
+                    let t = s as f64 / steps as f64;
+                    let u = if forward { t } else { 1.0 - t };
+                    pts.push(project(curve.point_at(u)));
+                }
+            }
+            _ => {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    "internal opening loop requires line or circular arc edges",
+                ));
+            }
+        }
     }
     let sagitta = (wall * 1e-3).max(tolerance.linear());
     let Some(eroded_loops) = erode_profile_trimmed(&pts, wall, sagitta) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out_holes = Vec::with_capacity(eroded_loops.len());
     for mut eroded in eroded_loops {
@@ -1123,7 +1198,7 @@ fn eroded_internal_opening_holes(
             .collect();
         out_holes.push(segs);
     }
-    out_holes
+    Ok(out_holes)
 }
 
 /// Check that `face` (together with any co-axial sibling cylinder faces of the same radius,
@@ -1302,8 +1377,10 @@ fn build_cylinder_wall_slab(
         if let Some(nid) = neighbor {
             let extra = if open_set.contains(&nid) {
                 open_ext
-            } else {
-                // Extend slightly at concave rims where material continues axially.
+            } else if face.sense == Sense::Reversed {
+                // Extend internal bore sleeves at concave rims where material continues axially.
+                // External bosses omit this extension because the adjacent deck slab already
+                // carves `z_min - wall .. z_min` with the matching `radius - wall` opening.
                 let is_concave = find_face(body, nid)
                     .and_then(|nf| body.surface(nf.surface).map(|ns| (nf, ns)))
                     .is_some_and(|(nf, ns)| {
@@ -1315,6 +1392,8 @@ fn build_cylinder_wall_slab(
                         }
                     });
                 if is_concave { wall } else { 0.0 }
+            } else {
+                0.0
             };
             if at_lo {
                 ext_lo = ext_lo.max(extra);
@@ -1326,7 +1405,13 @@ fn build_cylinder_wall_slab(
     }
 
     let z0 = z_min - ext_lo;
-    let z1 = z_max + ext_hi;
+    let z1 = z_max
+        + ext_hi
+        + if face.sense == Sense::Forward {
+            (wall * 0.05).min(0.1)
+        } else {
+            0.0
+        };
     let z_mid = 0.5 * (z0 + z1);
     let half = 0.5 * (z1 - z0);
     let (right, _) = CurveDef::basis(ax);
