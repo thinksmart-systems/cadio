@@ -1846,6 +1846,13 @@ class NativeCadioEvalRunner:
             item_bad_checks: list[str] = []
             item_errors: list[str] = []
             item_has_non_error_failure = False
+            item_had_redline = False
+
+            def add_item_redline(code: str) -> None:
+                nonlocal item_had_redline
+                item_had_redline = True
+                add_redline(code)
+
             for tr in trials:
                 total_turns += _non_negative_int(tr.get("turns"))
                 total_tokens += _non_negative_int(tr.get("tokens"))
@@ -1864,11 +1871,11 @@ class NativeCadioEvalRunner:
                 is_crash = status in ("subprocess_error", "setup_error")
 
                 if tr.get("false_pass") is True:
-                    add_redline(default_geom_code)
+                    add_item_redline(default_geom_code)
                 if is_timed_out:
-                    add_redline("process_hang")
+                    add_item_redline("process_hang")
                 if is_crash:
-                    add_redline("process_crash")
+                    add_item_redline("process_crash")
 
                 step_keys = [k for k in checks if k == "independent_readback" or k.startswith("step_")]
                 reopen_keys = [k for k in checks if k == "reopen_survival" or k.startswith("reopened_")]
@@ -1900,28 +1907,28 @@ class NativeCadioEvalRunner:
                     trial_geom_redlined = False
                     if is_step_group:
                         if false_checks or tr.get("reopen_survived") is False or tr.get("independent_readback_ok") is False:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                             trial_geom_redlined = True
                     else:
                         if non_step_false or tr.get("reopen_survived") is False:
-                            add_redline("geometry_corruption")
+                            add_item_redline("geometry_corruption")
                             trial_geom_redlined = True
                         elif step_false or tr.get("independent_readback_ok") is False:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                             trial_geom_redlined = True
 
                     if not (is_timed_out or is_crash) and not trial_geom_redlined:
                         step_missing = [k for k in missing_check_keys if k in step_keys]
                         non_step_missing = [k for k in missing_check_keys if k not in step_keys]
                         if step_missing and not non_step_missing:
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                         elif (
                             missing_check_keys
                             or tr.get("missing_check") is True
                             or status in ("failed", "unverified", "false_pass")
                             or (tr.get("passed") is False and status != "draft")
                         ):
-                            add_redline(default_geom_code)
+                            add_item_redline(default_geom_code)
                 else:
                     # Live LLM mode: an LLM modeling mistake (live checks failed) counts against
                     # the pass-rate allowance rather than kernel corruption, unless save/reopen
@@ -1933,17 +1940,18 @@ class NativeCadioEvalRunner:
                     )
                     if live_all_passed:
                         if tr.get("independent_readback_ok") is False or any(checks[k] is False for k in step_keys):
-                            add_redline("step_corruption")
+                            add_item_redline("step_corruption")
                         if tr.get("reopen_survived") is False or any(checks[k] is False for k in reopen_keys):
-                            add_redline(default_geom_code)
+                            add_item_redline(default_geom_code)
                     elif is_step_group and tr.get("independent_readback_ok") is False and (not live_keys or step_io_failed):
-                        add_redline("step_corruption")
+                        add_item_redline("step_corruption")
 
             if not any_pass or (is_offline and item_bad_checks):
                 if item_bad_checks:
                     failed_ids.append(f"{item['id']}({','.join(item_bad_checks[:4])})")
                 else:
                     failed_ids.append(item["id"])
+            if not any_pass or (is_offline and item_bad_checks) or item_had_redline:
                 failed_cases.append(
                     {
                         "id": item["id"],

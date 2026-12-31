@@ -1618,6 +1618,79 @@ raise SystemExit(1)
             "Mixed modeling trial + 429 trial within one case must NEVER trigger fallback",
         )
 
+        # Crash-then-pass case (trial 1 genuine MCP crash, trial 2 passed) alongside a 429-failed case
+        # in the same slice -> crash contributor MUST enter failed_cases and block fallback!
+        crash_then_pass_bench = {
+            "ok": True,
+            "cost_usd": 0.1,
+            "latency_ms": 200,
+            "budget_exhausted": False,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": "crash_then_pass_case",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "subprocess_error",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": "cadio MCP server exited unexpectedly (SIGSEGV)",
+                                "checks": {},
+                            },
+                            {
+                                "status": "passed",
+                                "passed": True,
+                                "timed_out": False,
+                                "error": None,
+                                "checks": {"volume": True},
+                            },
+                        ],
+                    },
+                    {
+                        "id": "quota_bad_case",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "subprocess_error",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": err_text,
+                                "checks": {},
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
+        ctp_sliced = runner._slice_agent_bench(task_def, crash_then_pass_bench)
+        self.assertEqual(ctp_sliced["status"], "fail")
+        self.assertEqual({c["id"] for c in ctp_sliced["failed_cases"]}, {"crash_then_pass_case", "quota_bad_case"})
+        ctp_receipt = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=[
+                (
+                    {**t, **ctp_sliced}
+                    if t["id"] == "c3-agent-bench-new-part"
+                    else {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0}
+                )
+                for t in scorecard_mod.EVAL_CATALOG
+            ],
+            eval_mode="live",
+        )
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(receipt=ctp_receipt, stderr="", stdout=""),
+            "Genuine MCP crash-then-pass case alongside a 429 case must NEVER trigger fallback",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
