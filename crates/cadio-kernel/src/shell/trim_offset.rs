@@ -666,25 +666,25 @@ fn build_planar_wall_slabs(
         inward, tolerance,
     )?;
 
-    // Preserve any internal boss loop (concave rim where material protrudes above `face`) eroded
-    // inward by `thickness` so cavities still enter wide bosses while narrow bosses seal cleanly.
+    // Preserve internal openings appropriately:
+    // - `inward == true`: preserve boss loops (protruding above `face`) eroded inward by
+    //   `thickness` so cavities still enter wide bosses while narrow bosses seal cleanly.
+    // - `inward == false`: preserve through-hole / recessed pocket loops (recessing below `face`)
+    //   eroded inward by `thickness` so wide openings shrink instead of being capped, while
+    //   openings narrower than `2 * thickness` seal naturally.
     let mut holes: Vec<Vec<Segment>> = Vec::new();
-    if inward {
-        for (li, loop_) in face.loops.iter().enumerate() {
-            let is_hole = if face.states_holes() {
-                loop_.internal
-            } else {
-                li > 0
-            };
-            if !is_hole {
-                continue;
-            }
-            if let Some(boss_hole) = eroded_internal_boss_hole(
-                body, face, loop_, origin, outward, right, up, adj, thickness, tolerance,
-            ) {
-                holes.push(boss_hole);
-            }
+    for (li, loop_) in face.loops.iter().enumerate() {
+        let is_hole = if face.states_holes() {
+            loop_.internal
+        } else {
+            li > 0
+        };
+        if !is_hole {
+            continue;
         }
+        holes.extend(eroded_internal_opening_holes(
+            body, face, loop_, origin, outward, right, up, adj, thickness, inward, tolerance,
+        ));
     }
 
     // For outward slabs, overlap `body` inward by a small `eps` so every sequential `Union` has
@@ -857,16 +857,14 @@ fn extract_loop_with_extensions(
     let _ = tolerance;
     let poly: Vec<Point2> = raw_segs.iter().map(|s| s.0).collect();
     let mut has_concave_ext = false;
-    let exts: Vec<f64> = raw_segs
-        .iter()
-        .map(|s| {
-            let (ext, is_concave) = edge_extension_distance(
-                body, face.id, s.4, outward, s.2, s.3, open_set, thickness, open_ext, inward,
-            );
-            has_concave_ext |= is_concave;
-            ext
-        })
-        .collect();
+    let mut exts: Vec<f64> = Vec::with_capacity(raw_segs.len());
+    for s in &raw_segs {
+        let (ext, is_concave) = edge_extension_distance(
+            body, face.id, s.4, outward, s.2, s.3, open_set, thickness, open_ext, inward,
+        )?;
+        has_concave_ext |= is_concave;
+        exts.push(ext);
+    }
     Ok((poly, exts, has_concave_ext))
 }
 
@@ -882,26 +880,26 @@ fn edge_extension_distance(
     thickness: f64,
     open_ext: f64,
     inward: bool,
-) -> (f64, bool) {
+) -> Result<(f64, bool), KernelError> {
     let Some(nid) = neighbor_id else {
-        return (0.0, false);
+        return Ok((0.0, false));
     };
     if inward && open_set.contains(&nid) {
-        return (open_ext, false);
+        return Ok((open_ext, false));
     }
     let Some(nface) = find_face(body, nid) else {
-        return (0.0, false);
+        return Ok((0.0, false));
     };
     let Some(nsurf) = body.surface(nface.surface) else {
-        return (0.0, false);
+        return Ok((0.0, false));
     };
     let mid = p0.midpoint(p1);
     let n_other = super::surface_normal_at(nsurf, nface.sense, mid);
     let Some(n_other) = n_other.normalized() else {
-        return (0.0, false);
+        return Ok((0.0, false));
     };
     let Some(edge_dir) = (p1 - p0).normalized() else {
-        return (0.0, false);
+        return Ok((0.0, false));
     };
     // Outward-from-face vector lying in `face`'s plane (for CCW winding around `face_outward`).
     let out_in_plane = edge_dir.cross(face_outward);
@@ -911,23 +909,33 @@ fn edge_extension_distance(
         if !inward && side < -1e-6 {
             // Extend outward slab slightly across concave edges into the interior of `body`
             // so complement subtraction never grazes coplanar concave floor/wall faces.
-            return ((thickness * 0.02).min(0.05), false);
+            return Ok(((thickness * 0.02).min(0.05), false));
         }
-        return (0.0, false);
+        return Ok((0.0, false));
     }
     let cos_a = face_outward.dot(n_other).clamp(-1.0, 1.0);
+    // An extruded square-ended wall slab extended by `thickness * (1 - cos_a) / sin_a` stays
+    // strictly inside the adjacent offset half-space iff `cos_a >= 0` (dihedral >= 90 deg,
+    // `ext <= thickness`). Refuse acute mitered corners (`cos_a < 0`) explicitly instead of
+    // silently clamping or overhanging past the neighboring offset plane.
+    if cos_a < -1e-4 {
+        return Err(KernelError::unsupported(
+            Capability::Boolean(BooleanOperation::Removal),
+            "acute mitered dihedral angle (< 90 deg) is outside local slab trimming closure",
+        ));
+    }
     // At a 90° inward concave corner, both incident faces cover the exact same miter square
     // (`wall x wall`). Assigning the miter square to only one face (`face_id < nid`) eliminates
     // redundant coplanar-grazing subtractions while covering the exact same corner volume.
     if inward && cos_a.abs() <= 1e-4 && face_id > nid {
-        return (0.0, false);
+        return Ok((0.0, false));
     }
     let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
     if sin_a <= 1e-6 {
-        return (thickness, inward);
+        return Ok((0.0, false));
     }
-    let ext = (thickness * (1.0 - cos_a) / sin_a).clamp(0.0, thickness * 4.0);
-    (ext, inward)
+    let ext = thickness * (1.0 - cos_a) / sin_a;
+    Ok((ext, inward))
 }
 
 fn expand_polygon_per_edge(
@@ -980,10 +988,12 @@ fn expand_polygon_per_edge(
     })
 }
 
-/// If `loop_` is an internal boss loop (concave edges protruding outward from `face`), return
-/// an inward-eroded hole loop (CW in `face`'s basis) so the slab leaves an opening into the boss.
+/// Return CW inward-eroded opening loop(s) in `face`'s 2D basis for an internal loop:
+/// - When `inward == true`: keeps protruding boss rims (`+outward`) so cavities enter wide bosses.
+/// - When `inward == false`: keeps recessed through-hole / pocket rims (`-outward`) so outward
+///   slabs shrink wide openings instead of sealing them shut.
 #[allow(clippy::too_many_arguments)]
-fn eroded_internal_boss_hole(
+fn eroded_internal_opening_holes(
     body: &Body,
     face: &Face,
     loop_: &Loop,
@@ -993,77 +1003,91 @@ fn eroded_internal_boss_hole(
     up: Vector3,
     adj: &Adjacency,
     wall: f64,
+    inward: bool,
     tolerance: Tolerance,
-) -> Option<Vec<Segment>> {
-    // Check whether all neighbors across `loop_` protrude outward (boss, not hole/pocket).
-    let mut is_boss = false;
+) -> Vec<Vec<Segment>> {
+    let mut matches_kind = false;
     let mut single_cyl: Option<(Point3, Vector3, f64)> = None;
+    let sign_check = if inward { 1.0 } else { -1.0 };
     for coedge in &loop_.coedges {
-        let nid = adj
+        let Some(nid) = adj
             .edge_faces
             .get(&coedge.edge)
             .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
-            .copied()?;
-        let nface = find_face(body, nid)?;
-        let nsurf = body.surface(nface.surface)?;
-        let edge = body.edge(coedge.edge)?;
-        let curve = body.curve(edge.curve)?;
-        // Check a point slightly inside the neighbor face: for a boss it lies above `face` (+outward).
-        let mid = curve.point_at(0.5);
-        let has_above = nface.loops.iter().flat_map(|l| &l.coedges).any(|c| {
+            .copied()
+        else {
+            return Vec::new();
+        };
+        let Some(nface) = find_face(body, nid) else {
+            return Vec::new();
+        };
+        let Some(nsurf) = body.surface(nface.surface) else {
+            return Vec::new();
+        };
+        let Some(edge) = body.edge(coedge.edge) else {
+            return Vec::new();
+        };
+        if body.curve(edge.curve).is_none() {
+            return Vec::new();
+        }
+        let has_expected_side = nface.loops.iter().flat_map(|l| &l.coedges).any(|c| {
             body.edge(c.edge).is_some_and(|e| {
                 e.vertices.iter().any(|&v| {
                     body.vertex(v).is_some_and(|vp| {
-                        (vp.point - origin).dot(outward) > tolerance.linear() * 10.0
+                        (vp.point - origin).dot(outward) * sign_check > tolerance.linear() * 10.0
                     })
                 })
             })
         });
-        if !has_above {
-            return None;
+        if !has_expected_side {
+            return Vec::new();
         }
-        is_boss = true;
+        matches_kind = true;
         if let SurfaceDef::Cylinder {
             origin: co,
             axis,
             radius,
         } = *nsurf
-            && nface.sense == Sense::Forward
             && loop_.coedges.len() == 1
+            && ((inward && nface.sense == Sense::Forward)
+                || (!inward && nface.sense == Sense::Reversed))
         {
-            let _ = mid;
             single_cyl = Some((co, axis, radius));
         }
     }
-    if !is_boss {
-        return None;
+    if !matches_kind {
+        return Vec::new();
     }
     if let Some((co, _axis, radius)) = single_cyl {
         let inner_r = radius - wall;
         if inner_r <= tolerance.linear() * 10.0 {
-            return None;
+            return Vec::new();
         }
         let d = co - origin;
         let cx = d.dot(right);
         let cy = d.dot(up);
         let start = Point2::new(cx + inner_r, cy);
-        return Some(vec![Segment::Arc {
+        return vec![vec![Segment::Arc {
             centre: Point2::new(cx, cy),
             radius: inner_r,
             from: start,
             to: start,
             turn: Turn::Cw,
-        }]);
+        }]];
     }
-    // General planar boss loop: collect 2D polygon and erode inward by `wall`.
+    // General planar internal opening: collect 2D polygon and erode inward by `wall`.
     let project = |p: Point3| {
         let d = p - origin;
         Point2::new(d.dot(right), d.dot(up))
     };
     let mut pts = Vec::new();
     for coedge in &loop_.coedges {
-        let edge = body.edge(coedge.edge)?;
-        let curve = body.curve(edge.curve)?;
+        let Some(edge) = body.edge(coedge.edge) else {
+            return Vec::new();
+        };
+        let Some(curve) = body.curve(edge.curve) else {
+            return Vec::new();
+        };
         let p = curve.point_at(if coedge.sense == Sense::Forward {
             0.0
         } else {
@@ -1072,20 +1096,24 @@ fn eroded_internal_boss_hole(
         pts.push(project(p));
     }
     let sagitta = (wall * 1e-3).max(tolerance.linear());
-    let mut eroded = erode_profile_trimmed(&pts, wall, sagitta)?
-        .into_iter()
-        .next()?;
-    // Hole loops in `Profile::with_holes` run CW (negative signed area).
-    if signed_area_2d(&eroded) > 0.0 {
-        eroded.reverse();
+    let Some(eroded_loops) = erode_profile_trimmed(&pts, wall, sagitta) else {
+        return Vec::new();
+    };
+    let mut out_holes = Vec::with_capacity(eroded_loops.len());
+    for mut eroded in eroded_loops {
+        // Hole loops in `Profile::with_holes` run CW (negative signed area).
+        if signed_area_2d(&eroded) > 0.0 {
+            eroded.reverse();
+        }
+        let segs: Vec<Segment> = (0..eroded.len())
+            .map(|i| Segment::Line {
+                from: eroded[i],
+                to: eroded[(i + 1) % eroded.len()],
+            })
+            .collect();
+        out_holes.push(segs);
     }
-    let segs: Vec<Segment> = (0..eroded.len())
-        .map(|i| Segment::Line {
-            from: eroded[i],
-            to: eroded[(i + 1) % eroded.len()],
-        })
-        .collect();
-    Some(segs)
+    out_holes
 }
 
 #[allow(clippy::too_many_arguments)]

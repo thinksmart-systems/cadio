@@ -401,6 +401,86 @@ fn shell_stepped_bracket_with_offcenter_bore_seam_beyond_cavity() {
 }
 
 #[test]
+fn outward_offset_preserves_wide_through_hole_while_trimming_narrow_groove() {
+    // Regression (Codex P2): planar solid with both a narrow 3 mm groove (fills flush at d=2.0)
+    // AND a wide 8 x 10 mm rectangular through-hole well clear of the groove. Outward local
+    // trimming must preserve the internal hole loop in the top/bottom outward slabs so the hole
+    // shrinks to 4 x 6 mm instead of being capped shut.
+    let block = box_from_bounds(0.0, 30.0, 0.0, 20.0, 0.0, 12.0);
+    let groove = box_from_bounds(6.5, 9.5, -1.0, 21.0, 8.0, 14.0);
+    let hole = box_from_bounds(18.0, 26.0, 5.0, 15.0, -1.0, 14.0);
+    let grooved = combine_bodies(
+        &block,
+        &groove,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut narrow groove");
+    let grooved_holed = combine_bodies(
+        &grooved,
+        &hole,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut wide rectangular through-hole");
+
+    let expanded = offset_solid(&grooved_holed, 2.0, Tolerance::default())
+        .expect("outward offset trims groove and shrinks wide hole");
+    // Outer envelope [-2, 32] x [-2, 22] x [-2, 14] = 13_056 minus shrunk through-hole
+    // [20, 24] x [7, 13] x [-2, 14] = 4 * 6 * 16 = 384 -> 12_672 mm^3.
+    let expected_vol = 34.0 * 24.0 * 16.0 - 4.0 * 6.0 * 16.0;
+    assert_watertight_and_volume(
+        &expanded,
+        expected_vol,
+        1e-2,
+        "outward offset narrow groove + shrunk wide through-hole",
+    );
+}
+
+#[test]
+fn outward_offset_refuses_acute_wedge_miter_instead_of_silently_clipping() {
+    // Regression (Codex P2): a convex 20-degree acute wedge requires miter extension
+    // `d / tan(10 deg) ~= 5.6713 * d` (and square-ended extruded slabs cannot represent acute
+    // `< 90 deg` convex miters without overhanging or clipping). Outward local trimming must
+    // refuse explicitly rather than silently clamping the miter and returning altered geometry.
+    let angle = 20.0_f64.to_radians();
+    let h = 12.0_f64;
+    let tip_x = 30.0 + h / angle.tan();
+    let wedge_profile = Profile::polyline(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(tip_x, 0.0),
+        Point2::new(30.0, h),
+        Point2::new(0.0, h),
+    ])
+    .expect("20-deg wedge profile");
+    let wedge = extrude_on(
+        &wedge_profile,
+        Plane::new(
+            Point3::new(0.0, 10.0, 0.0),
+            Vector3::new(0.0, -1.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        Tolerance::default(),
+    )
+    .expect("extrude 20-deg wedge");
+    let groove = box_from_bounds(13.5, 16.5, -1.0, 21.0, 8.0, 14.0);
+    let grooved_wedge = combine_bodies(
+        &wedge,
+        &groove,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut groove in 20-deg wedge");
+
+    assert!(
+        offset_solid(&grooved_wedge, 2.0, Tolerance::default()).is_err(),
+        "acute 20-degree convex wedge must be explicitly refused rather than silently clipped"
+    );
+}
+
+#[test]
 fn shell_honestly_refuses_macroscopic_wall_collapse_and_curvature_collapse() {
     // 1. Macroscopic wall-through-wall collapse: 10x10x10 box with wall = 6.0 mm (> 5.0 mm half-width).
     let small_box = box_from_bounds(0.0, 10.0, 0.0, 10.0, 0.0, 10.0);
