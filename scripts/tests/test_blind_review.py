@@ -724,7 +724,7 @@ class BlindReviewEngineATests(unittest.TestCase):
                 self.assertNotEqual(dis_env.returncode, 0)
                 self.assertEqual(len(seen), 1)
 
-                # 6. Non-flagship --fallback-model rejected upfront before any aP call.
+                # 6. Explicit non-flagship --fallback-model rejected upfront before any aP call.
                 seen.clear()
                 for bad_model in ("gemini-3.8-flash", "gpt-6.2-sol", "deepseek/deepseek-v4-pro"):
                     res = _run_cli([
@@ -735,6 +735,38 @@ class BlindReviewEngineATests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn("not in the flagship reviewer allowlist", res.stderr)
                 self.assertEqual(len(seen), 0)
+
+                # 6b. Replacement allowlist excluding default fallback (gemini-4-neon) marks automatic fallback
+                # ineligible instead of aborting valid primary reviews, and still refuses fallback on quota hit.
+                replaced_allowlist = [
+                    {"id": "gpt-5.4", "family": "openai"},
+                    {"id": "claude-opus-4-6", "family": "anthropic"},
+                ]
+                dry_replaced = br.run_blind_review(
+                    repo=str(repo), base="main", head="feat/volume-guard",
+                    builder_model="deepseek/deepseek-v4.1-flash",
+                    allowlist=replaced_allowlist,
+                    dry_run=True,
+                    env=_clean_env(),
+                )
+                self.assertTrue(dry_replaced["ok"])
+                self.assertEqual(dry_replaced["llmfs"]["account"], "chatgpt-main")
+                self.assertEqual(dry_replaced["llmfs"]["model"], "gpt-5.4")
+                self.assertFalse(dry_replaced["llmfs"]["fallback"]["eligible"])
+                self.assertIn("not in the flagship reviewer allowlist", dry_replaced["llmfs"]["fallback"]["reason"])
+
+                seen.clear()
+                state.update({"behavior": "rate_limit", "clone_err": None, "forbid_fallback": True})
+                with self.assertRaisesRegex(RuntimeError, "refused fail-closed.*not in the flagship reviewer allowlist"):
+                    br.run_blind_review(
+                        repo=str(repo), base="main", head="feat/volume-guard",
+                        builder_model="deepseek/deepseek-v4.1-flash",
+                        allowlist=replaced_allowlist,
+                        ap_socket=sock_path,
+                        env=_clean_env(),
+                    )
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(seen[0]["account"], "chatgpt-main")
 
                 # 7. Custom heterogeneous fallback for Gemini builder (openrouter-main/anthropic/claude-opus-4-6).
                 seen.clear()

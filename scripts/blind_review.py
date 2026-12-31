@@ -940,9 +940,12 @@ def _resolve_fallback_plan(
     if raw_account == "":
         return {"configured": False, "eligible": False, "reason": "fallback disabled"}
 
+    has_explicit_model = isinstance(fallback_model, str) and bool(fallback_model.strip())
+    env_fallback_model = (env.get("CADIO_BLIND_REVIEW_FALLBACK_MODEL") or "").strip()
+    is_automatic_fallback = raw_account is None and not has_explicit_model and not env_fallback_model
+
     resolved_account = raw_account
     if resolved_account is None:
-        has_explicit_model = isinstance(fallback_model, str) and bool(fallback_model.strip())
         # Default quota-only fallback: chatgpt-main (openai) -> vertex-main (gemini-4-neon@medium).
         if primary_account != DEFAULT_PRIMARY_ACCOUNT or primary_family != "openai":
             if has_explicit_model:
@@ -953,12 +956,10 @@ def _resolve_fallback_plan(
         resolved_account = DEFAULT_FALLBACK_ACCOUNT
 
     safe_account = llmfs_bridge.assert_safe_ap_walk_component("fallback-account", resolved_account)
-    if isinstance(fallback_model, str) and fallback_model.strip():
+    if has_explicit_model:
         raw_model = fallback_model.strip()
     else:
-        raw_model = (env.get("CADIO_BLIND_REVIEW_FALLBACK_MODEL") or "").strip() or DEFAULT_MODEL_BY_ACCOUNT.get(
-            safe_account, ""
-        )
+        raw_model = env_fallback_model or DEFAULT_MODEL_BY_ACCOUNT.get(safe_account, "")
 
     if not raw_model:
         raise ValueError(f'--fallback-model is required for custom --fallback-account "{safe_account}"')
@@ -972,8 +973,10 @@ def _resolve_fallback_plan(
     resolved_effort = resolve_llmfs_reasoning_effort(raw_model, raw_effort)
     policy = validate_reviewer_policy(builder_model, raw_model, allowlist=allowlist)
 
-    # Non-flagship fallback models are always forbidden upfront (no downgrade allowed).
-    if not policy["reviewer_flagship"]:
+    # Explicitly configured non-flagship fallback models fail closed upfront (no downgrade allowed).
+    # Automatic default fallback excluded by a replacement allowlist is marked ineligible so valid
+    # primary reviews still run, while quota fallback still fails closed without calling it.
+    if not policy["reviewer_flagship"] and not is_automatic_fallback:
         raise ValueError(f'invalid fallback reviewer "{raw_model}": {"; ".join(policy["errors"])}')
 
     if safe_account == primary_account and llmfs_model == primary_model:
