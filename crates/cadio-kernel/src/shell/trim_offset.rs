@@ -399,12 +399,22 @@ fn validate_trim_candidates(
                     });
                 }
             }
-            Some(SurfaceDef::Cylinder { radius, .. }) => {
+            Some(SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius,
+            }) => {
                 let new_r = *radius + face.sense.sign() * signed_offset;
                 if !new_r.is_finite() || new_r <= min_r {
                     return Err(KernelError::Degenerate {
                         what: "cylinder offset collapses radius to zero or negative",
                     });
+                }
+                if !cylinder_is_full_revolution(body, face, *origin, *axis, *radius, tolerance) {
+                    return Err(KernelError::unsupported(
+                        Capability::Boolean(BooleanOperation::Removal),
+                        "partial-sector cylindrical face is outside 3D local slab trimming closure",
+                    ));
                 }
             }
             _ => {
@@ -1114,6 +1124,122 @@ fn eroded_internal_opening_holes(
         out_holes.push(segs);
     }
     out_holes
+}
+
+/// Check that `face` (together with any co-axial sibling cylinder faces of the same radius,
+/// sense, and axial span) forms a complete 360-degree revolution with clean circular rims at both
+/// ends — rejecting partial-sector cylinders (e.g. quarter-cylinder rounded corners) so we never
+/// fabricate an annular 360-degree internal wall.
+fn cylinder_is_full_revolution(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+    tolerance: Tolerance,
+) -> bool {
+    let Some(ax) = axis.normalized() else {
+        return false;
+    };
+    let z_tol = tolerance.linear().max(1e-5) * 16.0;
+    let face_z_span = |f: &Face| -> Option<(f64, f64)> {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for c in f.loops.iter().flat_map(|l| &l.coedges) {
+            let e = body.edge(c.edge)?;
+            let cv = body.curve(e.curve)?;
+            for s in 0..=4 {
+                let z = (cv.point_at(s as f64 / 4.0) - origin).dot(ax);
+                lo = lo.min(z);
+                hi = hi.max(z);
+            }
+        }
+        (lo.is_finite() && hi.is_finite() && hi - lo > tolerance.linear()).then_some((lo, hi))
+    };
+    let Some((z_min, z_max)) = face_z_span(face) else {
+        return false;
+    };
+
+    let mut lo_span = 0.0_f64;
+    let mut hi_span = 0.0_f64;
+    let mut seen_edges: BTreeSet<u64> = BTreeSet::new();
+    for other in body.shells.iter().flat_map(|s| &s.faces) {
+        let Some(SurfaceDef::Cylinder {
+            origin: o2,
+            axis: a2,
+            radius: r2,
+        }) = body.surface(other.surface)
+        else {
+            continue;
+        };
+        if (r2 - radius).abs() > z_tol {
+            continue;
+        }
+        let Some(ax2) = a2.normalized() else {
+            continue;
+        };
+        let dot = ax.dot(ax2);
+        if dot.abs() < 1.0 - 1e-6 {
+            continue;
+        }
+        // Check co-axiality and matching radial side.
+        let d_orig = *o2 - origin;
+        let perp = d_orig - ax * d_orig.dot(ax);
+        if perp.length() > z_tol {
+            continue;
+        }
+        if other.sense != face.sense {
+            continue;
+        }
+        let Some((oz0, oz1)) = face_z_span(other) else {
+            continue;
+        };
+        if (oz0 - z_min).abs() > z_tol || (oz1 - z_max).abs() > z_tol {
+            continue;
+        }
+        for c in other.loops.iter().flat_map(|l| &l.coedges) {
+            if !seen_edges.insert(c.edge.value()) {
+                continue;
+            }
+            let Some(e) = body.edge(c.edge) else {
+                return false;
+            };
+            let Some(cv) = body.curve(e.curve) else {
+                return false;
+            };
+            match cv {
+                CurveDef::Circle {
+                    centre,
+                    normal,
+                    radius: cr,
+                    span,
+                    ..
+                } => {
+                    let cn = normal.normalized().unwrap_or(*normal);
+                    if cn.dot(ax).abs() < 1.0 - 1e-5 || (cr - radius).abs() > z_tol {
+                        return false;
+                    }
+                    let zc = (*centre - origin).dot(ax);
+                    if (zc - z_min).abs() <= z_tol {
+                        lo_span += span.abs();
+                    } else if (zc - z_max).abs() <= z_tol {
+                        hi_span += span.abs();
+                    } else {
+                        return false;
+                    }
+                }
+                CurveDef::Line { direction, .. } => {
+                    let ld = direction.normalized().unwrap_or(*direction);
+                    if ld.dot(ax).abs() < 1.0 - 1e-5 {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    let tau = std::f64::consts::TAU;
+    (lo_span - tau).abs() <= 1e-3 && (hi_span - tau).abs() <= 1e-3
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -481,6 +481,52 @@ fn outward_offset_refuses_acute_wedge_miter_instead_of_silently_clipping() {
 }
 
 #[test]
+fn shell_refuses_partial_sector_quarter_cylinder_corner_instead_of_adding_360_wall() {
+    // Regression (Codex P2): a bracket with a narrow 4 mm top rib (< 2 * wall = 6 mm, forcing the
+    // 3D local-trimming fallback) AND a 90-degree quarter-cylinder rounded exterior corner
+    // (R = 6 mm > wall = 3 mm, so curvature does not collapse). Local slab trimming must
+    // explicitly refuse the partial-sector cylinder rather than subtracting a full 360-degree tube
+    // that leaves phantom internal walls.
+    let base = box_from_bounds(0.0, 40.0, 0.0, 20.0, 0.0, 20.0);
+    let narrow_rib = box_from_bounds(16.0, 20.0, 0.0, 20.0, 20.0, 26.0);
+    let bracket = combine_bodies(
+        &base,
+        &narrow_rib,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("ribbed bracket");
+    let corner_edge = bracket
+        .edges
+        .iter()
+        .find(|e| {
+            let (Some(a), Some(b)) = (bracket.vertex(e.vertices[0]), bracket.vertex(e.vertices[1]))
+            else {
+                return false;
+            };
+            (a.point.x - 40.0).abs() < 1e-4
+                && (b.point.x - 40.0).abs() < 1e-4
+                && a.point.y.abs() < 1e-4
+                && b.point.y.abs() < 1e-4
+                && (a.point.z - b.point.z).abs() > 15.0
+        })
+        .expect("far vertical corner edge")
+        .id;
+    let rounded = fillet_edges(&bracket, &[corner_edge], 6.0, Tolerance::default())
+        .expect("fillet quarter-cylinder corner")
+        .body;
+    let bottom = find_plane_face_at(
+        &rounded,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 10.0, 0.0),
+    );
+    assert!(
+        shell_faces(&rounded, &[bottom], 3.0, Tolerance::default()).is_err(),
+        "partial-sector quarter-cylinder corner must be refused rather than fabricated as 360-deg tube"
+    );
+}
+
+#[test]
 fn shell_honestly_refuses_macroscopic_wall_collapse_and_curvature_collapse() {
     // 1. Macroscopic wall-through-wall collapse: 10x10x10 box with wall = 6.0 mm (> 5.0 mm half-width).
     let small_box = box_from_bounds(0.0, 10.0, 0.0, 10.0, 0.0, 10.0);
