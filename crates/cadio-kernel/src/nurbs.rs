@@ -134,6 +134,39 @@ pub fn evaluate(surface: &NurbsSurface, u: f64, v: f64) -> (Point3, Vector3, Vec
     (place, partial(along_u), partial(along_v))
 }
 
+pub(crate) fn projection_stations(low: f64, high: f64) -> [f64; 9] {
+    std::array::from_fn(|i| {
+        if i == 8 {
+            high
+        } else {
+            low + (high - low) * (i as f64 / 8.)
+        }
+    })
+}
+
+/// Each collapsed boundary represents one point. Keep it available
+/// for exact hits, without spending the whole Newton budget on copies
+/// of the same singular station. Preserve distinct sheets elsewhere.
+pub(crate) fn projection_grid<'a>(
+    surface: &NurbsSurface,
+    us: &'a [f64],
+    vs: &'a [f64],
+) -> impl Iterator<Item = (f64, f64)> + 'a {
+    let (u_bounds, v_bounds) = surface.domain();
+    let poles = |along_u, bounds: [f64; 2]| {
+        [0, 1].map(|side| region::collapsed(surface, along_u, side).then_some(bounds[side]))
+    };
+    let u_poles = poles(false, u_bounds);
+    let v_poles = poles(true, v_bounds);
+    us.iter().enumerate().flat_map(move |(i, &u)| {
+        vs.iter().enumerate().filter_map(move |(j, &v)| {
+            let repeated =
+                j > 0 && u_poles.contains(&Some(u)) || i > 0 && v_poles.contains(&Some(v));
+            (!repeated).then_some((u, v))
+        })
+    })
+}
+
 /// The parameter a point sits at on the surface, when one lands within `tolerance` of it.
 ///
 /// Point inversion uses Newton iteration on the surface's own partial
@@ -163,12 +196,9 @@ pub fn invert(surface: &NurbsSurface, point: Point3, tolerance: f64) -> Option<(
                     best: &mut Option<(f64, f64, f64)>|
      -> Option<(f64, f64)> {
         let mut seeds: Vec<(f64, f64, f64)> = Vec::with_capacity(us.len() * vs.len());
-        for &u in us {
-            for &v in vs {
-                let at = evaluate_point(surface, u, v);
-                let d = Vector3::from(at) - target;
-                seeds.push((d.dot(d), u, v));
-            }
+        for (u, v) in projection_grid(surface, us, vs) {
+            let d = evaluate_point(surface, u, v) - point;
+            seeds.push((d.dot(d), u, v));
         }
         seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (dist_sq, u, v) in seeds.into_iter().take(max_seeds) {
@@ -199,13 +229,8 @@ pub fn invert(surface: &NurbsSurface, point: Point3, tolerance: f64) -> Option<(
             .map(|(_, u, v)| (u, v))
     };
 
-    let mut fast_u = [0.0; 9];
-    let mut fast_v = [0.0; 9];
-    for i in 0..=8 {
-        let f = i as f64 / 8.0;
-        fast_u[i] = u_low + (u_high - u_low) * f;
-        fast_v[i] = v_low + (v_high - v_low) * f;
-    }
+    let fast_u = projection_stations(u_low, u_high);
+    let fast_v = projection_stations(v_low, v_high);
     if let Some(found) = try_grid(&fast_u, &fast_v, 4, &mut best) {
         return Some(found);
     }
@@ -217,9 +242,7 @@ pub fn invert(surface: &NurbsSurface, point: Point3, tolerance: f64) -> Option<(
     }
     let stations = |[lo, hi]: [f64; 2], span_list: Vec<(f64, f64)>| -> Vec<f64> {
         let mut pts = Vec::with_capacity(span_list.len().min(64) + 10);
-        for i in 0..=8 {
-            pts.push(lo + (hi - lo) * (i as f64 / 8.0));
-        }
+        pts.extend(projection_stations(lo, hi));
         if span_list.len() <= 32 {
             for (a, b) in span_list {
                 pts.push(a);

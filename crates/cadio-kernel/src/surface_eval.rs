@@ -1329,15 +1329,15 @@ fn project_spline(
         return None;
     }
     let target = Vector3::from(point);
-    const STEPS: usize = 8;
-    let mut seeds: Vec<(f64, f64, f64)> = Vec::with_capacity((STEPS + 1) * (STEPS + 1));
-    for i in 0..=STEPS {
-        for j in 0..=STEPS {
-            let u = u_low + (u_high - u_low) * i as f64 / STEPS as f64;
-            let v = v_low + (v_high - v_low) * j as f64 / STEPS as f64;
-            let at = crate::nurbs::evaluate_point(surface, u, v);
-            seeds.push(((Vector3::from(at) - target).length(), u, v));
-        }
+    let us = crate::nurbs::projection_stations(u_low, u_high);
+    let vs = crate::nurbs::projection_stations(v_low, v_high);
+    let mut seeds = Vec::with_capacity(us.len() * vs.len());
+    for (u, v) in crate::nurbs::projection_grid(surface, &us, &vs) {
+        seeds.push((
+            crate::nurbs::evaluate_point(surface, u, v).distance(point),
+            u,
+            v,
+        ));
     }
     seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
     let hit_tol = 1e-12 * (1.0 + target.length());
