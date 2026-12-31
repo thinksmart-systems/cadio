@@ -380,6 +380,32 @@ impl PolarDisk {
         })
     }
 
+    /// The first control row beside a clamped pole gives the radial
+    /// tangent directions. A common tangent plane makes the singularity
+    /// a property of the chart alone, without a tip to preserve.
+    pub fn has_tangent_plane(&self, surface: &NurbsSurface, tolerance: f64) -> bool {
+        let net = &surface.control;
+        let (nu, nv) = (net.len(), net[0].len());
+        let (count, depth) = if self.along_u { (nu, nv) } else { (nv, nu) };
+        let ray = |i: usize| {
+            let at = |offset: usize| {
+                let j = if self.span > 0. {
+                    offset
+                } else {
+                    depth - 1 - offset
+                };
+                if self.along_u { net[i][j] } else { net[j][i] }
+            };
+            at(1) - at(0)
+        };
+        let first = ray(0);
+        let normal = (1..count)
+            .map(|i| first.cross(ray(i)))
+            .max_by(|a, b| a.dot(*a).total_cmp(&b.dot(*b)))
+            .and_then(|n| n.normalized());
+        normal.is_some_and(|n| (0..count).all(|i| n.dot(ray(i)).abs() <= tolerance))
+    }
+
     fn interpolate(&self, at: f64, reverse: bool) -> f64 {
         let axes = |(u, s)| if reverse { (s, u) } else { (u, s) };
         // At a station use the stored value exactly, including at the

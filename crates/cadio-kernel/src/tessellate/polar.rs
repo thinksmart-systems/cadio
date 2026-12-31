@@ -28,11 +28,13 @@ pub(super) fn trimmed_disk(
     if signed_parameter_area(&disk) <= 0. {
         return None;
     }
-    // Only rays from the pole follow constant longitudes and preserve
-    // creases. A trim through or beside the pole needs its own centre.
+    // Keep a physical tip and its crease rays when the rim surrounds
+    // it. A smooth pole near a trim would give a fan of thin triangles.
     let steps = super::patch_steps(surface, tolerance);
-    let pole = Point3::new(0., 0., 0.);
-    let corners = super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(pole))
+    let tip =
+        (!chart.has_tangent_plane(surface, tolerance.linear())).then_some(Point3::new(0., 0., 0.));
+    let corners = tip
+        .and_then(|p| super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(p)))
         .or_else(|| ring_fill(&disk, RingRows::Chordal(steps)))?;
     let lift = |p: Point3| {
         originals

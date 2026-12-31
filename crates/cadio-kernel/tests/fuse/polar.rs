@@ -66,6 +66,15 @@ fn polar_lens_matches_two_spherical_caps_in_both_orders() {
             validate(&lens).unwrap();
             let dv = mass::try_volume(&lens).unwrap() - volume;
             let da = mass::try_area(&lens).unwrap() - area;
+            // A fan centred on a smooth pole just inside the trim
+            // can be closed and still overestimate the cap's area.
+            let mesh = tessellate(&lens, lens.tolerance).unwrap();
+            assert!(is_closed(&mesh));
+            let measured: f64 = mesh
+                .iter()
+                .map(|t| (t.b - t.a).cross(t.c - t.a).length() * 0.5)
+                .sum();
+            assert!((measured / area - 1.).abs() < 0.002, "{measured} vs {area}");
             assert!(
                 dv.abs() <= 1e-6 && da.abs() <= 1e-6,
                 "d={d}, errors {dv}, {da}"
