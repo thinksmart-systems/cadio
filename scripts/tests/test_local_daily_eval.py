@@ -1008,6 +1008,111 @@ raise SystemExit(1)
             "preflight:credit_exhausted:balance=0.0",
         )
 
+    def test_post_run_ap_no_access_fails_closed_without_confirmed_quota_cooldown(self) -> None:
+        future_unix = 4_100_000_000
+        # 1. Active auth_failed cooldown + primary returns `aP error: no_access` -> MUST fail closed!
+        h_auth = self._setup_harness(
+            alan_account_list_json=[
+                {
+                    "id": "chatgpt-main",
+                    "provider": "chatgpt",
+                    "credential": "configured",
+                    "cooldown": {"kind": "auth_failed", "reason": "stream_error:authentication", "until_unix": future_unix},
+                    "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+                },
+                {
+                    "id": "vertex-main",
+                    "provider": "google_gemini_generate_content",
+                    "credential": "configured",
+                    "cooldown": None,
+                    "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+                },
+            ],
+            scorecard_behavior={
+                "mode": "quota_then_pass",
+                "primary_account": "chatgpt-main",
+                "quota_error": "HTTP Error 502: Bad Gateway (Alan /mnt/llm invocation error: aP error: no_access)",
+            },
+        )
+        with mock.patch.object(lde, "resolve_host_target_triple", return_value="aarch64-apple-darwin"):
+            rc, summary = lde.run_local_daily_eval(
+                repo="thinksmart-systems/cadio",
+                repo_dir=h_auth["repo"],
+                account="chatgpt-main",
+                model="gpt-6.3-astra",
+                reasoning_effort="",
+                state_dir=h_auth["state_dir"],
+                base_env=h_auth["env"],
+            )
+        self.assertEqual(rc, 1)
+        self.assertFalse(summary["fallback_used"])
+        self.assertIsNone(summary["fallback_reason"])
+        self.assertEqual(len([e for e in self._read_logs(h_auth["log_file"]) if e["tool"] == "scorecard"]), 1)
+
+        # 2. Disabled account (cooldown=null) + primary returns `aP error: no_access` -> MUST fail closed!
+        h_disabled = self._setup_harness(
+            alan_account_list_json=[
+                {
+                    "id": "chatgpt-main",
+                    "provider": "chatgpt",
+                    "credential": "configured",
+                    "cooldown": None,
+                    "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+                },
+            ],
+            scorecard_behavior={
+                "mode": "quota_then_pass",
+                "primary_account": "chatgpt-main",
+                "quota_error": "HTTP Error 502: Bad Gateway (Alan /mnt/llm invocation error: aP error: no_access)",
+            },
+        )
+        with mock.patch.object(lde, "resolve_host_target_triple", return_value="aarch64-apple-darwin"):
+            rc2, summary2 = lde.run_local_daily_eval(
+                repo="thinksmart-systems/cadio",
+                repo_dir=h_disabled["repo"],
+                account="chatgpt-main",
+                model="gpt-6.3-astra",
+                reasoning_effort="",
+                state_dir=h_disabled["state_dir"],
+                base_env=h_disabled["env"],
+            )
+        self.assertEqual(rc2, 1)
+        self.assertFalse(summary2["fallback_used"])
+        self.assertEqual(len([e for e in self._read_logs(h_disabled["log_file"]) if e["tool"] == "scorecard"]), 1)
+
+        # 3. Primary starts healthy, hits rate_limited mid-run (returning aP no_access), and postflight
+        #    affirmatively confirms rate_limited cooldown -> cleanly falls back to vertex-main!
+        h_mid = self._setup_harness(
+            scorecard_behavior={
+                "mode": "quota_then_pass",
+                "primary_account": "chatgpt-main",
+                "quota_error": "HTTP Error 502: Bad Gateway (Alan /mnt/llm invocation error: aP error: no_access)",
+            },
+        )
+        preflight_calls = {"n": 0}
+        def fake_preflight(account: str, *, env: dict[str, str], now_unix: float | None = None) -> str | None:
+            preflight_calls["n"] += 1
+            if preflight_calls["n"] == 1:
+                return None  # Healthy before primary run
+            return f"preflight:cooldown:rate_limited:until_unix={future_unix}"
+
+        with mock.patch.object(lde, "resolve_host_target_triple", return_value="aarch64-apple-darwin"):
+            with mock.patch.object(lde, "detect_primary_account_preflight_fallback_reason", side_effect=fake_preflight):
+                rc3, summary3 = lde.run_local_daily_eval(
+                    repo="thinksmart-systems/cadio",
+                    repo_dir=h_mid["repo"],
+                    account="chatgpt-main",
+                    model="gpt-6.3-astra",
+                    reasoning_effort="",
+                    state_dir=h_mid["state_dir"],
+                    base_env=h_mid["env"],
+                )
+        self.assertEqual(rc3, 0)
+        self.assertTrue(summary3["fallback_used"])
+        self.assertEqual(summary3["fallback_reason"], f"preflight:cooldown:rate_limited:until_unix={future_unix}")
+        self.assertEqual(summary3["account"], "vertex-main")
+        self.assertEqual(len([e for e in self._read_logs(h_mid["log_file"]) if e["tool"] == "scorecard"]), 2)
+
     def test_genuine_geometry_redline_never_falls_back_even_with_noisy_stderr(self) -> None:
         h = self._setup_harness(
             scorecard_behavior={"mode": "geometry_redline", "noisy_stderr": True},
@@ -1243,7 +1348,7 @@ raise SystemExit(1)
                 stderr="Alan /mnt/llm invocation error: aP error: no_access",
                 stdout="",
             ),
-            "account_unavailable",
+            "ap_no_access",
         )
         self.assertEqual(
             lde.classify_quota_fallback_reason(
@@ -1319,7 +1424,7 @@ raise SystemExit(1)
                 stderr="",
                 stdout="",
             ),
-            "account_unavailable",
+            "ap_no_access",
         )
         # Aggregated slice string without structured failed_cases MUST fail closed (could mask mixed failure)!
         self.assertIsNone(
