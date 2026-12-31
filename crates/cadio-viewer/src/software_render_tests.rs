@@ -533,3 +533,91 @@ fn transparent_background_and_see_through_preserve_straight_alpha() {
         "translucent center pixel over transparent background must carry partial alpha, got {center:?}"
     );
 }
+
+#[test]
+fn see_through_is_invariant_to_scene_entity_order_and_orders_near_over_far() {
+    let mut near = unit_box_entity(Vec3::new(-5.0, -3.0, -5.0), Vec3::new(5.0, -2.0, 5.0));
+    near.id = EntityId::new("near_red");
+    near.edges.clear();
+    let mut far = unit_box_entity(Vec3::new(-5.0, 3.0, -5.0), Vec3::new(5.0, 4.0, 5.0));
+    far.id = EntityId::new("far_blue");
+    far.edges.clear();
+
+    let mut camera = CameraState::default();
+    camera.set_z_up(true);
+    let mut styles = SoftwareStyleOverrides {
+        transparent_background: true,
+        ..Default::default()
+    };
+    styles.entity_colors.insert(near.id.clone(), [240, 40, 40]);
+    styles.entity_colors.insert(far.id.clone(), [40, 80, 240]);
+
+    let opts = SoftwareRenderOptions {
+        width: 128,
+        height: 128,
+        view: SoftwareView::Front,
+        draw_edges: false,
+        see_through: true,
+        ..Default::default()
+    };
+    let near_first =
+        render_scene_styled(&[near.clone(), far.clone()], &camera, opts, Some(&styles))
+            .expect("render near-first");
+    let far_first =
+        render_scene_styled(&[far, near], &camera, opts, Some(&styles)).expect("render far-first");
+
+    assert_eq!(
+        near_first.rgba, far_first.rgba,
+        "see-through rendering must be byte-identical regardless of scene entity order"
+    );
+    let center = near_first.pixel(64, 64).expect("center pixel");
+    assert!(
+        center[0] > center[2].saturating_add(30) && center[3] > 100 && center[3] < 240,
+        "nearer red body must visually dominate farther blue body in see-through blend, got {center:?}"
+    );
+}
+
+#[test]
+fn top_view_planar_face_has_uniform_shading_across_all_triangles() {
+    // Multi-triangle flat planar plate at z = 3 viewed from Top perspective (Z-up):
+    // camera-basis studio lighting must avoid any pole flip or per-triangle shading seam.
+    let plate = unit_box_entity(Vec3::new(-12.0, -12.0, -3.0), Vec3::new(12.0, 12.0, 3.0));
+    let mut camera = CameraState::new(Vec3::ZERO, 50.0);
+    camera.set_z_up(true);
+    camera.set_projection(Projection::Perspective);
+    camera.set_named_view(NamedView::Top);
+    let vp = Viewport::new(256.0, 256.0);
+    camera.fit(plate.bounds().expect("plate bounds"), vp);
+
+    let img = render_scene(
+        std::slice::from_ref(&plate),
+        &camera,
+        SoftwareRenderOptions {
+            width: 256,
+            height: 256,
+            view: SoftwareView::Current,
+            draw_edges: false,
+            ..Default::default()
+        },
+    )
+    .expect("render top view");
+
+    let reference = img.pixel(128, 128).expect("center");
+    let mut max_variation = 0u32;
+    for angle_deg in 0..72 {
+        let a = (angle_deg as f32) * 5.0_f32.to_radians();
+        let pt = Vec3::new(8.0 * a.cos(), 8.0 * a.sin(), 3.0);
+        let proj = camera.project(pt, vp).expect("projected");
+        let px = img
+            .pixel(proj.screen.x.round() as u32, proj.screen.y.round() as u32)
+            .expect("ring pixel");
+        let dist = u32::from(px[0].abs_diff(reference[0]))
+            + u32::from(px[1].abs_diff(reference[1]))
+            + u32::from(px[2].abs_diff(reference[2]));
+        max_variation = max_variation.max(dist);
+    }
+    assert_eq!(
+        max_variation, 0,
+        "planar CAD face viewed from Top must have zero shading variation across triangles"
+    );
+}

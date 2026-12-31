@@ -302,6 +302,90 @@ fn prepare_camera(
     camera
 }
 
+#[derive(Clone, Copy, Debug)]
+struct LightRig {
+    eye_dir: Vec3,
+    key_dir: Vec3,
+    rim_dir: Vec3,
+    cam_up: Vec3,
+}
+
+impl LightRig {
+    fn from_camera(camera: &CameraState) -> Self {
+        let (forward, right, up) = camera.basis();
+        let eye_dir = (forward * -1.0)
+            .normalize()
+            .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+        let cam_right = right.normalize().unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+        let cam_up = up.normalize().unwrap_or(Vec3::new(0.0, 1.0, 0.0));
+        let key_dir = (eye_dir * 0.72 + cam_right * 0.45 + cam_up * 0.52)
+            .normalize()
+            .unwrap_or(eye_dir);
+        let rim_dir = (eye_dir * -0.25 - cam_right * 0.65 + cam_up * 0.70)
+            .normalize()
+            .unwrap_or(cam_up);
+        Self {
+            eye_dir,
+            key_dir,
+            rim_dir,
+            cam_up,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TranslucentFrag {
+    depth: f32,
+    color: [u8; 3],
+    next: u32,
+}
+
+struct TranslucentBuffer {
+    head: Vec<u32>,
+    nodes: Vec<TranslucentFrag>,
+}
+
+impl TranslucentBuffer {
+    fn new(pixel_count: usize) -> Self {
+        Self {
+            head: vec![u32::MAX; pixel_count],
+            nodes: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, idx: usize, depth: f32, color: [u8; 3]) {
+        if let Ok(node_idx) = u32::try_from(self.nodes.len()) {
+            let next = self.head[idx];
+            self.nodes.push(TranslucentFrag { depth, color, next });
+            self.head[idx] = node_idx;
+        }
+    }
+
+    fn resolve_into(&self, rgba: &mut [u8], alpha: f32) {
+        let mut scratch: Vec<(f32, [u8; 3])> = Vec::with_capacity(8);
+        for (idx, &first) in self.head.iter().enumerate() {
+            if first == u32::MAX {
+                continue;
+            }
+            scratch.clear();
+            let mut cur = first;
+            while cur != u32::MAX {
+                let node = self.nodes[cur as usize];
+                scratch.push((node.depth, node.color));
+                cur = node.next;
+            }
+            // Back-to-front depth sort with deterministic color tie-break so translucent
+            // compositing is invariant to scene submission order.
+            scratch.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let dst = &mut rgba[idx * 4..idx * 4 + 4];
+            for &(_, color) in &scratch {
+                blend_over(dst, color, alpha);
+            }
+        }
+    }
+}
+
 fn render_single(
     scene: &[SceneEntity],
     camera: &CameraState,
@@ -316,6 +400,7 @@ fn render_single(
         fill_background(&mut rgba, options.background);
     }
     let mut zbuf = vec![f32::INFINITY; w * h];
+    let mut translucent = options.see_through.then(|| TranslucentBuffer::new(w * h));
 
     let viewport = Viewport::new(options.width as f32, options.height as f32);
     let diag = bounds
@@ -324,6 +409,7 @@ fn render_single(
         .unwrap_or(10.0);
     let default_linear = srgb_to_linear_rgb(options.surface_color);
     let is_ortho = camera.projection() == Projection::Orthographic;
+    let light = LightRig::from_camera(camera);
 
     let section_active = {
         let sp = options.section_plane;
@@ -386,13 +472,14 @@ fn render_single(
                         rasterize_triangle(
                             ctri,
                             entity.closed,
-                            options.see_through,
                             camera,
                             viewport,
                             is_ortho,
+                            light,
                             tri_linear,
                             &mut rgba,
                             &mut zbuf,
+                            translucent.as_mut(),
                             options.width,
                             options.height,
                         );
@@ -401,13 +488,14 @@ fn render_single(
                     rasterize_triangle(
                         tri,
                         entity.closed,
-                        options.see_through,
                         camera,
                         viewport,
                         is_ortho,
+                        light,
                         tri_linear,
                         &mut rgba,
                         &mut zbuf,
+                        translucent.as_mut(),
                         options.width,
                         options.height,
                     );
@@ -417,16 +505,20 @@ fn render_single(
                 fill_section_cap(
                     &cap_winding,
                     options.section_plane,
-                    options.see_through,
                     camera,
                     viewport,
+                    light,
                     entity_linear,
                     &mut rgba,
                     &mut zbuf,
+                    translucent.as_mut(),
                     options.width,
                     options.height,
                 );
             }
+        }
+        if let Some(buf) = translucent.as_ref() {
+            buf.resolve_into(&mut rgba, 0.35);
         }
     }
 
@@ -807,13 +899,14 @@ fn point_in_tri_2d(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2], ccw: bool
 fn rasterize_triangle(
     tri: &RenderTri,
     closed: bool,
-    see_through: bool,
     camera: &CameraState,
     viewport: Viewport,
     is_ortho: bool,
+    light: LightRig,
     base_linear: [f32; 3],
     rgba: &mut [u8],
     zbuf: &mut [f32],
+    mut translucent: Option<&mut TranslucentBuffer>,
     width: u32,
     height: u32,
 ) {
@@ -892,20 +985,10 @@ fn rasterize_triangle(
         [1.0 / depths[0], 1.0 / depths[1], 1.0 / depths[2]]
     };
 
-    // Camera-relative studio lighting basis (key, fill, rim) so every view is evenly legible.
-    let eye_dir = view_dir.normalize().unwrap_or(Vec3::new(0.0, 0.0, 1.0));
-    let (cam_right, cam_up) = camera_light_basis(camera, eye_dir);
-    let key_dir = (eye_dir * 0.72 + cam_right * 0.45 + cam_up * 0.52)
-        .normalize()
-        .unwrap_or(eye_dir);
-    let rim_dir = (eye_dir * -0.25 - cam_right * 0.65 + cam_up * 0.70)
-        .normalize()
-        .unwrap_or(cam_up);
-
     // Precompute flat-triangle shade once when all three vertex normals agree (all planar CAD faces).
     let flat_color = (norms[0] == norms[1] && norms[1] == norms[2]).then(|| {
         let n = norms[0].normalize().unwrap_or(tri.face_normal);
-        shade_pixel(n, eye_dir, key_dir, rim_dir, cam_up, base_linear)
+        shade_pixel(n, light, base_linear)
     });
 
     // Incremental edge-function stepping (exact 1/16px fixed point, zero multiplies in inner loop).
@@ -956,16 +1039,16 @@ fn rasterize_triangle(
                 };
 
                 let idx = row_offset + (px as usize);
-                if see_through {
+                if let Some(buf) = translucent.as_deref_mut() {
                     let color = flat_color.unwrap_or_else(|| {
                         let n = (norms[0] * q_weights[0]
                             + norms[1] * q_weights[1]
                             + norms[2] * q_weights[2])
                             .normalize()
                             .unwrap_or(tri.face_normal);
-                        shade_pixel(n, eye_dir, key_dir, rim_dir, cam_up, base_linear)
+                        shade_pixel(n, light, base_linear)
                     });
-                    blend_over(&mut rgba[idx * 4..idx * 4 + 4], color, 0.35);
+                    buf.push(idx, depth, color);
                 } else if depth < zbuf[idx] {
                     zbuf[idx] = depth;
                     let color = flat_color.unwrap_or_else(|| {
@@ -974,7 +1057,7 @@ fn rasterize_triangle(
                             + norms[2] * q_weights[2])
                             .normalize()
                             .unwrap_or(tri.face_normal);
-                        shade_pixel(n, eye_dir, key_dir, rim_dir, cam_up, base_linear)
+                        shade_pixel(n, light, base_linear)
                     });
                     let base = idx * 4;
                     rgba[base] = color[0];
@@ -1078,33 +1161,23 @@ fn accumulate_section_winding(
 fn fill_section_cap(
     winding: &[i32],
     plane: [f32; 4],
-    see_through: bool,
     camera: &CameraState,
     viewport: Viewport,
+    light: LightRig,
     base_linear: [f32; 3],
     rgba: &mut [u8],
     zbuf: &mut [f32],
+    mut translucent: Option<&mut TranslucentBuffer>,
     width: u32,
     height: u32,
 ) {
     let Some(cap_n) = Vec3::new(plane[0], plane[1], plane[2]).normalize() else {
         return;
     };
-    let eye_dir = camera
-        .view_from(camera.target())
-        .normalize()
-        .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
-    if cap_n.dot(eye_dir) <= 1e-6 {
+    if cap_n.dot(light.eye_dir) <= 1e-6 {
         return;
     }
-    let (cam_right, cam_up) = camera_light_basis(camera, eye_dir);
-    let key_dir = (eye_dir * 0.72 + cam_right * 0.45 + cam_up * 0.52)
-        .normalize()
-        .unwrap_or(eye_dir);
-    let rim_dir = (eye_dir * -0.25 - cam_right * 0.65 + cam_up * 0.70)
-        .normalize()
-        .unwrap_or(cam_up);
-    let cap_color = shade_pixel(cap_n, eye_dir, key_dir, rim_dir, cam_up, base_linear);
+    let cap_color = shade_pixel(cap_n, light, base_linear);
     let w_usize = width as usize;
 
     for py in 0..height {
@@ -1129,8 +1202,8 @@ fn fill_section_cap(
             let Some(proj) = camera.project(hit, viewport) else {
                 continue;
             };
-            if see_through {
-                blend_over(&mut rgba[idx * 4..idx * 4 + 4], cap_color, 0.35);
+            if let Some(buf) = translucent.as_deref_mut() {
+                buf.push(idx, proj.depth, cap_color);
             } else if proj.depth < zbuf[idx] {
                 zbuf[idx] = proj.depth;
                 let base = idx * 4;
@@ -1153,8 +1226,7 @@ fn clip_screen_segment(
     width: f32,
     height: f32,
 ) -> Option<(f32, f32)> {
-    let mut t0 = 0.0f32;
-    let mut t1 = 1.0f32;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
     for (p, q) in [
         (-dx, x0 + 1.0),
         (dx, width + 1.0 - x0),
@@ -1165,23 +1237,19 @@ fn clip_screen_segment(
             if q < 0.0 {
                 return None;
             }
-        } else {
-            let r = q / p;
-            if p < 0.0 {
-                if r > t1 {
-                    return None;
-                }
-                if r > t0 {
-                    t0 = r;
-                }
-            } else {
-                if r < t0 {
-                    return None;
-                }
-                if r < t1 {
-                    t1 = r;
-                }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return None;
             }
+            t0 = t0.max(r);
+        } else {
+            if r < t0 {
+                return None;
+            }
+            t1 = t1.min(r);
         }
     }
     Some((t0, t1))
@@ -1252,23 +1320,14 @@ fn rasterize_edge(
         };
         let idx = (y as usize) * w_usize + (x as usize);
         if depth - depth_bias <= zbuf[idx] {
-            let base = idx * 4;
-            rgba[base] = edge_color[0];
-            rgba[base + 1] = edge_color[1];
-            rgba[base + 2] = edge_color[2];
-            rgba[base + 3] = 255;
+            set_pixel(rgba, width, x as u32, y as u32, edge_color);
             if emphasized {
                 for (ox, oy) in [(1, 0), (0, 1)] {
-                    let nx = x + ox;
-                    let ny = y + oy;
+                    let (nx, ny) = (x + ox, y + oy);
                     if nx < w_i32 && ny < h_i32 {
                         let nidx = (ny as usize) * w_usize + (nx as usize);
                         if depth - depth_bias <= zbuf[nidx] {
-                            let nbase = nidx * 4;
-                            rgba[nbase] = edge_color[0];
-                            rgba[nbase + 1] = edge_color[1];
-                            rgba[nbase + 2] = edge_color[2];
-                            rgba[nbase + 3] = 255;
+                            set_pixel(rgba, width, nx as u32, ny as u32, edge_color);
                         }
                     }
                 }
@@ -1280,23 +1339,16 @@ fn rasterize_edge(
 /// Straight-alpha Porter-Duff `source-over` compositing into an RGBA8 pixel.
 #[inline]
 fn blend_over(dst: &mut [u8], src_rgb: [u8; 3], src_alpha: f32) {
-    let da = f32::from(dst[3]) / 255.0;
-    let sa = src_alpha.clamp(0.0, 1.0);
+    let (da, sa) = (f32::from(dst[3]) / 255.0, src_alpha.clamp(0.0, 1.0));
     let out_a = sa + da * (1.0 - sa);
     if out_a <= 0.0 {
         return;
     }
-    let inv_out_a = 1.0 / out_a;
-    let dst_weight = da * (1.0 - sa);
-    dst[0] = ((f32::from(src_rgb[0]) * sa + f32::from(dst[0]) * dst_weight) * inv_out_a)
-        .clamp(0.0, 255.0)
-        .round() as u8;
-    dst[1] = ((f32::from(src_rgb[1]) * sa + f32::from(dst[1]) * dst_weight) * inv_out_a)
-        .clamp(0.0, 255.0)
-        .round() as u8;
-    dst[2] = ((f32::from(src_rgb[2]) * sa + f32::from(dst[2]) * dst_weight) * inv_out_a)
-        .clamp(0.0, 255.0)
-        .round() as u8;
+    let (inv_out_a, dst_weight) = (1.0 / out_a, da * (1.0 - sa));
+    for c in 0..3 {
+        let blended = (f32::from(src_rgb[c]) * sa + f32::from(dst[c]) * dst_weight) * inv_out_a;
+        dst[c] = blended.clamp(0.0, 255.0).round() as u8;
+    }
     dst[3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
 }
 
@@ -1312,20 +1364,15 @@ fn is_top_left(a: [i64; 2], b: [i64; 2]) -> bool {
     (b[1] > a[1]) || (b[1] == a[1] && b[0] < a[0])
 }
 
-fn shade_pixel(
-    n: Vec3,
-    eye_dir: Vec3,
-    key_dir: Vec3,
-    rim_dir: Vec3,
-    cam_up: Vec3,
-    base_linear: [f32; 3],
-) -> [u8; 3] {
+fn shade_pixel(n: Vec3, light: LightRig, base_linear: [f32; 3]) -> [u8; 3] {
     // Two-light hemisphere + key/rim studio shading in linear RGB.
-    let hemi = n.dot(cam_up) * 0.5 + 0.5;
+    let hemi = n.dot(light.cam_up) * 0.5 + 0.5;
     let ambient = 0.24 + 0.20 * hemi;
-    let key = n.dot(key_dir).max(0.0);
-    let rim = n.dot(rim_dir).max(0.0);
-    let half_vec = (key_dir + eye_dir).normalize().unwrap_or(eye_dir);
+    let key = n.dot(light.key_dir).max(0.0);
+    let rim = n.dot(light.rim_dir).max(0.0);
+    let half_vec = (light.key_dir + light.eye_dir)
+        .normalize()
+        .unwrap_or(light.eye_dir);
     let spec = n.dot(half_vec).max(0.0).powi(24) * 0.14;
 
     let diffuse = ambient + 0.62 * key + 0.18 * rim;
@@ -1333,23 +1380,6 @@ fn shade_pixel(
     let g = linear_to_srgb(base_linear[1] * diffuse + spec);
     let b = linear_to_srgb(base_linear[2] * diffuse + spec);
     [r, g, b]
-}
-
-fn camera_light_basis(camera: &CameraState, eye_dir: Vec3) -> (Vec3, Vec3) {
-    let world_up = if camera.z_up() {
-        Vec3::new(0.0, 0.0, 1.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    let right = world_up
-        .cross(eye_dir)
-        .normalize()
-        .unwrap_or(Vec3::new(1.0, 0.0, 0.0));
-    let up = eye_dir
-        .cross(right)
-        .normalize()
-        .unwrap_or(Vec3::new(0.0, 1.0, 0.0));
-    (right, up)
 }
 
 fn ortho_basis(normal: Vec3) -> (Vec3, Vec3) {

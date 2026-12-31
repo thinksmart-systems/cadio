@@ -220,10 +220,10 @@ fn check_names_entity(query: &str, id: &str) -> bool {
     })
 }
 
-/// Maximum internal raster pixel count for interactive software fallback (~1.4 MP),
-/// keeping standard desktop viewports (`<= 1440x900`) at 1:1 CSS resolution while scaling
+/// Maximum internal raster pixel count for interactive software fallback (~1.6 MP),
+/// keeping standard desktop viewports (`<= 1600x1000`) at 1:1 CSS resolution while scaling
 /// ultra-wide / 4K windows smoothly with exact aspect ratio so WASM orbit stays responsive.
-const MAX_SOFTWARE_PIXELS: f32 = 1_400_000.0;
+const MAX_SOFTWARE_PIXELS: f32 = 1_600_000.0;
 
 pub(super) fn software_raster_size(bounds: [f32; 2]) -> Option<(u32, u32)> {
     let [w, h] = bounds;
@@ -709,8 +709,9 @@ mod tests {
         assert_eq!(software_raster_size([0.0, 600.0]), None);
         assert_eq!(software_raster_size([800.0, f32::NAN]), None);
         assert_eq!(software_raster_size([1440.0, 827.0]), Some((1440, 827)));
+        assert_eq!(software_raster_size([1600.0, 940.0]), Some((1600, 940)));
         let (w, h) = software_raster_size([2560.0, 1440.0]).expect("4k bounds");
-        assert!(u64::from(w) * u64::from(h) <= 1_450_000);
+        assert!(u64::from(w) * u64::from(h) <= 1_650_000);
         let orig_aspect = 2560.0 / 1440.0;
         let scaled_aspect = (w as f32) / (h as f32);
         assert!((orig_aspect - scaled_aspect).abs() < 0.01);

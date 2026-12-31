@@ -581,3 +581,86 @@ fn live_software_viewport_renders_zbuffered_rgba_image_below_move_gizmo_overlay(
         "unselected Motor plate must render with neutral body_face shading, found {neutral_gray} px"
     );
 }
+
+#[test]
+fn top_view_annulus_plate_and_front_clash_boxes_stay_uniform_in_software_zbuf() {
+    let mut wb = Workbench::new();
+    wb.session_mut().view_mut().set_viewport(900.0, 600.0);
+    wb.call(
+        "doc.create_body",
+        json!({ "width": 24.0, "height": 24.0, "above": 3.0, "below": 3.0, "name": "Plate" }),
+    )
+    .unwrap();
+    wb.call("doc.cut_hole", json!({ "id": "f1", "radius": 5.0 }))
+        .unwrap();
+    wb.session_mut().view_mut().camera_mut().set_z_up(true);
+    wb.call("view.named", json!({ "name": "top" })).unwrap();
+    wb.call("view.fit", json!({})).unwrap();
+
+    let scene = wb.session().scene();
+    let camera = *wb.session().view().camera();
+    let vp = Viewport::new(900.0, 600.0);
+    let t = cadio_app::theme::tokens(false);
+    let to_rgb = |c: nsh_core::Rgba| {
+        [
+            (c.r * 255.0).round() as u8,
+            (c.g * 255.0).round() as u8,
+            (c.b * 255.0).round() as u8,
+        ]
+    };
+    let styles = SoftwareStyleOverrides {
+        transparent_background: true,
+        ..Default::default()
+    };
+    let img = render_scene_styled(
+        &scene,
+        &camera,
+        SoftwareRenderOptions {
+            width: 900,
+            height: 600,
+            view: SoftwareView::Current,
+            surface_color: to_rgb(t.body_face),
+            edge_color: to_rgb(t.body_edge),
+            ..Default::default()
+        },
+        Some(&styles),
+    )
+    .expect("render annulus top view");
+
+    // Bore aperture at center must remain transparent (shows viewport background).
+    assert_eq!(img.pixel(450, 300), Some([0, 0, 0, 0]));
+    let ref_proj = camera.project(Vec3::new(8.0, 2.0, 3.0), vp).unwrap();
+    let ref_px = img
+        .pixel(
+            ref_proj.screen.x.round() as u32,
+            ref_proj.screen.y.round() as u32,
+        )
+        .unwrap();
+    assert_eq!(ref_px[3], 255);
+    let bg_rgb = to_rgb(t.viewport);
+    let bg_diff: u32 = (0..3)
+        .map(|i| u32::from(ref_px[i].abs_diff(bg_rgb[i])))
+        .sum();
+    assert!(
+        bg_diff > 30,
+        "light-theme cap {ref_px:?} must contrast cleanly against viewport {bg_rgb:?}"
+    );
+    // 720-point ring around the flat annulus cap must have zero visible tessellation seams.
+    let mut max_variation = 0u32;
+    for step in 0..720 {
+        let a = (step as f32) * std::f32::consts::PI / 360.0;
+        let proj = camera
+            .project(Vec3::new(8.0 * a.cos(), 8.0 * a.sin(), 3.0), vp)
+            .unwrap();
+        let px = img
+            .pixel(proj.screen.x.round() as u32, proj.screen.y.round() as u32)
+            .unwrap();
+        assert_eq!(px[3], 255);
+        let diff: u32 = (0..3).map(|i| u32::from(px[i].abs_diff(ref_px[i]))).sum();
+        max_variation = max_variation.max(diff);
+    }
+    assert_eq!(
+        max_variation, 0,
+        "flat annulus top cap must have zero RGB variation across triangulated faces"
+    );
+}
