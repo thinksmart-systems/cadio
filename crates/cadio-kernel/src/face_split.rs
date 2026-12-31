@@ -624,7 +624,6 @@ fn append_arcs(
     nodes: &mut Nodes,
     arcs: &mut Vec<Arc>,
 ) -> Result<(), FaceSplitError> {
-    let mut params = vec![0.0];
     let mut interior: Vec<f64> = source
         .params
         .iter()
@@ -632,51 +631,48 @@ fn append_arcs(
         .filter(|param| *param > 1e-9 && *param < 1.0 - 1e-9)
         .collect();
     interior.sort_by(f64::total_cmp);
-    interior.dedup_by(|one, other| (*one - *other).abs() <= 1e-9);
-    params.extend(interior);
-    params.push(1.0);
     if source.closed {
         let start_pt = source.pcurve.point_at(0.0);
         let end_pt = source.pcurve.point_at(1.0);
         let seam_node = nodes.node(start_pt, source.curve.point_at(0.0), chart);
-        let distinct_interior = params[1..params.len() - 1].iter().any(|&p| {
+        let distinct_interior = interior.iter().any(|&p| {
             let pt = source.pcurve.point_at(p);
             let n = nodes.node(pt, source.curve.point_at(p), chart);
             n != seam_node && chart.apart(pt, start_pt) > 1.0 && chart.apart(pt, end_pt) > 1.0
         });
         if !distinct_interior {
-            params = vec![0.0, 0.5, 1.0];
+            interior = vec![0.5];
         }
     }
-    for pair in params.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        if to - from <= 1e-12 {
-            continue;
-        }
-        let tol_at = |param: f64| -> Option<Tolerance> {
-            if param <= 1e-12 {
-                source.end_tolerances[0].or(source.tolerance)
-            } else if param >= 1.0 - 1e-12 {
-                source.end_tolerances[1].or(source.tolerance)
-            } else {
-                source.tolerance
-            }
-        };
-        let one = nodes.node_with_tol(
-            source.pcurve.point_at(from),
-            source.curve.point_at(from),
-            tol_at(from),
+    // Register both endpoints before interior marks so a nearby imprint
+    // cannot move an existing corner just because of the edge direction.
+    let mut node_at = |param: f64, tol: Option<Tolerance>| {
+        nodes.node_with_tol(
+            source.pcurve.point_at(param),
+            source.curve.point_at(param),
+            tol.or(source.tolerance),
             chart,
-        );
-        let other = nodes.node_with_tol(
-            source.pcurve.point_at(to),
-            source.curve.point_at(to),
-            tol_at(to),
-            chart,
-        );
-        if one == other {
-            continue;
+        )
+    };
+    let first = node_at(0.0, source.end_tolerances[0]);
+    let last = node_at(1.0, source.end_tolerances[1]);
+
+    // Adjacent marks naming one vertex need a single split parameter.
+    // Discarding the short arc after trimming would leave a gap.
+    let mut stops = vec![(0.0, first)];
+    let mut previous = first;
+    for param in interior {
+        let node = node_at(param, None);
+        if node != previous {
+            stops.push((param, node));
+            previous = node;
         }
+    }
+    if previous == last {
+        stops.pop();
+    }
+    stops.push((1.0, last));
+    for &[(from, one), (to, other)] in stops.array_windows() {
         let pcurve = sub_pcurve(&source.pcurve, from, to)?;
         // A section on a rim splits the rim at its ends but contributes
         // no second path. Equal nodes alone cannot distinguish two arcs.
