@@ -33,6 +33,11 @@ import time
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import eval_llmfs_bridge  # noqa: E402
 
 EVAL_RECEIPT_SCHEMA_VERSION = 1
 EVAL_RECEIPT_KIND = "cadio-eval-receipt"
@@ -1521,6 +1526,9 @@ class NativeCadioEvalRunner:
         live_trials: int = 1,
         max_budget_usd: float = DEFAULT_MAX_BUDGET_USD,
         provenance_result: dict[str, Any] | None = None,
+        alan_account: str = "",
+        alan_ap_socket: str = "",
+        reasoning_effort: str = "",
     ) -> None:
         self.mode = mode
         self.binary_path = binary_path
@@ -1531,6 +1539,9 @@ class NativeCadioEvalRunner:
         self.live_trials = live_trials
         self.max_budget_usd = max_budget_usd
         self.provenance_result = provenance_result
+        self.alan_account = str(alan_account or "").strip()
+        self.alan_ap_socket = str(alan_ap_socket or "").strip()
+        self.reasoning_effort = str(reasoning_effort or "").strip()
         self._kernel_cache: dict[str, Any] | None = None
         self._bench_cache: dict[str, Any] | None = None
         self._bench_cost_charged = False
@@ -1640,7 +1651,46 @@ class NativeCadioEvalRunner:
                 timeout_sec = 600.0
 
             child_env = build_agent_bench_env(base_env)
-            res = invoke(cmd, cwd=ROOT, env=child_env, timeout_sec=timeout_sec)
+            effective_alan_account = self.alan_account or (child_env.get("CADIO_EVAL_ALAN_ACCOUNT") or "").strip()
+            if self.mode == "live" and effective_alan_account:
+                sock_path = self.alan_ap_socket or eval_llmfs_bridge.default_alan_ap_socket_path(child_env)
+                effort = self.reasoning_effort or (child_env.get("CADIO_EVAL_REASONING_EFFORT") or "").strip()
+                try:
+                    verified_sock = eval_llmfs_bridge.verify_ap_socket_ready(
+                        sock_path, effective_alan_account, effort or None
+                    )
+                except (ValueError, RuntimeError, OSError) as exc:
+                    self._bench_cache = {
+                        "ok": False,
+                        "hard_redlines": ["process_crash"],
+                        "error": f"Alan /mnt/llm live eval preflight failed: {exc}",
+                        "unknown_spend": False,
+                        "cost_usd": 0.0,
+                        "latency_ms": 0,
+                    }
+                    return self._bench_cache
+                with eval_llmfs_bridge.AlanLlmFsHttpBridge(
+                    socket_path=verified_sock,
+                    account=effective_alan_account,
+                    default_model=self.live_model,
+                    reasoning_effort=effort or None,
+                ) as bridge:
+                    for proxy_key in (
+                        "HTTP_PROXY",
+                        "HTTPS_PROXY",
+                        "ALL_PROXY",
+                        "http_proxy",
+                        "https_proxy",
+                        "all_proxy",
+                    ):
+                        child_env.pop(proxy_key, None)
+                    child_env["NO_PROXY"] = "127.0.0.1,localhost"
+                    child_env["no_proxy"] = "127.0.0.1,localhost"
+                    child_env["OPENAI_BASE_URL"] = bridge.base_url
+                    child_env["OPENAI_API_KEY"] = bridge.auth_token
+                    res = invoke(cmd, cwd=ROOT, env=child_env, timeout_sec=timeout_sec)
+            else:
+                res = invoke(cmd, cwd=ROOT, env=child_env, timeout_sec=timeout_sec)
             elapsed = int(res.get("latency_ms", 0))
 
             if res.get("timed_out"):
@@ -2054,10 +2104,16 @@ def select_catalog(journeys_arg: str | None) -> list[dict[str, Any]]:
     return [dict(task) for task in EVAL_CATALOG if task["journey"] in wanted]
 
 
-def has_live_eval_credentials(env: dict[str, str] | None = None) -> bool:
+def has_live_eval_credentials(
+    env: dict[str, str] | None = None,
+    *,
+    alan_account: str | None = None,
+) -> bool:
     source = env if env is not None else os.environ
+    effective_account = (alan_account if alan_account is not None else source.get("CADIO_EVAL_ALAN_ACCOUNT") or "").strip()
     return bool(
-        (source.get("CADIO_EVAL_API_KEY") or "").strip()
+        effective_account
+        or (source.get("CADIO_EVAL_API_KEY") or "").strip()
         or (source.get("OPENAI_API_KEY") or "").strip()
     )
 
@@ -2147,6 +2203,12 @@ def run_scorecard_cli(argv: list[str]) -> int:
     default_model = (os.environ.get("CADIO_EVAL_MODEL") or "").strip() or DEFAULT_LIVE_MODEL
     parser.add_argument("--model", default=default_model)
     parser.add_argument("--trials", type=int, default=1)
+    parser.add_argument("--alan-account", default=os.environ.get("CADIO_EVAL_ALAN_ACCOUNT", ""))
+    parser.add_argument(
+        "--alan-ap-socket",
+        default=os.environ.get("ALAN_EVAL_AP_SOCKET", "") or os.environ.get("ALAN_AP_SOCKET", ""),
+    )
+    parser.add_argument("--reasoning-effort", default=os.environ.get("CADIO_EVAL_REASONING_EFFORT", ""))
     parser.add_argument("--offline", action="store_true", help="Run zero-LLM-cost deterministic offline substrates.")
     parser.add_argument("--live", action="store_true", help="Enable live-LLM evaluation (requires --i-accept-live-api-spend).")
     parser.add_argument(
@@ -2260,17 +2322,26 @@ def run_scorecard_cli(argv: list[str]) -> int:
         )
         runner_fn = native.run_task
     else:
-        live_opt_in = (args.live or os.environ.get("CADIO_EVAL_LIVE") == "1") and args.i_accept_live_api_spend
+        live_env_enabled = str(os.environ.get("CADIO_EVAL_LIVE") or "").strip().lower() in ("1", "true")
+        live_opt_in = (args.live or live_env_enabled) and args.i_accept_live_api_spend
         if not live_opt_in:
             raise ValueError(
                 "Refusing to run paid LLM evaluation without explicit opt-in. "
                 "Pass --dry-run, --offline, --runner <cmd>, or --live --i-accept-live-api-spend "
-                "with --max-budget-usd and OPENAI_API_KEY / CADIO_EVAL_API_KEY."
+                "with --max-budget-usd and CADIO_EVAL_ALAN_ACCOUNT / OPENAI_API_KEY / CADIO_EVAL_API_KEY."
             )
-        if not has_live_eval_credentials():
+        alan_account = str(args.alan_account or "").strip()
+        alan_ap_socket = str(args.alan_ap_socket or "").strip()
+        reasoning_effort = str(args.reasoning_effort or "").strip()
+        if not has_live_eval_credentials(alan_account=alan_account):
             raise ValueError(
-                "Live evaluation requires provider credentials (OPENAI_API_KEY or CADIO_EVAL_API_KEY)."
+                "Live evaluation requires provider credentials "
+                "(CADIO_EVAL_ALAN_ACCOUNT, OPENAI_API_KEY, or CADIO_EVAL_API_KEY)."
             )
+        if alan_account:
+            resolved_sock = alan_ap_socket or eval_llmfs_bridge.default_alan_ap_socket_path(dict(os.environ))
+            eval_llmfs_bridge.verify_ap_socket_ready(resolved_sock, alan_account, reasoning_effort or None)
+            alan_ap_socket = resolved_sock
         eval_mode = "live"
         native = NativeCadioEvalRunner(
             mode="live",
@@ -2282,6 +2353,9 @@ def run_scorecard_cli(argv: list[str]) -> int:
             live_trials=max(1, args.trials),
             max_budget_usd=args.max_budget_usd,
             provenance_result=binding,
+            alan_account=alan_account,
+            alan_ap_socket=alan_ap_socket,
+            reasoning_effort=reasoning_effort,
         )
         runner_fn = native.run_task
 

@@ -27,6 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from blind_review import load_flagship_allowlist, verify_blind_review_receipt  # noqa: E402
+import github_app_auth  # noqa: E402
 
 QUEUE_SCHEMA_VERSION = 1
 MAX_BATCH_SIZE = 3
@@ -46,6 +47,7 @@ CORE_EXACT_FILES: frozenset[str] = frozenset({
     "Cargo.toml",
     "Cargo.lock",
     "scripts/merge_queue.py",
+    "scripts/github_app_auth.py",
     "scripts/blind_review.py",
 })
 GIT_ENV_OVERRIDES = (
@@ -928,9 +930,88 @@ def _verify_linear_ff_invariant(worktree_dir: str, base_sha: str, candidate_sha:
         raise RuntimeError(f"refusing push containing merge commit(s) between {base_sha} and {candidate_sha}: {merges}")
 
 
-def _push_linear_ff(worktree_dir: str, remote: str, main_branch: str, candidate_sha: str) -> dict[str, Any]:
+def _resolve_remote_push_url(worktree_dir: str, remote: str) -> str:
+    res = run_git(worktree_dir, ["remote", "get-url", "--push", remote], allow_fail=True)
+    if res["ok"] and res["stdout"].strip():
+        return res["stdout"].strip()
+    fallback = run_git(worktree_dir, ["remote", "get-url", remote], allow_fail=True)
+    return fallback["stdout"].strip() if fallback["ok"] else ""
+
+
+def _range_touches_workflows(worktree_dir: str, base_sha: str, candidate_sha: str) -> bool:
+    diff_res = run_git(
+        worktree_dir,
+        ["diff", "--name-only", "--no-renames", "-z", f"{base_sha}..{candidate_sha}"],
+        allow_fail=True,
+    )
+    if not diff_res["ok"]:
+        return False
+    for raw_path in diff_res["stdout"].split("\0"):
+        if raw_path and _normalize_rel_path(raw_path).startswith(".github/workflows/"):
+            return True
+    return False
+
+
+def _push_linear_ff(
+    worktree_dir: str,
+    remote: str,
+    main_branch: str,
+    candidate_sha: str,
+    *,
+    base_sha: str | None = None,
+) -> dict[str, Any]:
     # Strictly linear fast-forward push: NEVER --force, NEVER '+' refspec.
-    res = run_git(worktree_dir, ["push", remote, f"{candidate_sha}:refs/heads/{main_branch}"], allow_fail=True)
+    refspec = f"{candidate_sha}:refs/heads/{main_branch}"
+    remote_url = _resolve_remote_push_url(worktree_dir, remote)
+    gh_repo = github_app_auth.parse_github_repo_from_remote_url(remote_url)
+    app_cfg = github_app_auth.load_github_app_push_config() if gh_repo is not None else None
+
+    if app_cfg is not None and gh_repo is not None:
+        owner, repo_name = gh_repo
+        touches_workflows = bool(base_sha and _range_touches_workflows(worktree_dir, base_sha, candidate_sha))
+        token = github_app_auth.mint_github_app_installation_token(
+            app_id=app_cfg["app_id"],
+            private_key_path=app_cfg["private_key_path"],
+            owner=owner,
+            repo=repo_name,
+            installation_id=app_cfg["installation_id"],
+            include_workflows=touches_workflows,
+            api_url=app_cfg["api_url"],
+        )
+        https_url = f"https://github.com/{owner}/{repo_name}.git"
+        with github_app_auth.ephemeral_git_askpass(token) as askpass_env:
+            push_env = clean_git_env(os.environ)
+            push_env.update(askpass_env)
+            res = run_git(
+                worktree_dir,
+                [
+                    "-c",
+                    "credential.helper=",
+                    "-c",
+                    "http.extraheader=",
+                    "-c",
+                    "http.https://github.com/.extraheader=",
+                    "-c",
+                    f"core.askPass={askpass_env['GIT_ASKPASS']}",
+                    "push",
+                    https_url,
+                    refspec,
+                ],
+                allow_fail=True,
+                env=push_env,
+            )
+        if res["ok"]:
+            run_git(
+                worktree_dir,
+                ["update-ref", f"refs/remotes/{remote}/{main_branch}", candidate_sha],
+                allow_fail=True,
+            )
+            return {"ok": True}
+        combined = github_app_auth.redact_secrets(f"{res['stderr']}\n{res['stdout']}", [token])
+        non_ff = bool(re.search(r"non-fast-forward|fetch first|\[rejected\]", combined, re.IGNORECASE))
+        return {"ok": False, "non_fast_forward": non_ff, "stderr": combined.strip()}
+
+    res = run_git(worktree_dir, ["push", remote, refspec], allow_fail=True)
     if res["ok"]:
         return {"ok": True}
     combined = f"{res['stderr']}\n{res['stdout']}"
@@ -1040,7 +1121,9 @@ def _run_batch_with_bisect(
     if gate["ok"]:
         _verify_linear_ff_invariant(ctx["worktree_dir"], base_sha, candidate_sha)
         if not ctx["dry_run"]:
-            push_res = _push_linear_ff(ctx["worktree_dir"], ctx["remote"], ctx["main_branch"], candidate_sha)
+            push_res = _push_linear_ff(
+                ctx["worktree_dir"], ctx["remote"], ctx["main_branch"], candidate_sha, base_sha=base_sha
+            )
             if not push_res["ok"]:
                 if push_res.get("non_fast_forward") and ctx["push_retries_remaining"] > 0:
                     ctx["push_retries_remaining"] -= 1

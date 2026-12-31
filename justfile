@@ -272,6 +272,7 @@ release-check:
     python3 scripts/tests/test_release_promotion_workflows.py
     python3 scripts/tests/test_golden_e2e.py
     python3 scripts/tests/test_eval_scorecard.py
+    python3 scripts/tests/test_eval_llmfs_bridge.py
 
 # Check standalone fuzz targets compile.
 fuzz-check:

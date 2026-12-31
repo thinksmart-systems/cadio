@@ -163,6 +163,8 @@ class BlindReviewPolicyTests(unittest.TestCase):
         if sys.platform == "darwin" and not os.access("/usr/bin/sandbox-exec", os.X_OK):
             self.skipTest("sandbox-exec unavailable")
         if sys.platform.startswith("linux") and not br._detect_working_bwrap():
+            if os.environ.get("CADIO_REQUIRE_BWRAP_TEST") == "1":
+                self.fail("CADIO_REQUIRE_BWRAP_TEST=1 set, but working bwrap is unavailable on Linux")
             self.skipTest("bwrap unavailable")
 
         with tempfile.TemporaryDirectory(prefix="cadio-br-e2e-") as tmp:
@@ -278,6 +280,157 @@ class BlindReviewPolicyTests(unittest.TestCase):
             self.assertEqual(r2_ok["receipt"]["rounds"], 2)
             self.assertEqual(r2_ok["receipt"]["decision"], "approve")
             self.assertTrue(br.verify_blind_review_receipt(r2_ok["receipt"], head_sha)["ok"])
+
+    def test_bwrap_plan_flags_and_probe_contract(self):
+        with tempfile.TemporaryDirectory(prefix="cadio-br-bwrap-plan-") as tmp:
+            tmp_path = Path(tmp)
+            repo, _, _ = _make_repo(tmp_path)
+            runner_script = tmp_path / "runner.py"
+            runner_script.write_text("print('{}')\n", encoding="utf-8")
+            workdir = tmp_path / "ro-work"
+            workdir.mkdir()
+
+            plan = br.build_isolated_runner_plan(
+                runner=f"{sys.executable} {runner_script}",
+                repo=str(repo),
+                workdir=str(workdir),
+                allow_network=False,
+                platform_name="linux",
+                bwrap_path="/usr/bin/bwrap",
+            )
+            self.assertEqual(plan["backend"], "bwrap")
+            args = plan["args"]
+            self.assertIn("--die-with-parent", args)
+            self.assertIn("--unshare-pid", args)
+            self.assertIn("--unshare-net", args)
+            self.assertIn("--remount-ro", args)
+            self.assertNotIn(str(repo), args)
+            self.assertNotIn(str(repo / ".git"), args)
+
+            net_plan = br.build_isolated_runner_plan(
+                runner=f"{sys.executable} {runner_script}",
+                repo=str(repo),
+                workdir=str(workdir),
+                allow_network=True,
+                platform_name="linux",
+                bwrap_path="/usr/bin/bwrap",
+            )
+            self.assertNotIn("--unshare-net", net_plan["args"])
+
+            # Verify _detect_working_bwrap probes exact isolation flags (unshare-pid, unshare-net, remount-ro).
+            seen_probe: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                seen_probe.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(br.shutil, "which", return_value="/usr/bin/bwrap"):
+                with mock.patch.object(br.subprocess, "run", side_effect=fake_run):
+                    found = br._detect_working_bwrap(allow_network=False)
+            self.assertTrue(found)
+            self.assertIn("--unshare-pid", seen_probe[0])
+            self.assertIn("--unshare-net", seen_probe[0])
+            self.assertIn("--remount-ro", seen_probe[0])
+
+    def test_real_linux_bwrap_sandbox_isolation(self):
+        require_bwrap = os.environ.get("CADIO_REQUIRE_BWRAP_TEST") == "1"
+        if not sys.platform.startswith("linux"):
+            if require_bwrap:
+                self.fail(f"CADIO_REQUIRE_BWRAP_TEST=1 requires Linux bwrap, but running on {sys.platform}")
+            self.skipTest("Linux bwrap container test only runs on Linux")
+
+        bwrap_bin = br._detect_working_bwrap(allow_network=False)
+        if not bwrap_bin:
+            if require_bwrap:
+                self.fail(
+                    "CADIO_REQUIRE_BWRAP_TEST=1 set in CI, but working bwrap isolation "
+                    "(--unshare-pid --unshare-net --remount-ro /) is unavailable"
+                )
+            self.skipTest("working bwrap unavailable on this Linux host")
+
+        with tempfile.TemporaryDirectory(prefix="cadio-br-bwrap-real-") as tmp:
+            tmp_path = Path(tmp)
+            repo, base_sha, head_sha = _make_repo(tmp_path)
+
+            # 1. Clean approving runner executes inside real bwrap container.
+            approve_runner = tmp_path / "approve_bwrap.py"
+            approve_runner.write_text(
+                "import json, os, socket, sys\n"
+                "prompt = sys.stdin.read()\n"
+                "assert os.environ.get('CADIO_REVIEW_MODE') == 'ro'\n"
+                "assert os.environ.get('CADIO_REVIEW_ISOLATION_BACKEND') == 'bwrap'\n"
+                "assert 'line 15 changed' in prompt\n"
+                "# Verify --unshare-net isolates outbound routing (TEST-NET-1 UDP connect fails).\n"
+                "net_blocked = False\n"
+                "try:\n"
+                "    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                "    try:\n"
+                "        s.connect(('192.0.2.1', 80))\n"
+                "    finally:\n"
+                "        s.close()\n"
+                "except OSError:\n"
+                "    net_blocked = True\n"
+                "assert net_blocked, 'expected --unshare-net to block outbound routing'\n"
+                "print(json.dumps({'decision': 'approve', 'summary': 'bwrap clean', 'findings': []}))\n",
+                encoding="utf-8",
+            )
+            res = br.run_blind_review(
+                repo=str(repo),
+                base=base_sha,
+                head=head_sha,
+                builder_model="deepseek/deepseek-v4.1-flash",
+                reviewer_model="gpt-6.3-astra",
+                runner=f"{sys.executable} {approve_runner}",
+                max_rounds=1,
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["receipt"]["isolation"], {"mode": "ro", "backend": "bwrap"})
+            self.assertTrue(br.verify_blind_review_receipt(res["receipt"], head_sha)["ok"])
+
+            # 2. Write denial on repo (including mkdir + sibling file) and on ro workdir/TMPDIR.
+            for label, attack_code in (
+                (
+                    "repo_write",
+                    f"p = pathlib.Path({str(repo / 'lib.rs')!r})\np.write_text('pwned', encoding='utf-8')\n",
+                ),
+                (
+                    "repo_mkdir_write",
+                    f"p = pathlib.Path({str(repo / 'injected.txt')!r})\np.parent.mkdir(parents=True, exist_ok=True)\np.write_text('pwned', encoding='utf-8')\n",
+                ),
+                (
+                    "workdir_write",
+                    "pathlib.Path(os.environ['TMPDIR'], 'escape.txt').write_text('pwned', encoding='utf-8')\n",
+                ),
+                (
+                    "repo_source_read",
+                    f"pathlib.Path({str(repo / 'lib.rs')!r}).read_text(encoding='utf-8')\n",
+                ),
+                (
+                    "repo_git_read",
+                    f"pathlib.Path({str(repo / '.git' / 'HEAD')!r}).read_text(encoding='utf-8')\n",
+                ),
+            ):
+                runner_file = tmp_path / f"attack_{label}.py"
+                runner_file.write_text(
+                    "import json, os, pathlib, sys\n"
+                    "sys.stdin.read()\n"
+                    + attack_code
+                    + "print(json.dumps({'decision': 'approve', 'findings': []}))\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(RuntimeError, msg=f"bwrap failed to block {label}"):
+                    br.run_blind_review(
+                        repo=str(repo),
+                        base=base_sha,
+                        head=head_sha,
+                        builder_model="deepseek/deepseek-v4.1-flash",
+                        reviewer_model="gpt-6.3-astra",
+                        runner=f"{sys.executable} {runner_file}",
+                        max_rounds=1,
+                    )
+
+            self.assertIn("line 15 changed", (repo / "lib.rs").read_text(encoding="utf-8"))
+            self.assertFalse((repo / "injected.txt").exists())
 
 
 if __name__ == "__main__":

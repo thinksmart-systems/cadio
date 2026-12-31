@@ -22,7 +22,7 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "run_eval_scorecard.py"
 CLEAN_ENV = {
     k: v
     for k, v in os.environ.items()
-    if not k.startswith(("GIT_", "CADIO_EVAL_", "OPENAI_")) and k != "CANDIDATE_SHA"
+    if not k.startswith(("GIT_", "CADIO_EVAL_", "OPENAI_", "ALAN_")) and k != "CANDIDATE_SHA"
 }
 
 
@@ -930,6 +930,38 @@ class EvalScorecardUnitTest(unittest.TestCase):
             live_step_out = live_runner._slice_agent_bench(c3_task, live_step_corrupt)
             self.assertEqual(live_step_out["status"], "fail")
             self.assertEqual(live_step_out["hard_redlines"], ["step_corruption"])
+
+    def test_alan_account_credentials_and_fail_closed_missing_socket_cli(self):
+        self.assertFalse(sc.has_live_eval_credentials({}))
+        self.assertTrue(sc.has_live_eval_credentials({"CADIO_EVAL_ALAN_ACCOUNT": "vertex-prod"}))
+        self.assertTrue(sc.has_live_eval_credentials({}, alan_account="vertex-prod"))
+
+        sha = "7" * 40
+        with tempfile.TemporaryDirectory(prefix="cadio-eval-alan-cli-") as tmp:
+            root = Path(tmp)
+            bin_path, _ = make_stub_binary(root, sha)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_PATH),
+                    "--candidate-sha",
+                    sha,
+                    "--binary",
+                    str(bin_path),
+                    "--live",
+                    "--i-accept-live-api-spend",
+                ],
+                env={
+                    **CLEAN_ENV,
+                    "CADIO_EVAL_ALAN_ACCOUNT": "vertex-prod",
+                    "ALAN_AP_SOCKET": str(root / "nonexistent.sock"),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Alan aP socket not found", res.stderr)
 
 
 if __name__ == "__main__":

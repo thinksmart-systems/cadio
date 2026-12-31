@@ -263,12 +263,22 @@ jobs:
           path: release-assets/
           if-no-files-found: error
 
+      - name: Mint short-lived GitHub App publish token (when configured)
+        id: release_app_token
+        if: ${{ inputs.dry_run != true && vars.MERGE_QUEUE_APP_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.MERGE_QUEUE_APP_ID }}
+          private-key: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create non-force tag and publish Stable GitHub Release
         if: inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN }}
-          HAS_RELEASE_PUBLISH_TOKEN: ${{ secrets.RELEASE_PUBLISH_TOKEN != '' }}
+          RELEASE_PUBLISH_TOKEN: ${{ steps.release_app_token.outputs.token || secrets.RELEASE_PUBLISH_TOKEN }}
+          HAS_RELEASE_PUBLISH_TOKEN: ${{ steps.release_app_token.outputs.token != '' || secrets.RELEASE_PUBLISH_TOKEN != '' }}
           TAG: ${{ steps.promote.outputs.tag }}
           VERSION: ${{ steps.promote.outputs.version }}
           TARGET_SHA: ${{ steps.promote.outputs.target_sha }}
