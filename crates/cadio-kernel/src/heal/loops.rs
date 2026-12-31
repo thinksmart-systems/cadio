@@ -802,3 +802,52 @@ pub fn heal_inverted_inner_loops(body: &mut Body) -> Vec<(EntityId, EntityId)> {
 
     repaired
 }
+
+/// Reverse a complete shared rim only when both incident bands identify it
+/// as inverted. An open chain, a hole or a lone winding rim is insufficient.
+pub fn heal_inverted_band_rims(body: &mut Body) -> Vec<(EntityId, EntityId)> {
+    let mut repaired = Vec::new();
+    for shell_idx in 0..body.shells.len() {
+        let shell = &body.shells[shell_idx];
+        let mut pending = BTreeMap::new();
+        let mut pairs = Vec::new();
+        for (i, face) in shell.faces.iter().enumerate() {
+            let Some([first, second]) = crate::classify::band_senses(body, face) else {
+                continue;
+            };
+            if first == second {
+                continue;
+            }
+            // One rim disagrees with the material side. Its neighbour
+            // must independently select the opposite use of every edge.
+            let index = if first != face.sense { 0 } else { 1 };
+            let rim = &face.loops[index];
+            let mut direct = BTreeSet::new();
+            let mut opposite = BTreeSet::new();
+            for c in &rim.coedges {
+                direct.insert((c.edge, c.sense == Sense::Forward));
+                opposite.insert((c.edge, c.sense == Sense::Reversed));
+            }
+            if let Some(other) = pending.remove(&opposite) {
+                pairs.push((other, (i, index)));
+            } else {
+                pending.insert(direct, (i, index));
+            }
+        }
+        if pairs.is_empty() || !super::pcurve_repair::is_closed_shell(shell) {
+            continue;
+        }
+        let faces = &mut body.shells[shell_idx].faces;
+        for (a, b) in pairs {
+            repaired.push((faces[a.0].id, faces[b.0].id));
+            for (i, index) in [a, b] {
+                let coedges = &mut faces[i].loops[index].coedges;
+                coedges.reverse();
+                for c in coedges {
+                    c.sense = c.sense.flipped();
+                }
+            }
+        }
+    }
+    repaired
+}

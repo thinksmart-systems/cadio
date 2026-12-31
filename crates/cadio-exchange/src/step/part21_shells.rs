@@ -1197,6 +1197,11 @@ impl Part21 {
                 "reversed inverted inner hole loop on face {face_id} and its adjacent rim on face {sib_face_id} to restore manifold winding"
             ));
         }
+        for (a, b) in cadio_kernel::heal::heal_inverted_band_rims(&mut body) {
+            import_warnings.push(format!(
+                "reversed inverted shared band rim between faces {a} and {b}"
+            ));
+        }
         if body.shells.is_empty() {
             return Err(StepError::Unsupported(
                 "the file holds no MANIFOLD_SOLID_BREP, so it states no solid".to_owned(),

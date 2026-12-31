@@ -109,7 +109,11 @@ pub(super) fn orient_loops(body: &mut Body, probes: &BTreeMap<EntityId, Point3>)
             // instead of its complement, even when both walks sew.
             let (shell, face, ring) = keys[index];
             let face = &body.shells[shell].faces[face];
-            let sense = crate::classify::periodic_trim(body, face, ring)?.sense;
+            let sense = crate::classify::band_senses(body, face)
+                .map(|senses| senses[ring])
+                .or_else(|| {
+                    crate::classify::periodic_trim(body, face, ring).map(|trim| trim.sense)
+                })?;
             Some((sense != face.sense) ^ face.loops[ring].internal ^ turn[index])
         }) {
             inverted

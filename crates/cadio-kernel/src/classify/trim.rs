@@ -6,7 +6,7 @@ use super::{Chart, chart_of, covers_uv, linear};
 use crate::surface_eval::SurfaceEval;
 
 impl Chart {
-    fn winding_sign(period: f64, rim: &super::Rim) -> Option<f64> {
+    pub(super) fn winding_sign(period: f64, rim: &super::Rim) -> Option<f64> {
         let (a, b) = (rim.uv.first()?, rim.uv.last()?);
         let du = b.0 - a.0;
         ((du.abs() - period).abs() <= period * 0.25).then(|| du.signum())

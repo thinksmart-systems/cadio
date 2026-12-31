@@ -30,7 +30,7 @@ pub(crate) use cap::Cap;
 mod chart;
 use chart::{Chart, Rim, arc_closest, chart_of, covers_uv, crosses_ray, face_bounds, rim_closed};
 pub(crate) use chart::{
-    conservative_surface_bounds, curve_conservative_bounds, periodic_trim, unwrap_rim,
+    band_senses, conservative_surface_bounds, curve_conservative_bounds, periodic_trim, unwrap_rim,
 };
 mod distance;
 use distance::face_extrema;
