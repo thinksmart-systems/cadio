@@ -964,7 +964,7 @@ def _push_linear_ff(
     refspec = f"{candidate_sha}:refs/heads/{main_branch}"
     remote_url = _resolve_remote_push_url(worktree_dir, remote)
     gh_repo = github_app_auth.parse_github_repo_from_remote_url(remote_url)
-    app_cfg = github_app_auth.load_github_app_push_config() if gh_repo is not None else None
+    app_cfg = github_app_auth.load_merge_queue_app_config() if gh_repo is not None else None
 
     if app_cfg is not None and gh_repo is not None:
         owner, repo_name = gh_repo
@@ -972,6 +972,8 @@ def _push_linear_ff(
         token = github_app_auth.mint_github_app_installation_token(
             app_id=app_cfg["app_id"],
             private_key_path=app_cfg["private_key_path"],
+            keychain_service=app_cfg["keychain_service"],
+            keychain_account=app_cfg["keychain_account"],
             owner=owner,
             repo=repo_name,
             installation_id=app_cfg["installation_id"],
