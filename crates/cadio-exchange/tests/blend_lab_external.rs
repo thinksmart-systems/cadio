@@ -91,7 +91,30 @@ fn verify_occt_if_available(step_path: &Path, expected_vol: f64) {
     );
 }
 
+/// Project the walked 3D boundaries onto a cylinder cross-section. The two
+/// ends must cancel even when the bore is split across several faces.
+fn assert_band_winding(body: &Body, tag: &str) {
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        let Some(cadio_model::SurfaceDef::Cylinder { axis, radius, .. }) =
+            body.surface(face.surface)
+        else {
+            continue;
+        };
+        let [a, b] = face.loops.as_slice() else {
+            continue;
+        };
+        let area = |rim| mass::loop_vector_area(body, rim).dot(*axis);
+        let (left, right) = (area(a), area(b));
+        assert!(
+            (left + right).abs() < 1e-8 * radius * radius,
+            "{tag} face {:?} has inconsistent rim areas {left} and {right}",
+            face.id
+        );
+    }
+}
+
 fn round_trip_step_and_occt(body: &Body, tag: &str) {
+    assert_band_winding(body, tag);
     validate(body).unwrap_or_else(|e| panic!("{tag}: pre-export validate failed: {e:?}"));
     let mesh = tessellate(body, body.tolerance)
         .unwrap_or_else(|e| panic!("{tag}: pre-export tessellate failed: {e:?}"));
@@ -105,6 +128,7 @@ fn round_trip_step_and_occt(body: &Body, tag: &str) {
     let (rt_body, unit) =
         read_step(&tmp.0).unwrap_or_else(|e| panic!("{tag}: read_step failed: {e}"));
     assert_eq!(unit, Unit::Millimetre);
+    assert_band_winding(&rt_body, tag);
     validate(&rt_body).unwrap_or_else(|e| panic!("{tag}: round-trip validate failed: {e:?}"));
     let rt_mesh = tessellate(&rt_body, rt_body.tolerance)
         .unwrap_or_else(|e| panic!("{tag}: round-trip tessellate failed: {e:?}"));
@@ -493,4 +517,53 @@ fn phase2_toroidal_elbow_rim_fillets_validate_close_and_round_trip_step() {
     let w17_e7 = fillet_edges(&w17, &[EntityId::new(7)], 0.5, w17.tolerance)
         .expect("W17 Edge(7) inner bore fillet must build");
     validate(&w17_e7.body).expect("W17 Edge(7) must validate");
+}
+
+#[test]
+fn a_shared_band_repair_is_reported_once_and_survives_step_transfer() {
+    let fixture = external_dir().join("unseen_stepped_pocket.step");
+    let (part, report) = cadio_exchange::read_step_with_report(&fixture).expect("stepped bore");
+    let repairs = |report: &cadio_exchange::step::StepImportReport| {
+        report
+            .diagnostic
+            .warnings
+            .iter()
+            .filter(|w| w.contains("shared band rim"))
+            .count()
+    };
+    assert_eq!(repairs(&report), 1);
+    assert_band_winding(&part, "imported bore");
+    let text = cadio_exchange::step_text(&part, report.unit).expect("repaired stock exports");
+    let (back, report) = cadio_exchange::step::parse_step_with_report(&text).expect("read stock");
+    assert_eq!(repairs(&report), 0);
+    assert_band_winding(&back, "reopened bore");
+}
+
+#[test]
+fn an_inverted_rim_on_one_side_alone_cannot_turn_its_neighbour() {
+    let fixture = external_dir().join("unseen_stepped_pocket.step");
+    let (part, _) = read_step(&fixture).expect("stepped bore");
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, face) in part.shells[0].faces.iter().enumerate() {
+        if !matches!(
+            part.surface(face.surface),
+            Some(cadio_model::SurfaceDef::Cylinder { .. })
+        ) {
+            continue;
+        }
+        for (j, rim) in face.loops.iter().enumerate() {
+            let [c] = rim.coedges.as_slice() else {
+                continue;
+            };
+            if !seen.insert(c.edge) {
+                let mut damaged = part.clone();
+                damaged.shells[0].faces[i].loops[j].coedges[0].sense = c.sense.flipped();
+                let before = damaged.clone();
+                assert!(cadio_kernel::heal::heal_inverted_band_rims(&mut damaged).is_empty());
+                assert_eq!(damaged, before);
+                return;
+            }
+        }
+    }
+    panic!("expected a shared circular boundary");
 }

@@ -17,7 +17,7 @@ mod pcurve_surface;
 mod small_geometry;
 mod topology;
 
-pub use loops::heal_inverted_inner_loops;
+pub use loops::{heal_inverted_band_rims, heal_inverted_inner_loops};
 pub use pcurve_repair::{HealDefectCounts, diagnose_defects};
 
 use std::collections::{BTreeMap, BTreeSet};

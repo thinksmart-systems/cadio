@@ -702,3 +702,47 @@ fn partial_drill_lens_preserves_the_two_short_wall_edges() {
         }
     }
 }
+
+#[test]
+fn a_bore_through_a_stepped_wall_walks_each_band_on_the_material_side() {
+    let tol = Tolerance::default();
+    let axis = vector(0., 0., 1.);
+    let flange = boxed(Point3::new(0., 0., 3.), vector(34., 30., 6.));
+    let boss = cylinder(Point3::new(0., 0., 12.), axis, 10., 16.);
+    let stock = general_fuse(&flange, &boss, BooleanOperation::Union, tol)
+        .expect("boss on a flange")
+        .body;
+    for direction in [axis, axis * -1.] {
+        let tool = cylinder(Point3::new(0., 0., 10.), direction, 5., 24.);
+        let part = general_fuse(&stock, &tool, BooleanOperation::Removal, tol)
+            .expect("through bore")
+            .body;
+        validate(&part).expect("valid solid");
+        let mut bands = 0;
+        for face in part.shells.iter().flat_map(|s| &s.faces) {
+            let Some(SurfaceDef::Cylinder { radius, .. }) = part.surface(face.surface) else {
+                continue;
+            };
+            if (*radius - 5.).abs() > tol.linear() {
+                continue;
+            }
+            let [a, b] = face.loops.as_slice() else {
+                panic!("two rims on the bore");
+            };
+            let height = |rim: &Loop| {
+                let edge = part.edge(rim.coedges[0].edge).expect("rim edge");
+                part.vertex(edge.vertices[0]).expect("rim vertex").point.z
+            };
+            let (lower, upper) = if height(a) < height(b) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let area = |rim| mass::loop_vector_area(&part, rim).dot(axis);
+            assert!((area(lower) + 25. * PI).abs() < 1e-8);
+            assert!((area(upper) - 25. * PI).abs() < 1e-8);
+            bands += 1;
+        }
+        assert!(bands >= 2, "the bore must exercise an intermediate rim");
+    }
+}

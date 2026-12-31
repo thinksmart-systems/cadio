@@ -752,6 +752,31 @@ fn collapsed(uv: &[(f64, f64)], reference: (f64, f64)) -> bool {
         || (high.1 - low.1).abs() <= reference.1.abs().max(1.0) * slack
 }
 
+/// The face sense implied by each winding rim of a singly periodic band.
+/// In the positive chart the lower rim walks toward increasing u and the
+/// upper rim toward decreasing u. Neither ring closes in the unwrapped chart.
+pub(crate) fn band_senses(body: &Body, face: &Face) -> Option<[Sense; 2]> {
+    if face.loops.len() != 2 || face.states_holes() {
+        return None;
+    }
+    let (Some(_), None) = body.surface(face.surface)?.period() else {
+        return None;
+    };
+    let chart = chart_of(body, face, body.tolerance)?;
+    let (low, high) = chart.flat_band_v?;
+    let sense = |rim: &Rim| {
+        let ((_, a), (_, b)) = rim.uv_bounds?;
+        let lower = a + b < low + high;
+        let forward = rim.uv.last()?.0 > rim.uv.first()?.0;
+        Some(if forward == lower {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        })
+    };
+    Some([sense(&chart.rims[0])?, sense(&chart.rims[1])?])
+}
+
 pub(crate) struct PeriodicTrim {
     pub(crate) sense: Sense,
     pub(crate) rectangle: Option<Domain>,
