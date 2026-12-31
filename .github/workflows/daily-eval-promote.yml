@@ -53,6 +53,8 @@ jobs:
       ci_green: ${{ steps.resolve.outputs.ci_green }}
       eval_asset: ${{ steps.resolve.outputs.eval_asset }}
       eval_asset_sha256: ${{ steps.resolve.outputs.eval_asset_sha256 }}
+      eval_asset_linux: ${{ steps.resolve.outputs.eval_asset_linux }}
+      eval_asset_linux_sha256: ${{ steps.resolve.outputs.eval_asset_linux_sha256 }}
       dry_run: ${{ steps.resolve.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v7
@@ -96,6 +98,9 @@ jobs:
           eval_asset_url="$(jq -er '.targets["aarch64-apple-darwin"].url' "$work/beta-v2.json")"
           eval_asset="${eval_asset_url##*/}"
           eval_asset_sha256="$(jq -er '.targets["aarch64-apple-darwin"].sha256' "$work/beta-v2.json")"
+          eval_asset_linux_url="$(jq -r '.targets["x86_64-unknown-linux-gnu"].url // empty' "$work/beta-v2.json")"
+          eval_asset_linux="${eval_asset_linux_url##*/}"
+          eval_asset_linux_sha256="$(jq -r '.targets["x86_64-unknown-linux-gnu"].sha256 // empty' "$work/beta-v2.json")"
 
           if [[ ! "$candidate_sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "error: invalid beta-v2.json target_sha: '$candidate_sha'" >&2
@@ -138,6 +143,8 @@ jobs:
               printf 'ci_green=true\n'
               printf 'eval_asset=%s\n' "$eval_asset"
               printf 'eval_asset_sha256=%s\n' "$eval_asset_sha256"
+              printf 'eval_asset_linux=%s\n' "$eval_asset_linux"
+              printf 'eval_asset_linux_sha256=%s\n' "$eval_asset_linux_sha256"
               printf 'dry_run=%s\n' "$dry_run"
             } >> "$GITHUB_OUTPUT"
             {
@@ -195,21 +202,40 @@ jobs:
             printf 'ci_green=true\n'
             printf 'eval_asset=%s\n' "$eval_asset"
             printf 'eval_asset_sha256=%s\n' "$eval_asset_sha256"
+            printf 'eval_asset_linux=%s\n' "$eval_asset_linux"
+            printf 'eval_asset_linux_sha256=%s\n' "$eval_asset_linux_sha256"
             printf 'dry_run=%s\n' "$dry_run"
           } >> "$GITHUB_OUTPUT"
 
   eval:
-    name: Layer C Exact-SHA Eval Scorecard (macos-latest)
+    name: Layer C Exact-SHA Eval Scorecard
     needs: [prepare]
     if: ${{ needs.prepare.outputs.should_eval == 'true' }}
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.CADIO_EVAL_RUNS_ON || '["macos-latest"]') }}
     timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     outputs:
       passed: ${{ steps.scorecard.outputs.passed }}
       receipt_artifact: ${{ steps.scorecard.outputs.receipt_artifact }}
       receipt_sha256: ${{ steps.scorecard.outputs.receipt_sha256 }}
       has_regressions: ${{ steps.scorecard.outputs.has_regressions }}
     steps:
+      - name: Fail-closed self-hosted safety guard (main + schedule/workflow_dispatch only)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" != "refs/heads/main" ]; then
+            echo "error: refusing to run Eval on non-main ref '${REF_NAME}' (requires refs/heads/main)" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" != "schedule" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "error: refusing to run Eval on unsupported event '${EVENT_NAME}' (requires schedule or workflow_dispatch)" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.candidate_sha }}
@@ -220,32 +246,65 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: eval-blend-lab-aarch64-apple-darwin
+          key: eval-blend-lab-${{ runner.os }}-${{ runner.arch }}
 
       - name: Download and verify exact-SHA signed Beta archive
+        id: beta_archive
         env:
           GH_TOKEN: ${{ github.token }}
           BETA_VERSION: ${{ needs.prepare.outputs.beta_version }}
           EVAL_ASSET: ${{ needs.prepare.outputs.eval_asset }}
           EVAL_ASSET_SHA256: ${{ needs.prepare.outputs.eval_asset_sha256 }}
+          EVAL_ASSET_LINUX: ${{ needs.prepare.outputs.eval_asset_linux }}
+          EVAL_ASSET_LINUX_SHA256: ${{ needs.prepare.outputs.eval_asset_linux_sha256 }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/cadio-eval"
           mkdir -p "$work/download" "$work/app"
           beta_tag="v${BETA_VERSION}"
-          gh release download "$beta_tag" --repo "$GITHUB_REPOSITORY" --dir "$work/download" \
-            --pattern "$EVAL_ASSET" \
-            --pattern checksums.txt \
-            --clobber
-          actual_sha="$(shasum -a 256 "$work/download/$EVAL_ASSET" | awk '{print $1}')"
-          if [ "$actual_sha" != "$EVAL_ASSET_SHA256" ]; then
-            echo "error: downloaded beta archive SHA-256 ($actual_sha) != pinned beta-v2.json SHA-256 ($EVAL_ASSET_SHA256)" >&2
+
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            gh release download "$beta_tag" --repo "$GITHUB_REPOSITORY" --dir "$work/download" \
+              --pattern "$EVAL_ASSET" \
+              --pattern checksums.txt \
+              --clobber
+            actual_sha="$(shasum -a 256 "$work/download/$EVAL_ASSET" | awk '{print $1}')"
+            if [ "$actual_sha" != "$EVAL_ASSET_SHA256" ]; then
+              echo "error: downloaded beta archive SHA-256 ($actual_sha) != pinned beta-v2.json SHA-256 ($EVAL_ASSET_SHA256)" >&2
+              exit 1
+            fi
+            grep -Fq "${EVAL_ASSET_SHA256}  ${EVAL_ASSET}" "$work/download/checksums.txt"
+            ditto -x -k "$work/download/$EVAL_ASSET" "$work/app"
+            test -x "$work/app/Cadio.app/Contents/MacOS/cadio"
+            codesign --verify --deep --strict --verbose=2 "$work/app/Cadio.app"
+            printf 'binary=%s\n' "$work/app/Cadio.app/Contents/MacOS/cadio" >> "$GITHUB_OUTPUT"
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            arch="$(uname -m)"
+            if [ "$arch" != "x86_64" ]; then
+              echo "error: unsupported Linux eval host architecture '$arch' (expected x86_64)" >&2
+              exit 1
+            fi
+            if [ -z "${EVAL_ASSET_LINUX:-}" ] || [ -z "${EVAL_ASSET_LINUX_SHA256:-}" ]; then
+              echo "error: beta-v2.json is missing x86_64-unknown-linux-gnu target metadata" >&2
+              exit 1
+            fi
+            gh release download "$beta_tag" --repo "$GITHUB_REPOSITORY" --dir "$work/download" \
+              --pattern "$EVAL_ASSET_LINUX" \
+              --pattern checksums.txt \
+              --clobber
+            actual_sha="$(sha256sum "$work/download/$EVAL_ASSET_LINUX" | awk '{print $1}')"
+            if [ "$actual_sha" != "$EVAL_ASSET_LINUX_SHA256" ]; then
+              echo "error: downloaded Linux beta archive SHA-256 ($actual_sha) != pinned beta-v2.json SHA-256 ($EVAL_ASSET_LINUX_SHA256)" >&2
+              exit 1
+            fi
+            grep -Fq "${EVAL_ASSET_LINUX_SHA256}  ${EVAL_ASSET_LINUX}" "$work/download/checksums.txt"
+            tar -xzf "$work/download/$EVAL_ASSET_LINUX" -C "$work/app"
+            test -x "$work/app/Cadio/bin/cadio"
+            printf 'binary=%s\n' "$work/app/Cadio/bin/cadio" >> "$GITHUB_OUTPUT"
+          else
+            echo "error: unsupported Eval runner OS '$RUNNER_OS'" >&2
             exit 1
           fi
-          grep -Fq "${EVAL_ASSET_SHA256}  ${EVAL_ASSET}" "$work/download/checksums.txt"
-          ditto -x -k "$work/download/$EVAL_ASSET" "$work/app"
-          test -x "$work/app/Cadio.app/Contents/MacOS/cadio"
-          codesign --verify --deep --strict --verbose=2 "$work/app/Cadio.app"
 
       - name: Build exact-SHA blend_lab evaluator
         if: ${{ needs.prepare.outputs.dry_run != 'true' }}
@@ -295,6 +354,10 @@ jobs:
           CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL || 'gpt-5.4' }}
           CADIO_EVAL_LIVE: ${{ vars.CADIO_EVAL_LIVE || 'false' }}
           CADIO_EVAL_RUNNER: ${{ vars.CADIO_EVAL_RUNNER }}
+          CADIO_EVAL_ALAN_ACCOUNT: ${{ vars.CADIO_EVAL_ALAN_ACCOUNT }}
+          ALAN_AP_SOCKET: ${{ vars.ALAN_AP_SOCKET }}
+          CADIO_EVAL_REASONING_EFFORT: ${{ vars.CADIO_EVAL_REASONING_EFFORT }}
+          EVAL_BINARY: ${{ steps.beta_archive.outputs.binary }}
         run: |
           set -euo pipefail
           out_dir="$RUNNER_TEMP/cadio-eval/out"
@@ -306,7 +369,7 @@ jobs:
           cmd=(
             python3 scripts/run_eval_scorecard.py
             --candidate-sha "$CANDIDATE_SHA"
-            --binary "$RUNNER_TEMP/cadio-eval/app/Cadio.app/Contents/MacOS/cadio"
+            --binary "$EVAL_BINARY"
             --beta-version "$BETA_VERSION"
             --ci-green true
             --max-budget-usd "$MAX_BUDGET_USD"
@@ -335,7 +398,7 @@ jobs:
           elif [ -n "${CADIO_EVAL_RUNNER:-}" ]; then
             "${cmd[@]}" --runner "$CADIO_EVAL_RUNNER"
             rc=$?
-          elif [ "${CADIO_EVAL_LIVE:-false}" = "true" ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${CADIO_EVAL_API_KEY:-}" ]; }; then
+          elif [ "${CADIO_EVAL_LIVE:-false}" = "true" ] && { [ -n "${CADIO_EVAL_ALAN_ACCOUNT:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${CADIO_EVAL_API_KEY:-}" ]; }; then
             "${cmd[@]}" --live --i-accept-live-api-spend
             rc=$?
           else

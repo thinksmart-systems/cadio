@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import github_app_auth as gh_auth  # noqa: E402
 import merge_queue as mq  # noqa: E402
 
 
@@ -114,8 +117,9 @@ class MergeQueueIntegrationTests(unittest.TestCase):
         clean = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("CADIO_BLIND_REVIEW_", "CADIO_MQ_"))
+            if not k.startswith(("CADIO_BLIND_REVIEW_", "CADIO_MQ_", "MERGE_QUEUE_"))
         }
+        clean["MERGE_QUEUE_APP_ENV_FILE"] = ""
         patcher = mock.patch.dict(os.environ, clean, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -417,6 +421,257 @@ class MergeQueueIntegrationTests(unittest.TestCase):
             self.assertEqual([i["branch"] for i in second["landed"]], ["feat/grandchild"])
             self.assertEqual(second["bounced"], [])
             self.assertEqual(_git(fx["bare"], "show", "main:docs/grandchild.md"), "grandchild ok")
+
+    def test_github_app_auth_config_jwt_token_askpass_and_push_redaction(self):
+        self.assertTrue(mq.is_core_path("scripts/github_app_auth.py"))
+
+        # 1. Remote URL parser recognizes GitHub SSH/HTTPS and ignores local bare paths.
+        self.assertEqual(
+            gh_auth.parse_github_repo_from_remote_url("git@github.com:thinksmart-systems/cadio.git"),
+            ("thinksmart-systems", "cadio"),
+        )
+        self.assertEqual(
+            gh_auth.parse_github_repo_from_remote_url("https://github.com/thinksmart-systems/cadio.git"),
+            ("thinksmart-systems", "cadio"),
+        )
+        self.assertEqual(
+            gh_auth.parse_github_repo_from_remote_url("ssh://git@github.com/thinksmart-systems/cadio"),
+            ("thinksmart-systems", "cadio"),
+        )
+        self.assertIsNone(gh_auth.parse_github_repo_from_remote_url("/tmp/origin.git"))
+        self.assertIsNone(gh_auth.parse_github_repo_from_remote_url("file:///tmp/origin.git"))
+
+        with tempfile.TemporaryDirectory(prefix="cadio-ghapp-") as tmp:
+            root = Path(tmp)
+            key_path = root / "app.pem"
+            key_path.write_text("DUMMY PEM\n", encoding="utf-8")
+            env_file = root / "merge-queue.env"
+            env_file.write_text(
+                "# ThinkSmart Merge Queue GitHub App\n"
+                'export MERGE_QUEUE_APP_ID="123456"\n'
+                f"MERGE_QUEUE_APP_PRIVATE_KEY_PATH='{key_path}'\n",
+                encoding="utf-8",
+            )
+
+            # Unconfigured returns None; explicit MERGE_QUEUE_APP_ENV_FILE="" and MERGE_QUEUE_APP_AUTH=0
+            # MUST NOT fall back to ~/.config/thinksmart/merge-queue.env even when populated!
+            fake_home = root / "fake-home"
+            default_cfg_path = fake_home / ".config" / "thinksmart" / "merge-queue.env"
+            default_cfg_path.parent.mkdir(parents=True)
+            default_cfg_path.write_text(
+                f'MERGE_QUEUE_APP_ID="555555"\nMERGE_QUEUE_APP_PRIVATE_KEY_PATH="{key_path}"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"HOME": str(fake_home)}):
+                self.assertIsNone(gh_auth.load_github_app_push_config({"MERGE_QUEUE_APP_ENV_FILE": ""}))
+                self.assertIsNone(gh_auth.load_github_app_push_config({"MERGE_QUEUE_ENV_FILE": ""}))
+                self.assertIsNone(gh_auth.load_github_app_push_config({"MERGE_QUEUE_APP_AUTH": "0"}))
+                loaded_default = gh_auth.load_github_app_push_config({})
+                assert loaded_default is not None
+                self.assertEqual(loaded_default["app_id"], "555555")
+
+            self.assertIsNone(gh_auth.load_github_app_push_config({}, env_file=root / "absent.env"))
+            with self.assertRaises(ValueError):
+                gh_auth.load_github_app_push_config({"MERGE_QUEUE_APP_ID": "123"}, env_file=root / "absent.env")
+            with self.assertRaises(ValueError):
+                gh_auth.load_github_app_push_config(
+                    {"MERGE_QUEUE_APP_ID": "123", "MERGE_QUEUE_APP_PRIVATE_KEY_PATH": str(root / "missing.pem")},
+                    env_file=root / "absent.env",
+                )
+
+            # Loads dotenv cleanly and lets explicit env override dotenv.
+            cfg = gh_auth.load_github_app_push_config({}, env_file=env_file)
+            assert cfg is not None
+            self.assertEqual(cfg["app_id"], "123456")
+            self.assertEqual(os.path.realpath(cfg["private_key_path"]), os.path.realpath(str(key_path)))
+            cfg_override = gh_auth.load_github_app_push_config({"MERGE_QUEUE_APP_ID": "999999"}, env_file=env_file)
+            assert cfg_override is not None
+            self.assertEqual(cfg_override["app_id"], "999999")
+
+            # 2. JWT builder invokes openssl dgst -sha256 -sign and emits 3-segment RS256 JWT.
+            seen_openssl_cmd: list[str] = []
+
+            def fake_openssl(cmd, *, input, capture_output, check):
+                seen_openssl_cmd.extend(cmd)
+                self.assertIn(b".", input)
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"raw-sig-bytes", stderr=b"")
+
+            jwt = gh_auth.build_github_app_jwt(
+                app_id="123456",
+                private_key_path=str(key_path),
+                now_ts=1_700_000_000,
+                run_cmd=fake_openssl,
+            )
+            self.assertEqual(seen_openssl_cmd[:4], ["openssl", "dgst", "-sha256", "-sign"])
+            parts = jwt.split(".")
+            self.assertEqual(len(parts), 3)
+
+            # 2b. Real openssl RSA-2048 sign + verify roundtrip when openssl is on PATH.
+            if shutil.which("openssl"):
+                real_key = root / "real.pem"
+                real_pub = root / "real.pub"
+                subprocess.run(
+                    ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(real_key)],
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["openssl", "pkey", "-in", str(real_key), "-pubout", "-out", str(real_pub)],
+                    check=True,
+                    capture_output=True,
+                )
+                real_jwt = gh_auth.build_github_app_jwt(app_id="123456", private_key_path=str(real_key), now_ts=1_700_000_000)
+                h_b64, p_b64, sig_b64 = real_jwt.split(".")
+                padded = sig_b64 + "=" * (-len(sig_b64) % 4)
+                sig_file = root / "jwt.sig"
+                sig_file.write_bytes(base64.urlsafe_b64decode(padded))
+                verify_res = subprocess.run(
+                    ["openssl", "dgst", "-sha256", "-verify", str(real_pub), "-signature", str(sig_file)],
+                    input=f"{h_b64}.{p_b64}".encode("ascii"),
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(verify_res.returncode, 0, verify_res.stderr.decode("utf-8", errors="replace"))
+
+            # 3. Installation lookup + single-repo token minting via mocked urllib.request.urlopen.
+            seen_requests: list[tuple[str, str, dict | None]] = []
+
+            class _FakeResp:
+                def __init__(self, payload: object) -> None:
+                    self._raw = json.dumps(payload).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, _et, _ev, _tb):
+                    return False
+
+            def fake_urlopen(req, timeout=20.0):
+                body = json.loads(req.data.decode("utf-8")) if req.data else None
+                seen_requests.append((req.get_method(), req.full_url, body))
+                self.assertEqual(req.get_header("Authorization"), f"Bearer {jwt}")
+                if req.full_url.endswith("/repos/thinksmart-systems/cadio/installation"):
+                    return _FakeResp({"id": 778899, "account": {"login": "thinksmart-systems"}})
+                if req.full_url.endswith("/app/installations/778899/access_tokens"):
+                    return _FakeResp({"token": "ghs_secret+install/token_987654321"})
+                raise AssertionError(f"unexpected URL {req.full_url}")
+
+            with mock.patch.object(gh_auth, "build_github_app_jwt", return_value=jwt):
+                minted = gh_auth.mint_github_app_installation_token(
+                    app_id="123456",
+                    private_key_path=str(key_path),
+                    owner="thinksmart-systems",
+                    repo="cadio",
+                    urlopen_fn=fake_urlopen,
+                )
+            self.assertEqual(minted, "ghs_secret+install/token_987654321")
+            self.assertEqual(seen_requests[0][1], "https://api.github.com/repos/thinksmart-systems/cadio/installation")
+            self.assertEqual(seen_requests[1][0], "POST")
+            self.assertEqual(
+                seen_requests[1][2],
+                {"repositories": ["cadio"], "permissions": {"contents": "write"}},
+            )
+
+            # Workflow-touching push requests least-privilege workflows: write alongside contents: write.
+            seen_requests.clear()
+            with mock.patch.object(gh_auth, "build_github_app_jwt", return_value=jwt):
+                gh_auth.mint_github_app_installation_token(
+                    app_id="123456",
+                    private_key_path=str(key_path),
+                    owner="thinksmart-systems",
+                    repo="cadio",
+                    include_workflows=True,
+                    urlopen_fn=fake_urlopen,
+                )
+            self.assertEqual(
+                seen_requests[1][2],
+                {"repositories": ["cadio"], "permissions": {"contents": "write", "workflows": "write"}},
+            )
+
+            # Redaction scrubs BOTH raw and URL-encoded forms of secrets.
+            self.assertEqual(
+                gh_auth.redact_secrets("raw ghs_secret+install/token_987654321 enc ghs_secret%2Binstall%2Ftoken_987654321", [minted]),
+                "raw [REDACTED] enc [REDACTED]",
+            )
+
+            # 4. Ephemeral GIT_ASKPASS serves x-access-token + token and deletes files on exit.
+            with gh_auth.ephemeral_git_askpass(minted) as ask_env:
+                askpass = Path(ask_env["GIT_ASKPASS"])
+                self.assertTrue(askpass.is_file())
+                self.assertEqual(ask_env["GIT_TERMINAL_PROMPT"], "0")
+                u_out = subprocess.check_output([str(askpass), "Username for 'https://github.com':"], text=True).strip()
+                p_out = subprocess.check_output([str(askpass), "Password for 'https://x-access-token@github.com':"], text=True).strip()
+                self.assertEqual(u_out, "x-access-token")
+                self.assertEqual(p_out, minted)
+                ask_dir = askpass.parent
+            self.assertFalse(ask_dir.exists())
+
+            # 5. _push_linear_ff clears credential.helper + global/URL-scoped http.extraheader,
+            #    requests workflows:write when .github/workflows/ changed, redacts raw & URL-encoded
+            #    tokens from stderr on failure, and syncs refs/remotes/<remote>/<branch> on success.
+            captured_git_calls: list[tuple[list[str], dict | None]] = []
+            seen_mint_kwargs: list[dict] = []
+
+            def fake_mint(**kwargs):
+                seen_mint_kwargs.append(kwargs)
+                return minted
+
+            def make_fake_run_git(push_ok: bool):
+                def _run(repo_dir, args, *, allow_fail=False, env=None):
+                    captured_git_calls.append((list(args), dict(env) if env else None))
+                    if args[:2] == ["remote", "get-url"]:
+                        return {"ok": True, "returncode": 0, "stdout": "git@github.com:thinksmart-systems/cadio.git\n", "stderr": ""}
+                    if args[:2] == ["diff", "--name-only"]:
+                        return {"ok": True, "returncode": 0, "stdout": ".github/workflows/ci.yml\0", "stderr": ""}
+                    if args[:1] == ["update-ref"]:
+                        return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+                    if push_ok:
+                        return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+                    return {
+                        "ok": False,
+                        "returncode": 1,
+                        "stdout": "",
+                        "stderr": f"fatal: auth failed with leaked {minted} and ghs_secret%2Binstall%2Ftoken_987654321",
+                    }
+                return _run
+
+            with mock.patch.dict(
+                os.environ,
+                {"MERGE_QUEUE_APP_ID": "123456", "MERGE_QUEUE_APP_PRIVATE_KEY_PATH": str(key_path)},
+            ):
+                with mock.patch.object(gh_auth, "mint_github_app_installation_token", side_effect=fake_mint):
+                    with mock.patch.object(mq, "run_git", side_effect=make_fake_run_git(push_ok=False)):
+                        push_res = mq._push_linear_ff(str(root), "origin", "main", "a" * 40, base_sha="b" * 40)
+
+            self.assertFalse(push_res["ok"])
+            self.assertTrue(seen_mint_kwargs[0]["include_workflows"])
+            self.assertNotIn(minted, push_res["stderr"])
+            self.assertNotIn("ghs_secret%2B", push_res["stderr"])
+            self.assertIn("[REDACTED]", push_res["stderr"])
+            push_args, push_env = captured_git_calls[-1]
+            self.assertIn("credential.helper=", push_args)
+            self.assertIn("http.extraheader=", push_args)
+            self.assertIn("http.https://github.com/.extraheader=", push_args)
+            self.assertIn("https://github.com/thinksmart-systems/cadio.git", push_args)
+            self.assertNotIn(minted, " ".join(push_args))
+            assert push_env is not None
+            self.assertIn("GIT_ASKPASS", push_env)
+            self.assertNotIn(minted, " ".join(push_env.values()))
+
+            # Successful URL push updates refs/remotes/origin/main to candidate_sha.
+            captured_git_calls.clear()
+            with mock.patch.dict(
+                os.environ,
+                {"MERGE_QUEUE_APP_ID": "123456", "MERGE_QUEUE_APP_PRIVATE_KEY_PATH": str(key_path)},
+            ):
+                with mock.patch.object(gh_auth, "mint_github_app_installation_token", side_effect=fake_mint):
+                    with mock.patch.object(mq, "run_git", side_effect=make_fake_run_git(push_ok=True)):
+                        ok_push = mq._push_linear_ff(str(root), "origin", "main", "a" * 40, base_sha="b" * 40)
+            self.assertTrue(ok_push["ok"])
+            self.assertEqual(captured_git_calls[-1][0], ["update-ref", "refs/remotes/origin/main", "a" * 40])
 
 
 if __name__ == "__main__":

@@ -118,6 +118,13 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("secrets.RELEASE_PUBLISH_TOKEN", build)
         self.assertIn("GH_TOKEN: ${{ github.token }}", build)
         self.assertIn("fetch-tags: true", build)
+        self.assertIn("uses: actions/create-github-app-token@v3", build)
+        self.assertIn("if: ${{ inputs.should_publish && vars.MERGE_QUEUE_APP_ID != '' }}", build)
+        self.assertIn("app-id: ${{ vars.MERGE_QUEUE_APP_ID }}", build)
+        self.assertIn("private-key: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY }}", build)
+        self.assertIn("permission-contents: write", build)
+        self.assertIn("permission-workflows: write", build)
+        self.assertIn("RELEASE_PUBLISH_TOKEN: ${{ steps.release_app_token.outputs.token || secrets.RELEASE_PUBLISH_TOKEN }}", build)
 
         # Early no-op guard invokes check_beta_debounce.py and gates release job on should_build == 'true'.
         self.assertIn("python3 scripts/check_beta_debounce.py", beta)
@@ -141,6 +148,13 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn('--expected-beta-version "$beta_ver"', promote)
         self.assertIn("secrets.RELEASE_PUBLISH_TOKEN", promote)
         self.assertIn("GH_TOKEN: ${{ github.token }}", promote)
+        self.assertIn("uses: actions/create-github-app-token@v3", promote)
+        self.assertIn("if: ${{ inputs.dry_run != true && vars.MERGE_QUEUE_APP_ID != '' }}", promote)
+        self.assertIn("app-id: ${{ vars.MERGE_QUEUE_APP_ID }}", promote)
+        self.assertIn("private-key: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY }}", promote)
+        self.assertIn("permission-contents: write", promote)
+        self.assertIn("permission-workflows: write", promote)
+        self.assertIn("RELEASE_PUBLISH_TOKEN: ${{ steps.release_app_token.outputs.token || secrets.RELEASE_PUBLISH_TOKEN }}", promote)
         # Least-privilege scoping: actions/checkout must NOT receive RELEASE_PUBLISH_TOKEN.
         checkout_block = promote.split("actions/checkout@v7", 1)[1].split("- name:", 1)[0]
         self.assertNotIn("RELEASE_PUBLISH_TOKEN", checkout_block)
@@ -188,6 +202,19 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         )
         self.assertIn("exact-SHA blend_lab binary missing or non-executable", daily)
         self.assertIn("CADIO_EVAL_MODEL: ${{ vars.CADIO_EVAL_MODEL || 'gpt-5.4' }}", daily)
+        # Self-hosted runner support + fail-closed main/event safety guard BEFORE checkout + Alan /mnt/llm vars.
+        self.assertIn("""runs-on: ${{ fromJSON(vars.CADIO_EVAL_RUNS_ON || '["macos-latest"]') }}""", daily)
+        eval_section = daily.split("\n  eval:\n", 1)[1]
+        self.assertLess(
+            eval_section.index('if [ "$REF_NAME" != "refs/heads/main" ]; then'),
+            eval_section.index("actions/checkout@v7"),
+        )
+        self.assertIn('if [ "$EVENT_NAME" != "schedule" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then', eval_section)
+        self.assertIn("CADIO_EVAL_ALAN_ACCOUNT: ${{ vars.CADIO_EVAL_ALAN_ACCOUNT }}", daily)
+        self.assertIn("ALAN_AP_SOCKET: ${{ vars.ALAN_AP_SOCKET }}", daily)
+        self.assertIn("CADIO_EVAL_REASONING_EFFORT: ${{ vars.CADIO_EVAL_REASONING_EFFORT }}", daily)
+        self.assertIn('[ -n "${CADIO_EVAL_ALAN_ACCOUNT:-}" ]', daily)
+        self.assertIn('elif [ "$RUNNER_OS" = "Linux" ]; then', daily)
 
         # Real publication handoff requires passing Eval receipt and dry_run != true;
         # dry runs exercise promote-stable.yml via a separate non-publishing job.
@@ -210,6 +237,10 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("fail_closed_all", ci)
         # Preserve the GitHub ruleset required check name verbatim!
         self.assertRegex(ci, r"(?m)^\s{2}required:\n\s{4}name:\s*CI required\s*$")
+        # Real Linux bwrap sandbox verification in fast-gate on Ubuntu.
+        self.assertIn("bubblewrap", ci)
+        self.assertIn("apparmor_restrict_unprivileged_userns", ci)
+        self.assertIn("CADIO_REQUIRE_BWRAP_TEST=1 python3 -B -m unittest -v scripts/tests/test_blind_review.py", ci)
 
     def test_justfile_exposes_e2e_and_eval_recipes(self):
         text = JUSTFILE.read_text(encoding="utf-8")

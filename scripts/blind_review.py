@@ -866,13 +866,33 @@ def _safe_runtime_prefixes(real_exe: str, is_python: bool, roots: dict[str, str 
     return accepted
 
 
-def _detect_working_bwrap() -> str | None:
+def _append_bwrap_sys_mounts(args: list[str]) -> list[str]:
+    bound: list[str] = []
+    for sys_dir in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"):
+        try:
+            st = os.lstat(sys_dir)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            args.extend(["--symlink", os.readlink(sys_dir), sys_dir])
+        else:
+            args.extend(["--ro-bind", sys_dir, sys_dir])
+            bound.append(sys_dir)
+    return bound
+
+
+def _detect_working_bwrap(*, allow_network: bool = False) -> str | None:
     bwrap = shutil.which("bwrap")
     if not bwrap:
         return None
+    probe_args = [bwrap, "--die-with-parent", "--unshare-pid"]
+    if not allow_network:
+        probe_args.append("--unshare-net")
+    _append_bwrap_sys_mounts(probe_args)
+    probe_args.extend(["--proc", "/proc", "--dev", "/dev", "--remount-ro", "/", "--", "/bin/true"])
     try:
         probe = subprocess.run(
-            [bwrap, "--ro-bind", "/", "/", "--", "/bin/true"],
+            probe_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=5,
@@ -956,23 +976,16 @@ def _build_bwrap_args(
     args = ["--die-with-parent", "--unshare-pid"]
     if not allow_network:
         args.append("--unshare-net")
-    for sys_dir in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"):
-        try:
-            st = os.lstat(sys_dir)
-        except OSError:
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            args.extend(["--symlink", os.readlink(sys_dir), sys_dir])
-        else:
-            args.extend(["--ro-bind", sys_dir, sys_dir])
+    bound = _append_bwrap_sys_mounts(args)
     args.extend(["--proc", "/proc", "--dev", "/dev"])
-    bound: list[str] = []
     for target in [*runtime_prefixes, real_exe, script_path, *grant_ro_paths]:
         if not target or any(_is_subpath(existing, target) for existing in bound):
             continue
         bound.append(target)
         args.extend(["--ro-bind", target, target])
-    args.extend(["--ro-bind", workdir, workdir, "--chdir", workdir, "--", inner_command, *inner_args])
+    args.extend(
+        ["--ro-bind", workdir, workdir, "--remount-ro", "/", "--chdir", workdir, "--", inner_command, *inner_args]
+    )
     return args
 
 
@@ -1042,7 +1055,9 @@ def build_isolated_runner_plan(
         }
 
     if effective_platform.startswith("linux"):
-        resolved_bwrap = bwrap_path if bwrap_path is not None else _detect_working_bwrap()
+        resolved_bwrap = (
+            bwrap_path if bwrap_path is not None else _detect_working_bwrap(allow_network=allow_network)
+        )
         if resolved_bwrap:
             return {
                 "backend": "bwrap",
