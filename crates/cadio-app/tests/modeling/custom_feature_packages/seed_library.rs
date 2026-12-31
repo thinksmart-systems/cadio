@@ -29,6 +29,7 @@ const OFFICIAL_DSL_PACKAGES: &[(&str, &str)] = &[
     ("cadio.dsl/rib_web", "rib_web"),
     ("cadio.dsl/cable_clip", "cable_clip"),
     ("cadio.dsl/mounting_lug", "mounting_lug"),
+    ("cadio.dsl/coil_spring", "coil_spring"),
 ];
 
 fn assert_watertight_valid(body: &cadio_model::Body, label: &str) {
@@ -598,6 +599,16 @@ fn dsl_seed_library_bounds_and_require_geometric_refusals_preserve_state() {
             "cadio.dsl/mounting_lug",
             json!({ "bore_diameter": 18.0, "ear_radius": 14.0, "counterbore": true }),
             "counterbore diameter",
+        ),
+        (
+            "cadio.dsl/coil_spring",
+            json!({ "wire_diameter": 6.0, "mean_diameter": 46.0, "active_coils": 8, "free_length": 128.0, "travel": 70.0 }),
+            "Coil bind",
+        ),
+        (
+            "cadio.dsl/coil_spring",
+            json!({ "wire_diameter": 10.0, "mean_diameter": 10.5 }),
+            "Mean coil diameter",
         ),
     ];
 

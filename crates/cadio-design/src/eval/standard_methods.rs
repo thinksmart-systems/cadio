@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::standard::{
-    BearingBuilder, BearingSeries, ExternalThreadBuilder, ExtrusionSeries, FastenerStandard,
-    GearBuilder, Handedness, HexBoltBuilder, HexNutBuilder, IsoMetricSize, ShcsBuilder,
-    StandardPartError, TSlotExtrusionBuilder, ThreadMode, ThreadPitchSeries, WasherBuilder,
+    BearingBuilder, BearingSeries, CoilSpringBuilder, ExternalThreadBuilder, ExtrusionSeries,
+    FastenerStandard, GearBuilder, Handedness, HexBoltBuilder, HexNutBuilder, IsoMetricSize,
+    ShcsBuilder, SpringEndStyle, StandardPartError, TSlotExtrusionBuilder, ThreadMode,
+    ThreadPitchSeries, WasherBuilder,
 };
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub(super) enum StandardEnumValue {
     ThreadPitchSeries(ThreadPitchSeries),
     BearingSeries(BearingSeries),
     ExtrusionSeries(ExtrusionSeries),
+    SpringEndStyle(SpringEndStyle),
 }
 
 impl StandardEnumValue {
@@ -29,8 +31,20 @@ impl StandardEnumValue {
             Self::ThreadPitchSeries(_) => "ThreadPitchSeries",
             Self::BearingSeries(_) => "BearingSeries",
             Self::ExtrusionSeries(_) => "ExtrusionSeries",
+            Self::SpringEndStyle(_) => "SpringEndStyle",
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TrackedCoilSpringBuilder {
+    builder: CoilSpringBuilder,
+    wire_diameter: TrackedScalar,
+    mean_diameter: TrackedScalar,
+    active_coils: TrackedScalar,
+    free_length: TrackedScalar,
+    compressed_length: Option<TrackedScalar>,
+    travel: Option<TrackedScalar>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +57,7 @@ pub(super) enum StandardBuilderValue {
     Gear(GearBuilder),
     Bearing(BearingBuilder),
     Extrusion(TSlotExtrusionBuilder),
+    CoilSpring(Box<TrackedCoilSpringBuilder>),
 }
 
 impl StandardBuilderValue {
@@ -56,6 +71,7 @@ impl StandardBuilderValue {
             Self::Gear(_) => "GearBuilder",
             Self::Bearing(_) => "BearingBuilder",
             Self::Extrusion(_) => "TSlotExtrusionBuilder",
+            Self::CoilSpring(_) => "CoilSpringBuilder",
         }
     }
 }
@@ -67,15 +83,18 @@ fn strip_standard_prefix(path: &str) -> &str {
         "cadio_design::standard::gears::",
         "cadio_design::standard::bearings::",
         "cadio_design::standard::extrusions::",
+        "cadio_design::standard::springs::",
         "cadio_design::standard::",
         "standard::fasteners::",
         "standard::threads::",
         "standard::gears::",
         "standard::bearings::",
         "standard::extrusions::",
+        "standard::springs::",
         "standard::",
         "cadio_kernel::thread::",
         "cadio_kernel::gear::",
+        "cadio_kernel::spring::",
         "cadio_design::",
     ] {
         if let Some(rest) = path.strip_prefix(prefix) {
@@ -267,6 +286,10 @@ impl EvalCtx<'_> {
             }
             "ThreadPitchSeries::Fine" => {
                 StandardEnumValue::ThreadPitchSeries(ThreadPitchSeries::Fine)
+            }
+            "SpringEndStyle::Open" => StandardEnumValue::SpringEndStyle(SpringEndStyle::Open),
+            "SpringEndStyle::ClosedAndGround" => {
+                StandardEnumValue::SpringEndStyle(SpringEndStyle::ClosedAndGround)
             }
             _ => return None,
         };
@@ -514,6 +537,31 @@ impl EvalCtx<'_> {
                 Value::StandardBuilder(Box::new(StandardBuilderValue::Extrusion(
                     TSlotExtrusionBuilder::custom(name, size.value, len.value),
                 )))
+            }
+            "compression_spring" | "CoilSpringBuilder::new" => {
+                check_arity(fn_name, args, 5, span, self.source)?;
+                let name = expect_str(&args[0], arg_exprs[0].span(), self.source)?;
+                let wire_d = expect_into_mm(&args[1], arg_exprs[1].span(), self.source)?;
+                let mean_d = expect_into_mm(&args[2], arg_exprs[2].span(), self.source)?;
+                let coils = expect_scalar(&args[3], arg_exprs[3].span(), self.source)?;
+                let free_l = expect_into_mm(&args[4], arg_exprs[4].span(), self.source)?;
+                Value::StandardBuilder(Box::new(StandardBuilderValue::CoilSpring(Box::new(
+                    TrackedCoilSpringBuilder {
+                        builder: CoilSpringBuilder::new(
+                            name,
+                            wire_d.value,
+                            mean_d.value,
+                            coils.value,
+                            free_l.value,
+                        ),
+                        wire_diameter: wire_d,
+                        mean_diameter: mean_d,
+                        active_coils: coils,
+                        free_length: free_l,
+                        compressed_length: None,
+                        travel: None,
+                    },
+                ))))
             }
             _ => return Ok(None),
         };
@@ -871,6 +919,127 @@ impl EvalCtx<'_> {
                 _ => Err(self.source.err(
                     span,
                     format!("unsupported method `.{method}` on TSlotExtrusionBuilder"),
+                )),
+            },
+            StandardBuilderValue::CoilSpring(mut b) => match method {
+                "compressed_length" => {
+                    check_arity(method, args, 1, span, self.source)?;
+                    let cl = expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?;
+                    b.builder = b.builder.compressed_length(cl.value);
+                    b.compressed_length = Some(cl);
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "travel" => {
+                    check_arity(method, args, 1, span, self.source)?;
+                    let t = expect_into_mm(&args[0], arg_exprs[0].span(), self.source)?;
+                    b.builder = b.builder.travel(t.value);
+                    b.travel = Some(t);
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "right_handed" => {
+                    check_arity(method, args, 1, span, self.source)?;
+                    let rh = expect_bool(&args[0], arg_exprs[0].span(), self.source)?;
+                    b.builder = b.builder.right_handed(rh);
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "left_handed" => {
+                    check_arity(method, args, 0, span, self.source)?;
+                    b.builder = b.builder.left_handed();
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "end_style" => {
+                    check_arity(method, args, 1, span, self.source)?;
+                    let style = match &args[0] {
+                        Value::StandardEnum(StandardEnumValue::SpringEndStyle(s)) => *s,
+                        Value::Str(s) => SpringEndStyle::parse(s).ok_or_else(|| {
+                            self.source
+                                .err(arg_exprs[0].span(), format!("unknown SpringEndStyle `{s}`"))
+                        })?,
+                        other => {
+                            return Err(self.source.err(
+                                arg_exprs[0].span(),
+                                format!(
+                                    "expected `SpringEndStyle`, found {}",
+                                    value_kind_name(other)
+                                ),
+                            ));
+                        }
+                    };
+                    b.builder = b.builder.end_style(style);
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "open_ends" => {
+                    check_arity(method, args, 0, span, self.source)?;
+                    b.builder = b.builder.open_ends();
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "closed_and_ground" => {
+                    check_arity(method, args, 0, span, self.source)?;
+                    b.builder = b.builder.closed_and_ground();
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "placed" => {
+                    check_arity(method, args, 1, span, self.source)?;
+                    let pl = expect_placement_val(&args[0], arg_exprs[0].span(), self.source)?;
+                    b.builder = b.builder.placed(pl);
+                    Ok(Value::StandardBuilder(Box::new(
+                        StandardBuilderValue::CoilSpring(b),
+                    )))
+                }
+                "build" => {
+                    check_arity(method, args, 0, span, self.source)?;
+                    let active_loop = self.active_loop();
+                    let part = b.builder.build().map_err(map_err)?;
+                    let mut fields = self.scalar_fields(
+                        &[
+                            ("wire_diameter", b.wire_diameter),
+                            ("mean_diameter", b.mean_diameter),
+                            ("active_coils", b.active_coils),
+                            ("free_length", b.free_length),
+                        ],
+                        active_loop,
+                    );
+                    if let Some(cl) = b.compressed_length {
+                        push_scalar_field("compressed_length", &cl, active_loop, &mut fields);
+                    }
+                    if let Some(t) = b.travel {
+                        push_scalar_field("travel", &t, active_loop, &mut fields);
+                    }
+                    let mut feature_metas = Vec::with_capacity(part.features().len());
+                    for (idx, _) in part.features().iter().enumerate() {
+                        feature_metas.push(FeatureMeta {
+                            line,
+                            fields: if idx == 0 {
+                                std::mem::take(&mut fields)
+                            } else {
+                                Vec::new()
+                            },
+                        });
+                    }
+                    Ok(Value::Part(TrackedPart {
+                        part,
+                        feature_metas,
+                        explicit_binds: Vec::new(),
+                        tracked_anchors: BTreeMap::new(),
+                    }))
+                }
+                _ => Err(self.source.err(
+                    span,
+                    format!("unsupported method `.{method}` on CoilSpringBuilder"),
                 )),
             },
         }

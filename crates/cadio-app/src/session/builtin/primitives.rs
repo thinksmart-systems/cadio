@@ -477,6 +477,21 @@ pub(super) fn create(commands: &mut Vec<Command>) {
             },
         )
         .recorded(),
+        command_with_reply::<cadio_model::commands::CoilSpringParams, FeatureInfo>(
+            cadio_model::commands::CREATE_COIL_SPRING,
+            "Create an analytic helical coil spring",
+            "Coil Spring",
+            Group::Document,
+            None,
+            |ctx, params, reply| {
+                let feature = ctx
+                    .session
+                    .create_coil_spring(params)
+                    .map_err(CommandError::Refused)?;
+                Ok(reply.then(|| FeatureInfo::of(feature)))
+            },
+        )
+        .recorded(),
         command_with_reply::<CreateBodyParams, FeatureInfo>(
             cadio_model::commands::CREATE_BODY,
             "Create a body by extrusion",

@@ -502,6 +502,12 @@ pub fn validate_record(name: &str, params: &serde_json::Value) -> Result<(), Str
             }
             return Ok(());
         }
+        CREATE_COIL_SPRING => {
+            let spring: CoilSpringParams =
+                serde_json::from_value(params.clone()).map_err(|error| error.to_string())?;
+            spring.validate()?;
+            return Ok(());
+        }
         TORUS => {
             let radius = |key: &str| -> Result<f64, String> {
                 let value = params

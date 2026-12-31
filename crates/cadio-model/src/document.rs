@@ -220,7 +220,8 @@ impl Record {
             | "doc.create_cylinder"
             | "doc.create_slot"
             | "doc.revolve"
-            | crate::commands::TORUS => true,
+            | crate::commands::TORUS
+            | crate::commands::CREATE_COIL_SPRING => true,
             "doc.create_profile" => {
                 params["at"].as_f64().unwrap_or_default().abs() <= 1e-9
                     && !params["projections"]

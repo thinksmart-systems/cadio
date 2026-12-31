@@ -468,6 +468,22 @@ impl Part {
                     )
                     .map_err(|error| self.refusal(&feature.command, feature, error.to_string()))?
                 }
+                CREATE_COIL_SPRING => {
+                    cadio_model::commands::validate_record(CREATE_COIL_SPRING, &feature.params)
+                        .map_err(|reason| self.refusal(&feature.command, feature, reason))?;
+                    let params: cadio_model::commands::CoilSpringParams =
+                        serde_json::from_value(feature.params.clone()).map_err(|error| {
+                            self.refusal(
+                                "params",
+                                feature,
+                                format!("`{}`: {error}", feature.id.qualified()),
+                            )
+                        })?;
+                    let spec = crate::standard::springs::params_to_kernel_spec(&params);
+                    cadio_kernel::spring::build_coil_spring(&spec, Tolerance::default()).map_err(
+                        |error| self.refusal(&feature.command, feature, error.to_string()),
+                    )?
+                }
                 TORUS => {
                     cadio_model::commands::validate_record(TORUS, &feature.params)
                         .map_err(|reason| self.refusal(&feature.command, feature, reason))?;

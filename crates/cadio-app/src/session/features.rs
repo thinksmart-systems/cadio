@@ -70,6 +70,23 @@ impl Session {
         self.create_from(Recipe::new("doc.revolve", params), name)
     }
 
+    /// Build an exact analytic helical coil spring solid (`doc.create_coil_spring`).
+    pub fn create_coil_spring(
+        &mut self,
+        params: cadio_model::commands::CoilSpringParams,
+    ) -> Result<&Feature, String> {
+        params.validate()?;
+        let name = params.name.clone();
+        let mut value = serde_json::to_value(&params).map_err(|e| e.to_string())?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("name");
+        }
+        self.create_from(
+            Recipe::new(cadio_model::commands::CREATE_COIL_SPRING, value),
+            name,
+        )
+    }
+
     /// The parameters each recipe command reads, so an edit cannot name a parameter that
     /// would be merged, saved and then ignored.
     pub(super) fn known_params(command: &str) -> Option<&'static [&'static str]> {
@@ -167,6 +184,7 @@ impl Session {
                     "doc.create_slot" => format!("Slot {id}"),
                     "doc.create_cylinder" => format!("Cylinder {id}"),
                     "doc.torus" => format!("Torus {id}"),
+                    cadio_model::commands::CREATE_COIL_SPRING => format!("Coil Spring {id}"),
                     _ => format!("Body {id}"),
                 }
             }

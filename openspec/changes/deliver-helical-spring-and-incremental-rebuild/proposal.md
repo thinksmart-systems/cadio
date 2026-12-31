@@ -1,0 +1,20 @@
+## Why
+
+Mechanical assemblies frequently pair rigid kinematic chains (pistons, linkages, sliding perches) with deformable helical springs whose B-Rep geometry must compress live in lockstep with assembly motion. Previously, Cadio had no first-class analytic `Helix` / `CoilSpring` B-Rep primitive and no incremental rebuild tier bridging placement-only mate updates and full-document replay: scrubbing a parameter that drove both a rigid mate and a deformable part fell back to rebuilding every body in the document, invalidating cached rigid meshes and Studio RT acceleration structures on every frame.
+
+## What Changes
+
+Distinguishing the long-term capability target from this change's concrete deliverable:
+
+- **Long-term target**: First-class analytic deformable mechanical primitives and incremental dirty-dependency rebuilds across arbitrary parametric assemblies, live slider previews, direct viewport joint drags, and motion playback with zero unnecessary rigid-body rebuilds.
+- **This change's deliverable**:
+  - **Analytic `Helix` / `CoilSpring` B-Rep kernel primitive (`cadio-kernel/src/spring/`)**: Build exact watertight manifold helical coil spring solids (`CoilSpringSpec` supporting `Open` and `ClosedAndGround` ends, right/left-handed winding, `free_length_mm`, `compressed_length_mm`, and `travel_mm`) with exact rational circular cross-sections, planar ground end caps, accurate analytical volume parity, OCCT 7.9.3 STEP transfer validation, fast interactive rebuild/tessellation (`< 25 ms` in release for an 8-turn spring), and structured domain refusals for invalid geometry and coil bind.
+  - **Document command, typed Rust DSL, and 8th built-in package**: Expose `doc.create_coil_spring` across `cadio-model`, `cadio-design` (`standard::springs`, `Part::coil_spring*`, `eval_rust_dsl`, and `lift`), and `cadio-app` (session command, contract matrix, and the 8th official `.rs` package `crates/cadio-app/assets/plugins/coil_spring.rs` with `//! @require` coil-bind invariants).
+  - **Dirty-Body Incremental Rebuild Fast Path (`cadio-app/src/session/incremental_rebuild.rs`)**: Insert a transactional dirty-body incremental rebuild tier between placement-only mate updates and full-document replay. When a parameter updates rigid mates/occurrences alongside `1..N` independent body-producing primitives, re-evaluate only the dirty record(s) in place, re-solve assembly mates, preserve all untouched rigid bodies' `Arc<Body>` pointers and display/RT templates, and wire into `try_set_motion_parameter`, `try_set_focus_parameter_preview`, `commit_focus_parameter`, `joint_gizmo::apply_motion_value`, and `controls/kinematics.rs` Play/Loop playback with single-step atomic undo and zero Studio RT flash-back on release.
+  - **38 mm Travel Coil-Over Shock Absorber Showcase (`examples/showcase/coilover_shock_absorber.rs`)**: Deliver a multi-part coil-over damper assembly driven by one `#[param(range = 0.0..=38.0)] const travel_mm` parameter that simultaneously translates the sliding piston rod/perch and compresses the 8-turn B-Rep coil spring across 38 mm travel with zero interference, verified end-to-end including live OCCT 7.9.3 STEP transfer at `0.0`, `19.0`, and `38.0 mm`.
+
+## Impact
+
+- **Core crates**: Adds `cadio-kernel::spring`, `cadio_model::commands::CREATE_COIL_SPRING` / `CoilSpringParams` / `CoilSpringEndStyle`, and `cadio_design::standard::springs` + `Part::coil_spring*` methods while keeping core crates free of GPU/windowing dependencies and using deterministic `BTreeMap`/`BTreeSet` collections only.
+- **Session & desktop shell**: Adds `cadio-app/src/session/incremental_rebuild.rs`, wires `doc.create_coil_spring` and dirty-body incremental updates into `parameters.rs`, `focus_params.rs`, `joint_gizmo.rs`, and `controls/kinematics.rs`, registers the 8th official `.rs` package `cadio.dsl/coil_spring`, and adds showcase integration and OCCT STEP transfer coverage.
+- **Compatibility**: Purely additive command and incremental fast-path tier; placement-only fast paths, full-replay fallbacks, and all existing commands retain bit-for-bit identical semantics.

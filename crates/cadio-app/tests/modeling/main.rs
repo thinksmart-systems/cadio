@@ -8,6 +8,7 @@ mod body;
 mod bore;
 mod cam_gcode;
 mod class_a_surfacing;
+mod coil_spring_showcase;
 mod coupled_assembly_mates;
 #[cfg(all(feature = "nsh", any(target_os = "linux", target_os = "macos")))]
 mod curved_boolean;

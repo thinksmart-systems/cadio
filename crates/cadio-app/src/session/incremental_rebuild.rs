@@ -1,0 +1,727 @@
+//! Dirty-body incremental rebuild fast path for coupled kinematic + deformable-body assemblies.
+//!
+//! Sits between the placement-only kinematic fast path (`apply_fast_record_updates`) and full
+//! document replay: when a parameter or motion scrub updates rigid assembly mates/occurrences AND
+//! `1..N` standalone body-producing primitives (such as `doc.create_coil_spring`), re-evaluates
+//! ONLY the dirty body record(s), replaces ONLY those `Arc<Body>` references (and their
+//! occurrences) in-place, re-solves assembly mates, and preserves every untouched rigid body's
+//! `Arc<Body>` pointer and Studio RT / display template cache.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use cadio_model::commands::{
+    CREATE_BODY, CREATE_COIL_SPRING, MATE, MateParams, OCCURRENCE, OccurrenceParams,
+    PATTERN_CIRCULAR, PATTERN_LINEAR, REMOVE_MATE, SET_MATE_VALUE, SetMateValueParams, TORUS,
+    recipe::SET_PARAMS,
+};
+use cadio_model::{Document, Record};
+
+use super::rebuild_cache::RebuildStats;
+use super::{Placement, Recipe, Session};
+
+/// Summary of the most recent dirty-body incremental rebuild executed on a [`Session`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirtyBodyRebuildReport {
+    /// Canonical definition feature IDs whose B-Rep bodies were rebuilt.
+    pub rebuilt_definitions: Vec<String>,
+    /// Untouched definition feature IDs whose `Arc<Body>` and GPU/display templates were reused.
+    pub skipped_definitions: Vec<String>,
+    /// Occurrence feature IDs whose `Arc<Body>` references were refreshed from rebuilt definitions.
+    pub refreshed_occurrences: Vec<String>,
+    /// Wall-clock time spent rebuilding dirty bodies and re-solving assembly mates, in ms.
+    pub elapsed_ms: f64,
+}
+
+/// Returns `true` when `cmd` creates a standalone parametric body that can be re-evaluated in-place
+/// by [`Session::try_dirty_body_incremental_rebuild`] when no downstream geometric modifier depends
+/// on it.
+pub(super) fn is_dirty_body_creation_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        CREATE_COIL_SPRING
+            | CREATE_BODY
+            | "doc.create_cylinder"
+            | "doc.create_slot"
+            | TORUS
+            | "doc.revolve"
+    )
+}
+
+/// Returns `true` when `cmd` is eligible for either placement-only or dirty-body incremental commit.
+pub(super) fn is_fast_or_dirty_body_command(cmd: &str) -> bool {
+    matches!(cmd, MATE | SET_MATE_VALUE | OCCURRENCE | SET_PARAMS)
+        || is_dirty_body_creation_command(cmd)
+}
+
+impl Session {
+    /// Diagnostic report of the most recent dirty-body incremental rebuild, if any.
+    pub fn last_dirty_body_rebuild(&self) -> Option<&DirtyBodyRebuildReport> {
+        self.last_dirty_body_rebuild.as_ref()
+    }
+
+    /// Motion-playback update dispatcher: tries placement-only fast path first, then falls through
+    /// to dirty-body incremental rebuild when `1..N` eligible deformable bodies also changed.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_motion_record_updates(
+        &mut self,
+        changed_records: Vec<(usize, Record)>,
+        parameters: BTreeMap<String, String>,
+        bindings: BTreeMap<String, String>,
+        configurations: BTreeMap<String, cadio_model::Configuration>,
+        active_configuration: Option<String>,
+        eval_params: &BTreeMap<String, f64>,
+        eval_bindings: &BTreeMap<String, f64>,
+    ) -> Result<bool, String> {
+        let has_dirty_body = changed_records.iter().any(|&(idx, _)| {
+            let cmd = self.program[idx].command.as_str();
+            is_dirty_body_creation_command(cmd) || cmd == SET_PARAMS
+        });
+        if !has_dirty_body {
+            return self.apply_fast_record_updates(
+                changed_records,
+                parameters,
+                bindings,
+                configurations,
+                active_configuration,
+                eval_params,
+                eval_bindings,
+                false,
+            );
+        }
+        self.try_dirty_body_incremental_rebuild(
+            changed_records,
+            parameters,
+            bindings,
+            configurations,
+            active_configuration,
+            eval_params,
+            eval_bindings,
+            false,
+            false,
+        )
+    }
+
+    /// Document-level entry point for dirty-body incremental rebuild during `doc.set_parameter` /
+    /// configuration updates.
+    pub(super) fn try_dirty_body_incremental_rebuild_doc(
+        &mut self,
+        doc: &Document,
+        eval_params: &BTreeMap<String, f64>,
+        eval_bindings: &BTreeMap<String, f64>,
+        record_undo: bool,
+        preserve_authored_source: bool,
+    ) -> Result<bool, String> {
+        if doc.program.len() != self.program.len()
+            || !doc.links.is_empty()
+            || !self.document.subassemblies.is_empty()
+        {
+            return Ok(false);
+        }
+        let changed_records: Vec<(usize, Record)> = self
+            .program
+            .iter()
+            .zip(doc.program.iter())
+            .enumerate()
+            .filter(|&(_, (old, new))| old != new)
+            .map(|(idx, (_, new))| (idx, new.clone()))
+            .collect();
+        self.try_dirty_body_incremental_rebuild(
+            changed_records,
+            doc.parameters.clone(),
+            doc.bindings.clone(),
+            doc.configurations.clone(),
+            doc.active_configuration.clone(),
+            eval_params,
+            eval_bindings,
+            record_undo,
+            preserve_authored_source,
+        )
+    }
+
+    /// Re-evaluate ONLY the dirty body-producing record(s) alongside any changed rigid mates and
+    /// occurrences, leaving every untouched rigid body's `Arc<Body>` pointer and GPU/display
+    /// template intact.
+    ///
+    /// - Returns `Ok(false)` (fail-closed, zero mutation) when the change touches unsupported
+    ///   commands, downstream geometric modifiers, finishes, or auto-arranged neighbor widths.
+    /// - Returns `Err(reason)` (transactional refusal, zero mutation) when an eligible dirty body
+    ///   or mate fails domain validation (for example coil bind on `doc.create_coil_spring`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_dirty_body_incremental_rebuild(
+        &mut self,
+        changed_records: Vec<(usize, Record)>,
+        parameters: BTreeMap<String, String>,
+        bindings: BTreeMap<String, String>,
+        configurations: BTreeMap<String, cadio_model::Configuration>,
+        active_configuration: Option<String>,
+        eval_params: &BTreeMap<String, f64>,
+        eval_bindings: &BTreeMap<String, f64>,
+        record_undo: bool,
+        preserve_authored_source: bool,
+    ) -> Result<bool, String> {
+        if changed_records.is_empty()
+            || self.rollback != self.document.features.len()
+            || !self.document.subassemblies.is_empty()
+            || self
+                .program
+                .iter()
+                .any(|r| r.command == cadio_model::commands::LINK_COMPONENT)
+        {
+            return Ok(false);
+        }
+
+        let started = crate::time::Instant::now();
+        let mut mate_updates = Vec::new();
+        let mut mate_value_updates = Vec::new();
+        let mut occurrence_updates = Vec::new();
+        let mut dirty_body_plans: Vec<DirtyBodyPlan> = Vec::new();
+        let mut seen_dirty_defs: BTreeSet<String> = BTreeSet::new();
+
+        for &(idx, ref new) in &changed_records {
+            let old = &self.program[idx];
+            if old.id != new.id || old.command != new.command || old.resolved != new.resolved {
+                return Ok(false);
+            }
+            match old.command.as_str() {
+                MATE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<MateParams>(old.params.clone()),
+                        serde_json::from_value::<MateParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if old_p.id != new_p.id
+                        || !self.document.mates.iter().any(|m| m.id == new_p.id)
+                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                    {
+                        return Ok(false);
+                    }
+                    let mate = new_p.to_mate();
+                    mate.validate().map_err(|err| err.to_string())?;
+                    mate_updates.push(mate);
+                }
+                SET_MATE_VALUE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<SetMateValueParams>(old.params.clone()),
+                        serde_json::from_value::<SetMateValueParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if old_p.id != new_p.id
+                        || !self.document.mates.iter().any(|m| m.id == new_p.id)
+                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                    {
+                        return Ok(false);
+                    }
+                    mate_value_updates.push((new_p.id, new_p.value));
+                }
+                OCCURRENCE => {
+                    let (Ok(old_p), Ok(new_p)) = (
+                        serde_json::from_value::<OccurrenceParams>(old.params.clone()),
+                        serde_json::from_value::<OccurrenceParams>(new.params.clone()),
+                    ) else {
+                        return Ok(false);
+                    };
+                    if !super::focus_params::occurrence_params_fast_updatable(&old_p, &new_p) {
+                        return Ok(false);
+                    }
+                    let world = new_p.world_placement();
+                    if !world.is_finite() {
+                        return Ok(false);
+                    }
+                    let Some(feat_id) = record_single_created_id(old) else {
+                        return Ok(false);
+                    };
+                    if !self
+                        .document
+                        .features
+                        .iter()
+                        .any(|f| f.id == feat_id && !f.suppressed)
+                    {
+                        return Ok(false);
+                    }
+                    if later_record_mutates_occurrence(&self.program[idx + 1..], &feat_id) {
+                        return Ok(false);
+                    }
+                    let recipe_params = super::focus_params::occurrence_recipe_params(
+                        &new.params,
+                        self.resolve_feature_alias(&new_p.definition),
+                    );
+                    occurrence_updates.push((feat_id, world, recipe_params));
+                }
+                cmd if is_dirty_body_creation_command(cmd) => {
+                    let Some(feat_id) = record_single_created_id(old) else {
+                        return Ok(false);
+                    };
+                    if !seen_dirty_defs.insert(feat_id.clone()) {
+                        return Ok(false);
+                    }
+                    let Some(feature) = self
+                        .document
+                        .features
+                        .iter()
+                        .find(|f| f.id == feat_id && !f.suppressed)
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(existing_recipe) = feature.recipe.as_ref() else {
+                        return Ok(false);
+                    };
+                    if existing_recipe.command != cmd
+                        || !existing_recipe.direct_edits.is_empty()
+                        || feature.top_fillet.is_some()
+                        || feature.four_edge.is_some()
+                        || feature.fillet.is_some()
+                        || old.params.get("name") != new.params.get("name")
+                    {
+                        return Ok(false);
+                    }
+                    if later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                        return Ok(false);
+                    }
+                    let mut next_params = new.params.clone();
+                    if let Some(obj) = next_params.as_object_mut() {
+                        obj.remove("name");
+                    }
+                    let next_recipe = Recipe {
+                        params: next_params,
+                        ..existing_recipe.clone()
+                    };
+                    let check_extent_invariant = old.at.is_none()
+                        && has_later_auto_arranged_record(&self.program[idx + 1..]);
+                    let prev_extent = feature
+                        .body
+                        .as_deref()
+                        .map(Self::body_extent)
+                        .unwrap_or_default();
+                    dirty_body_plans.push(DirtyBodyPlan {
+                        feature_id: feat_id,
+                        next_recipe,
+                        check_extent_invariant,
+                        prev_extent,
+                    });
+                }
+                SET_PARAMS => {
+                    let Some(target_raw) = old
+                        .params
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| {
+                            old.resolved
+                                .get("target")
+                                .and_then(|ids| ids.first())
+                                .map(String::as_str)
+                        })
+                    else {
+                        return Ok(false);
+                    };
+                    let feat_id = self.resolve_feature_alias(target_raw).to_owned();
+                    if new.params.get("id").and_then(serde_json::Value::as_str)
+                        != old.params.get("id").and_then(serde_json::Value::as_str)
+                        || !seen_dirty_defs.insert(feat_id.clone())
+                    {
+                        return Ok(false);
+                    }
+                    let Some(feature) = self
+                        .document
+                        .features
+                        .iter()
+                        .find(|f| f.id == feat_id && !f.suppressed)
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(existing_recipe) = feature.recipe.as_ref() else {
+                        return Ok(false);
+                    };
+                    if !is_dirty_body_creation_command(&existing_recipe.command)
+                        || !existing_recipe.direct_edits.is_empty()
+                        || feature.top_fillet.is_some()
+                        || feature.four_edge.is_some()
+                        || feature.fillet.is_some()
+                    {
+                        return Ok(false);
+                    }
+                    if later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                        return Ok(false);
+                    }
+                    let Some(patch) = new.params.get("params") else {
+                        return Ok(false);
+                    };
+                    let mut merged = existing_recipe.params.clone();
+                    if cadio_model::commands::recipe::apply_recipe_edit(
+                        SET_PARAMS,
+                        &mut merged,
+                        patch,
+                    )
+                    .is_err()
+                    {
+                        return Ok(false);
+                    }
+                    let next_recipe = Recipe {
+                        params: merged,
+                        ..existing_recipe.clone()
+                    };
+                    let check_extent_invariant =
+                        has_later_auto_arranged_record(&self.program[idx + 1..]);
+                    let prev_extent = feature
+                        .body
+                        .as_deref()
+                        .map(Self::body_extent)
+                        .unwrap_or_default();
+                    dirty_body_plans.push(DirtyBodyPlan {
+                        feature_id: feat_id,
+                        next_recipe,
+                        check_extent_invariant,
+                        prev_extent,
+                    });
+                }
+                _ => return Ok(false),
+            }
+        }
+
+        if dirty_body_plans.is_empty() {
+            return Ok(false);
+        }
+
+        // 1. Transactional B-Rep evaluation of ONLY the dirty body records.
+        // Any domain refusal (such as coil bind) aborts immediately with Err BEFORE mutating state.
+        let mut rebuilt_bodies: Vec<(String, Recipe, Arc<cadio_model::Body>)> =
+            Vec::with_capacity(dirty_body_plans.len());
+        for mut plan in dirty_body_plans {
+            let body = self.build_recipe(&mut plan.next_recipe, None)?;
+            if plan.check_extent_invariant
+                && (Self::body_extent(&body) - plan.prev_extent).abs() > 1e-12
+            {
+                return Ok(false);
+            }
+            rebuilt_bodies.push((plan.feature_id, plan.next_recipe, Arc::new(body)));
+        }
+
+        // 2. Transactional mate solve and dependent body validation (zero mutation on Err).
+        let mut candidate_mates = self.document.mates.clone();
+        for updated in mate_updates {
+            if let Some(slot) = candidate_mates.iter_mut().find(|m| m.id == updated.id) {
+                *slot = updated;
+            }
+        }
+        for (id, value) in mate_value_updates {
+            cadio_model::mate::apply_mate_value(&mut candidate_mates, &id, value)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let mut base = self.build_base_placements();
+        for (feat_id, world, _) in &occurrence_updates {
+            base.insert(feat_id.clone(), *world);
+        }
+
+        let solved = if !candidate_mates.is_empty() {
+            let active_mates: Vec<cadio_model::mate::AssemblyMate> = candidate_mates
+                .iter()
+                .filter(|m| {
+                    base.contains_key(&m.parent.entity) && base.contains_key(&m.child.entity)
+                })
+                .cloned()
+                .collect();
+            Some(self.solve_active_mates_placements(&base, &active_mates)?)
+        } else {
+            None
+        };
+
+        let dependents = if let Some(ref solved_tree) = solved {
+            Some(self.dependent_bodies_after_mates(solved_tree)?)
+        } else if !occurrence_updates.is_empty() {
+            let occ_tree = cadio_model::mate::SolvedMateTree {
+                roots: Vec::new(),
+                mates: Vec::new(),
+                placements: occurrence_updates
+                    .iter()
+                    .map(|(id, wp, _)| (id.clone(), *wp))
+                    .collect(),
+            };
+            Some(self.dependent_bodies_after_mates(&occ_tree)?)
+        } else {
+            None
+        };
+
+        // 3. Atomic commit in-place: replace ONLY dirty definitions & their occurrences.
+        if record_undo {
+            if preserve_authored_source {
+                self.checkpoint_preserving_authored_source();
+            } else {
+                self.checkpoint();
+            }
+        }
+
+        let mut rebuilt_map: BTreeMap<String, Arc<cadio_model::Body>> = BTreeMap::new();
+        let mut rebuilt_definitions = Vec::with_capacity(rebuilt_bodies.len());
+        for (feat_id, next_recipe, arc_body) in rebuilt_bodies {
+            let size = match next_recipe.command.as_str() {
+                "doc.create_slot" | "doc.create_cylinder" => next_recipe
+                    .params
+                    .get("height")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or_else(|| Self::body_extent(&arc_body)),
+                _ => Self::body_extent(&arc_body),
+            } as f32;
+            self.brep_scope.seed_body(&feat_id, &arc_body);
+            if let Some(feature) = self.document.features.iter_mut().find(|f| f.id == feat_id) {
+                feature.body = Some(Arc::clone(&arc_body));
+                feature.recipe = Some(next_recipe);
+                feature.size = size;
+            }
+            self.rebuild_cache.evict_definition(&feat_id);
+            rebuilt_map.insert(feat_id.clone(), arc_body);
+            rebuilt_definitions.push(feat_id);
+        }
+
+        let mut skipped_definitions = Vec::new();
+        let mut refreshed_occurrences = Vec::new();
+        let mut total_occurrences = 0usize;
+        let feature_aliases = self.document.feature_aliases.clone();
+        let known_feature_ids: BTreeSet<String> = self
+            .document
+            .features
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        for feature in &mut self.document.features {
+            if let Some(def_raw) = feature.occurrence_definition() {
+                total_occurrences += 1;
+                let resolved_def =
+                    resolve_alias_in_map(&feature_aliases, &known_feature_ids, def_raw);
+                if let Some(new_body) = rebuilt_map.get(resolved_def) {
+                    feature.body = Some(Arc::clone(new_body));
+                    refreshed_occurrences.push(feature.id.clone());
+                }
+            } else if feature.body.is_some()
+                && !feature.suppressed
+                && !rebuilt_map.contains_key(&feature.id)
+            {
+                skipped_definitions.push(feature.id.clone());
+            }
+        }
+
+        let moved_occurrences = occurrence_updates.len();
+        for (feat_id, world, params) in occurrence_updates {
+            self.document.base_placements.insert(feat_id.clone(), world);
+            if let Some(feature) = self.document.features.iter_mut().find(|f| f.id == feat_id) {
+                feature.placement = Placement::from_degrees(
+                    world.x, world.y, world.z, world.spin, world.tilt, world.roll,
+                )
+                .normalised();
+                feature.recipe = Some(Recipe::new(OCCURRENCE, params));
+            }
+        }
+        if let Some(solved_tree) = solved {
+            for (id, placement) in base {
+                self.document.base_placements.entry(id).or_insert(placement);
+            }
+            self.document.mates = candidate_mates;
+            self.apply_solved_placements(&solved_tree);
+            self.document.solved_mates = Some(solved_tree);
+        }
+        if let Some(dependents) = dependents {
+            self.install_dependent_bodies(dependents);
+        }
+        for (prog_idx, new_rec) in changed_records {
+            self.program[prog_idx] = new_rec;
+        }
+        self.document.parameters = parameters;
+        self.document.bindings = bindings;
+        self.document.configurations = configurations;
+        self.document.active_configuration = active_configuration;
+        self.document.evaluated_parameters = eval_params.clone();
+        self.document.evaluated_bindings = eval_bindings.clone();
+        if !record_undo {
+            self.mark_motion_edited();
+        }
+        self.pending = None;
+        self.invalidate_caches();
+
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let evaluated_occurrences =
+            (refreshed_occurrences.len() + moved_occurrences).min(total_occurrences);
+        self.rebuild_cache.set_last_stats(RebuildStats {
+            evaluated_definitions: rebuilt_definitions.len(),
+            cached_definitions: skipped_definitions.len(),
+            evaluated_occurrences,
+            cached_occurrences: total_occurrences.saturating_sub(evaluated_occurrences),
+            rebuild_ms: elapsed_ms,
+            full_replay_fallback: false,
+        });
+        self.last_dirty_body_rebuild = Some(DirtyBodyRebuildReport {
+            rebuilt_definitions,
+            skipped_definitions,
+            refreshed_occurrences,
+            elapsed_ms,
+        });
+        Ok(true)
+    }
+}
+
+struct DirtyBodyPlan {
+    feature_id: String,
+    next_recipe: Recipe,
+    check_extent_invariant: bool,
+    prev_extent: f64,
+}
+
+pub(super) fn has_later_mate_mutation(later: &[Record], mate_id: &str) -> bool {
+    later.iter().any(|rec| {
+        matches!(rec.command.as_str(), MATE | REMOVE_MATE | SET_MATE_VALUE)
+            && rec.params.get("id").and_then(serde_json::Value::as_str) == Some(mate_id)
+    })
+}
+
+fn record_single_created_id(record: &Record) -> Option<String> {
+    match record.resolved.get("created") {
+        Some(created) if created.len() == 1 => Some(created[0].clone()),
+        None if record.at.is_some() => Some(record.id.clone()),
+        _ => None,
+    }
+}
+
+fn resolve_alias_in_map<'a>(
+    aliases: &'a BTreeMap<String, String>,
+    known: &BTreeSet<String>,
+    id: &'a str,
+) -> &'a str {
+    let mut current = id;
+    for _ in 0..16 {
+        if known.contains(current) {
+            return current;
+        }
+        let Some(next) = aliases.get(current) else {
+            return current;
+        };
+        if next == current {
+            return current;
+        }
+        current = next.as_str();
+    }
+    current
+}
+
+fn later_record_mutates_occurrence(later: &[Record], feat_id: &str) -> bool {
+    later.iter().any(|rec| {
+        rec.resolved
+            .get("beside")
+            .is_some_and(|ids| ids.iter().any(|id| id == feat_id))
+            || match rec.command.as_str() {
+                "doc.place" | SET_PARAMS | "doc.delete" | "doc.set_suppressed" => {
+                    rec.params.get("id").and_then(serde_json::Value::as_str) == Some(feat_id)
+                        || rec
+                            .resolved
+                            .get("target")
+                            .is_some_and(|ids| ids.iter().any(|id| id == feat_id))
+                }
+                PATTERN_LINEAR | PATTERN_CIRCULAR => {
+                    rec.params
+                        .get("definition")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(feat_id)
+                }
+                _ => false,
+            }
+    })
+}
+
+fn has_later_auto_arranged_record(later: &[Record]) -> bool {
+    later.iter().any(|rec| {
+        rec.at.is_none()
+            && (is_dirty_body_creation_command(&rec.command)
+                || rec.command == cadio_model::commands::CREATE_PROFILE)
+    })
+}
+
+/// Returns `true` when any later record depends on `feat_id`'s geometry (boolean, fillet, shell,
+/// mirror, draft, delete, suppress, later `set_params`, projection, or `beside` auto-arrangement).
+/// Passive consumers (`doc.occurrence`, `doc.mate`, `doc.place`, visibility, materials) are safe.
+fn later_record_blocks_dirty_body(later: &[Record], feat_id: &str) -> bool {
+    for rec in later {
+        if rec
+            .resolved
+            .get("beside")
+            .is_some_and(|ids| ids.iter().any(|id| id == feat_id))
+        {
+            return true;
+        }
+        let cmd = rec.command.as_str();
+        if cmd.starts_with("doc.export_")
+            || matches!(
+                cmd,
+                OCCURRENCE
+                    | MATE
+                    | SET_MATE_VALUE
+                    | REMOVE_MATE
+                    | "doc.place"
+                    | "doc.show"
+                    | "doc.hide"
+                    | "doc.set_material"
+            )
+        {
+            continue;
+        }
+        if record_references_id(rec, feat_id) {
+            return true;
+        }
+    }
+    false
+}
+
+fn record_references_id(record: &Record, feat_id: &str) -> bool {
+    for ids in record.resolved.values() {
+        if ids.iter().any(|id| id == feat_id) {
+            return true;
+        }
+    }
+    for key in [
+        "id",
+        "a",
+        "b",
+        "target",
+        "tool",
+        "source",
+        "definition",
+        "profile",
+        "path",
+        "guide",
+        "feature",
+        "body",
+        "entity",
+    ] {
+        if record.params.get(key).and_then(serde_json::Value::as_str) == Some(feat_id) {
+            return true;
+        }
+    }
+    if record
+        .params
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(feat_id)))
+    {
+        return true;
+    }
+    for nested_arr in [
+        record.params.get("projections"),
+        record.params.get("sections"),
+        record
+            .params
+            .get("params")
+            .and_then(|p| p.get("projections")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_array)
+    {
+        for item in nested_arr {
+            for key in ["entity", "feature", "source", "body", "target"] {
+                if item.get(key).and_then(serde_json::Value::as_str) == Some(feat_id) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}

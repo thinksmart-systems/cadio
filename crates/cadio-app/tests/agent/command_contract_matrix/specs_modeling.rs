@@ -1462,6 +1462,16 @@ pub(super) fn specs() -> Vec<ContractSpec> {
             needs_allow_paths: false,
         },
         ContractSpec {
+            id: "doc.create_coil_spring",
+            seed: Empty,
+            undo: DocUndo,
+            valid_params: |_| json!({ "wire_diameter": 4.0, "mean_diameter": 28.0, "active_coils": 5.0, "free_length": 64.0, "travel": 8.0 }),
+            invalid_params: |_| json!({ "wire_diameter": 6.0, "mean_diameter": 40.0, "active_coils": 8.0, "free_length": 80.0, "travel": 40.0 }),
+            expect_result_keys: &["id", "name", "suppressed"],
+            result_check: Some(|r| r["suppressed"] == json!(false)),
+            needs_allow_paths: false,
+        },
+        ContractSpec {
             id: "observe.pmi_validate",
             seed: ExtrudedBox,
             undo: ReadOnly,
