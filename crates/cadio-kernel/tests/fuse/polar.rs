@@ -660,3 +660,79 @@ fn a_closed_knot_interval_still_stops_at_each_seam_image() {
     check_semicircle(centre, 0.2, 1.93, 23.);
     check_semicircle(centre, 8., 6.75_f64.sqrt(), 76.);
 }
+
+/// Close two equal spherical caps on one exact circle. One support is a
+/// rational hemisphere. Reversing its rows moves the pole to the low V end.
+fn tilted_lens(axis: Vector3, high: bool) -> Body {
+    let centre = Point3::new(-42., 17., 103.);
+    let mut lens = sphere_ball(centre, 1.);
+    let mut patch = hemisphere_at(1., true, centre);
+    if !high {
+        for row in &mut patch.control {
+            row.reverse();
+        }
+        for row in &mut patch.weights {
+            row.reverse();
+        }
+    }
+    lens.surfaces[0] = SurfaceDef::nurbs(patch);
+    lens.surfaces.push(SurfaceDef::Sphere {
+        centre: centre + axis * 1.8,
+        radius: 1.,
+    });
+    let faces = &mut lens.shells[0].faces;
+    if high {
+        faces[0].domain = Some(Domain::new(0., 1., 0., 1.));
+    } else {
+        faces[0].sense = Sense::Reversed;
+    }
+    faces[1].surface = SurfaceRef(1);
+    lens.curves[0] = CurveDef::Circle {
+        centre: centre + axis * 0.9,
+        radius: 0.19_f64.sqrt(),
+        normal: axis,
+        start: 0.,
+        span: TAU,
+    };
+    lens.vertices[0].point = lens.curves[0].point_at(0.);
+    lens
+}
+
+#[test]
+fn tilted_caps_keep_the_same_volume_across_a_closed_spline_seam() {
+    let volume = 2. * PI * 0.1_f64.powi(2) * (1. - 0.1 / 3.);
+    for x in [0.6, -0.6] {
+        let lens = tilted_lens(vector(x, 0., 0.8), true);
+        validate(&lens).expect("a closed solid with positive volume");
+        let mesh = tessellate(&lens, lens.tolerance).unwrap();
+        assert!(is_closed(&mesh));
+        assert!((cadio_kernel::tessellate::mesh_volume(&mesh) / volume - 1.).abs() < 0.002);
+        assert!((mass::try_volume(&lens).unwrap() - volume).abs() < 1e-7);
+        assert!((mass::try_area(&lens).unwrap() - 0.4 * PI).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn a_winding_spline_trim_encloses_the_pole_and_excludes_the_other_side() {
+    use cadio_kernel::classify::PreparedRayFace;
+
+    let centre = Point3::new(-42., 17., 103.);
+    let axis = vector(0.25, 0., 0.9375_f64.sqrt());
+    for high in [true, false] {
+        let lens = tilted_lens(axis, high);
+        let face = &lens.shells[0].faces[0];
+        let surface = &lens.surfaces[0];
+        let trim = PreparedRayFace::new(&lens, face, lens.tolerance).unwrap();
+        // The two spheres meet in the plane 0.9 from the centre along the axis.
+        for u in [0., 0.25, 0.5, 0.75, 1.] {
+            for v in [0.1, 0.35, 0.65, 0.9] {
+                let point = surface.eval(u, v).point;
+                let inside = (point - centre).dot(axis) > 0.9;
+                assert_eq!(trim.contains_uv((u, v)), inside, "({u}, {v}), high={high}");
+            }
+        }
+        let near_pole = vector(0.02, 0.01, 1.);
+        assert!(!trim.hits(centre, near_pole).is_empty());
+        assert!(trim.hits(centre, vector(-0.8, 0., 0.6)).is_empty());
+    }
+}

@@ -13,6 +13,10 @@ impl Chart {
     }
 
     fn is_periodic_band(&self) -> bool {
+        // On a cap the collapsed row supplies the other end of the band.
+        if self.polar_high.is_some() {
+            return true;
+        }
         let Some(period) = self.period_u else {
             return false;
         };
@@ -37,7 +41,9 @@ impl Chart {
         if !self.is_periodic_band() {
             return None;
         }
-        let mut inside = false;
+        // A single rim around a pole bounds a cap. Count from high v,
+        // starting inside only when that is the collapsed end.
+        let mut inside = self.polar_high.unwrap_or(false);
         let mut toggle = |a: f64, b: f64, c: f64, d: f64| {
             let x = u + (((a + c) * 0.5 - u) / period).round() * period;
             if (a > x) != (c > x) && b + (d - b) * (x - a) / (c - a) > v {
@@ -401,6 +407,7 @@ fn both_periods_preserve_the_clipped_interval_and_rim_clearance() {
             has_unwrapped_bound: true,
             starts_inside_domain: false,
             flat_band_v: None,
+            polar_high: None,
         },
         bound: 1e-7,
     };

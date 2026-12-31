@@ -165,13 +165,9 @@ pub(super) fn trimmed_patch_cached(
     {
         return Ok(strip);
     }
-    // A chart the evaluator wraps reads a run past its own end; a clamped rational patch reads the
-    // end as its boundary row, so a rim that crosses the seam comes back from the inversion in two
-    // pieces. The pieces are unwrapped into the one band the region actually is, and a parameter
-    // that leaves the box is read back as its remainder when the mesh is placed on the patch. A
-    // chart whose period is exact is left as it is: the evaluator already wraps it.
-    let unwrapped = closed && !wraps_along_u(surface);
-    if unwrapped {
+    // Even exactly coincident end rows do not extend the evaluator's knot
+    // interval. Triangulate in one continuous chart and wrap for evaluation.
+    if closed {
         for ring in &mut parameter {
             let mut previous: Option<f64> = None;
             for point in ring.iter_mut() {
@@ -241,7 +237,7 @@ pub(super) fn trimmed_patch_cached(
                 &parameter[0],
                 steps,
                 tolerance,
-                unwrapped,
+                closed,
                 us[0],
                 period,
             );
@@ -254,14 +250,9 @@ pub(super) fn trimmed_patch_cached(
             let mut placed = [Point3::new(0.0, 0.0, 0.0); 3];
             for (slot, corner) in corners.iter().enumerate() {
                 let key = parameter_key(corner.x, corner.y);
-                placed[slot] = match originals.get(&key) {
-                    Some(point) => *point,
-                    None if unwrapped => {
-                        let u = us[0] + (corner.x - us[0]).rem_euclid(period);
-                        crate::nurbs::evaluate(surface, u, corner.y).0
-                    }
-                    None => crate::nurbs::evaluate(surface, corner.x, corner.y).0,
-                };
+                placed[slot] = originals.get(&key).copied().unwrap_or_else(|| {
+                    refine::eval_nurbs_param(surface, corner.x, corner.y, closed, us[0], period).0
+                });
             }
             let mut triangle = Triangle {
                 a: placed[0],
@@ -332,7 +323,7 @@ pub(super) fn trimmed_patch_cached(
             cdt_tris.clone(),
             &rim,
             tolerance,
-            unwrapped,
+            closed,
             us[0],
             period,
             MAX_CDT_REFINE_TRIANGLES,
@@ -356,7 +347,7 @@ pub(super) fn trimmed_patch_cached(
             .collect(),
         &rim,
         tolerance,
-        unwrapped,
+        closed,
         us[0],
         period,
     );
@@ -514,23 +505,6 @@ pub(super) fn patch_extent(surface: &cadio_model::NurbsSurface) -> f64 {
     } else {
         low.distance(high)
     }
-}
-
-/// Whether the evaluator reads this patch past its own `u` end.
-///
-/// That is exactly the period `SurfaceEval` states for a patch: its first and last control rows are
-/// the same net with the same weights. A patch that closes only to the last bits is the clamped box
-/// it is written as, and its parameter has to be read back as a remainder instead.
-fn wraps_along_u(surface: &cadio_model::NurbsSurface) -> bool {
-    let rows = surface.control.len();
-    if rows < 2 {
-        return false;
-    }
-    let columns = surface.control[0].len();
-    (0..columns).all(|column| {
-        surface.control[0][column] == surface.control[rows - 1][column]
-            && surface.weights[0][column] == surface.weights[rows - 1][column]
-    })
 }
 
 #[cfg(test)]

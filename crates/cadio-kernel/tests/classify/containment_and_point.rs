@@ -462,3 +462,58 @@ fn every_face_of_a_body_offers_an_interior_point() {
         }
     }
 }
+
+#[test]
+fn a_narrow_band_on_a_closed_spline_keeps_an_interior_sample() {
+    // Lift the same rational circle to two oblique planes on a unit cylinder.
+    let circle = hemisphere(1., true);
+    let mut ring: Vec<_> = circle.control.iter().map(|row| row[0]).collect();
+    *ring.last_mut().unwrap() = ring[0];
+    let weights: Vec<_> = circle.weights.iter().map(|row| row[0]).collect();
+    let wall = NurbsSurface::new(
+        2,
+        1,
+        ring.iter()
+            .map(|p| vec![*p, Point3::new(p.x, p.y, 1.)])
+            .collect(),
+        weights.iter().map(|w| vec![*w, *w]).collect(),
+        circle.knots_u.clone(),
+        vec![0., 0., 1., 1.],
+    )
+    .unwrap();
+    let rim = |z: f64, slope: f64, sense| {
+        let points = ring
+            .iter()
+            .map(|p| Point3::new(p.x, p.y, z + slope * p.x))
+            .collect();
+        let c = NurbsCurve::new(2, points, weights.clone(), circle.knots_u.clone()).unwrap();
+        (false, vec![(CurveDef::Nurbs(c), None, sense)])
+    };
+    let body = one_face_body(
+        SurfaceDef::nurbs(wall),
+        None,
+        vec![
+            rim(0.30, -0.003, Sense::Forward),
+            rim(0.33, 0.003, Sense::Reversed),
+        ],
+    );
+    let (p, _) = sample_interior_point(&body, &body.shells[0].faces[0], body.tolerance)
+        .expect("between both winding trims");
+    assert!(0.30 - 0.003 * p.x < p.z && p.z < 0.33 + 0.003 * p.x);
+}
+
+#[test]
+fn a_small_spline_cap_keeps_seeds_between_its_latitude_and_pole() {
+    let r = 0.02_f64;
+    let z = (1. - r * r).sqrt();
+    for domain in [None, Some(Domain::new(0., 1., 0., 1.))] {
+        let body = one_face_body(
+            SurfaceDef::nurbs(hemisphere(1., true)),
+            domain,
+            vec![(false, vec![(latitude(r, z), None, Sense::Forward)])],
+        );
+        let (p, _) = sample_interior_point(&body, &body.shells[0].faces[0], body.tolerance)
+            .expect("inside the cap");
+        assert!(p.z > z + body.tolerance.linear() && p.z <= 1., "{p:?}");
+    }
+}

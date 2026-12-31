@@ -65,7 +65,7 @@ pub(super) fn warm_start_nurbs_uv(
 }
 
 /// Evaluate a parameter-space point `(u, v)` on a NURBS surface, unwrapping periodic `u` when needed.
-fn eval_nurbs_param(
+pub(super) fn eval_nurbs_param(
     surface: &cadio_model::NurbsSurface,
     u: f64,
     v: f64,

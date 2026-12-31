@@ -90,6 +90,8 @@ pub(super) struct Chart {
     /// Cached topology flags for O(1) `covers_uv` / `crossing_parity` dispatch.
     pub(super) has_unwrapped_bound: bool,
     pub(super) starts_inside_domain: bool,
+    /// For a single winding trim on a polar patch, does the pole lie at high v?
+    pub(super) polar_high: Option<bool>,
     /// When a singly-periodic face is a pure constant-`v` band (two full-turn constant-`v` rims
     /// and no holes, e.g. circular cylindrical holes), store `(v_lo, v_hi)` for O(1) containment.
     pub(super) flat_band_v: Option<(f64, f64)>,
@@ -391,8 +393,15 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
     // A surface may close over the box the face was built over without stating a period of its own:
     // a rebuilt spline patch's azimuth still runs one whole turn, and its two parameter ends are the
     // same place. Where they are, `u ± span` is one place and the chart is read that way.
+    let spline_domain = match surface {
+        SurfaceDef::Nurbs(ns) => {
+            let ([u0, u1], [v0, v1]) = ns.domain();
+            Some(Domain::new(u0, u1, v0, v1))
+        }
+        _ => None,
+    };
     let period_u = period_u.or_else(|| {
-        let domain = domain?;
+        let domain = domain.or(spline_domain)?;
         let span = (domain.u1 - domain.u0).abs();
         (span > 0.0 && closes_along(surface, domain, bound)).then_some(span)
     });
@@ -445,12 +454,31 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
         };
         rim.uv = chart;
     }
+    let polar_high = if let SurfaceDef::Nurbs(ns) = surface
+        && let Some(period) = period_u
+        && let [rim] = rims.as_slice()
+        && Chart::winding_sign(period, rim).is_some()
+        && let Some((true, side)) = crate::nurbs::polar_axis(ns)
+    {
+        Some(side == 1)
+    } else {
+        None
+    };
     // The piece of the surface the face was built over is the range a seed and a patch are drawn
     // from when it is stated: a rim can wrap a closed surface, so the rim's own box need not span
     // the face (a latitude circle's box has no height at all).
     let cap = Cap::of(body, face);
     let range = if let Some(cap) = cap {
         cap.range()
+    } else if let (Some(patch), Some(upper)) = (spline_domain, polar_high) {
+        // A cap extends from its winding rim to the pole.
+        // Keep the transverse range tight even for a very small cap.
+        let v = if upper {
+            (low.1, patch.v1)
+        } else {
+            (patch.v0, high.1)
+        };
+        ((patch.u0, patch.u1), v)
     } else if let Some(domain) = domain {
         ((domain.u0, domain.u1), (domain.v0, domain.v1))
     } else if low.0.is_finite() && high.0 >= low.0 {
@@ -525,6 +553,7 @@ pub(super) fn chart_of(body: &Body, face: &Face, tolerance: Tolerance) -> Option
         None
     };
     let mut chart = Chart {
+        polar_high,
         cap,
         rims,
         period_u,
