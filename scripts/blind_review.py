@@ -46,11 +46,12 @@ DEFAULT_MODEL_BY_ACCOUNT: dict[str, str] = {
     DEFAULT_FALLBACK_ACCOUNT: DEFAULT_FALLBACK_MODEL,
 }
 QUOTA_ERROR_RE = re.compile(
-    r"(?:stream_error:(?:rate_limit|usage_limit|credit_exhausted)|llmfs generation rejected|"
-    r"aP error:\s*(?:noaccess|no_access)\b|\b429\b|rate[-_ ]?limit|too many requests|"
-    r"insufficient[_ ]quota|quota[-_ ]?exceeded|credit[-_ ]?exhausted|usage[-_ ]?limit|cooldown)",
+    r"(?:stream_error:(?:rate_limit|usage_limit|credit_exhausted)|\b429\b|rate[-_ ]?limit|"
+    r"too many requests|insufficient[_ ]quota|quota[-_ ]?(?:exceeded|window[-_ ]?exhausted)|"
+    r"credit[-_ ]?exhausted|usage[-_ ]?limit)",
     re.IGNORECASE,
 )
+QUOTA_COOLDOWN_KINDS = frozenset({"rate_limited", "quota_window_exhausted", "credit_exhausted"})
 LLMFS_REVIEW_SYSTEM_PROMPT = (
     "You are a strictly read-only heterogeneous code reviewer. You have zero tools and zero filesystem access. "
     "Inspect ONLY the unified diff provided in the user message and reply with a single JSON object matching the exact schema requested."
@@ -740,10 +741,12 @@ class LlmFsReviewError(RuntimeError):
         *,
         http_status: int | None = None,
         ap_code: str | None = None,
+        llmfs_refusal: bool = False,
     ) -> None:
         super().__init__(message)
         self.http_status = http_status
         self.ap_code = ap_code
+        self.llmfs_refusal = llmfs_refusal
 
 
 def resolve_default_account_for_family(family: str | None) -> str | None:
@@ -760,6 +763,14 @@ def resolve_llmfs_reasoning_effort(reviewer_model: str, explicit_effort: Any = N
                 f"expected one of {', '.join(VALID_REASONING_EFFORTS)}"
             )
         return normalized
+    if isinstance(reviewer_model, str) and "@" in reviewer_model:
+        suffix = reviewer_model.split("@", 1)[1].strip().lower()
+        if suffix not in VALID_REASONING_EFFORTS:
+            raise ValueError(
+                f'invalid model reasoning effort suffix "@{suffix}" in "{reviewer_model}"; '
+                f"expected one of {', '.join(VALID_REASONING_EFFORTS)}"
+            )
+        return suffix
     parsed = parse_model_id(reviewer_model)
     if parsed and parsed["base_id"] == "gpt-6.3-astra":
         return "high"
@@ -805,13 +816,60 @@ def resolve_blind_review_ap_socket_path(
 def is_quota_or_rate_limit_error(error: Any) -> bool:
     if error is None:
         return False
+    if getattr(error, "llmfs_refusal", False) is True:
+        return False
     if getattr(error, "http_status", None) == 429 or getattr(error, "transient_status", None) == 429:
+        return True
+    message = error if isinstance(error, str) else str(error)
+    return bool(QUOTA_ERROR_RE.search(message))
+
+
+def _is_ambiguous_llmfs_refusal(error: Any) -> bool:
+    if error is None:
+        return False
+    if getattr(error, "llmfs_refusal", False) is True:
         return True
     ap_code = getattr(error, "ap_code", None)
     if isinstance(ap_code, str) and ap_code.strip().lower() in ("noaccess", "no_access"):
         return True
-    message = error if isinstance(error, str) else str(error)
-    return bool(QUOTA_ERROR_RE.search(message))
+    return bool(re.search(r"aP error:\s*(?:noaccess|no_access)\b", str(error), re.IGNORECASE))
+
+
+def _confirm_quota_cooldown_over_ap(
+    *,
+    socket_path: str,
+    account: str,
+    timeout_seconds: float = 5.0,
+    read_account_json_impl: Callable[..., dict[str, Any]] | None = None,
+) -> str | None:
+    reader = read_account_json_impl or llmfs_bridge.read_llmfs_account_json
+    try:
+        info_doc = reader(
+            socket_path=socket_path,
+            account=account,
+            file_name="info",
+            timeout_seconds=min(5.0, float(timeout_seconds)),
+        )
+        cooldown_doc = reader(
+            socket_path=socket_path,
+            account=account,
+            file_name="cooldown",
+            timeout_seconds=min(5.0, float(timeout_seconds)),
+        )
+        # Disabled / revoked accounts must fail closed, never silently switch providers.
+        if not isinstance(info_doc, dict) or info_doc.get("enabled") is not True:
+            return None
+        cooldown = cooldown_doc.get("cooldown") if isinstance(cooldown_doc, dict) else None
+        if not isinstance(cooldown, dict) or cooldown.get("active") is not True:
+            return None
+        kind = str(cooldown.get("kind") or "").strip().lower()
+        if kind not in QUOTA_COOLDOWN_KINDS:
+            return None
+        reason = str(cooldown.get("reason") or "").strip()
+        detail = f": {reason}" if reason else ""
+        return f'account "{account}" active quota cooldown ({kind}{detail})'
+    except Exception:
+        return None
 
 
 def build_llmfs_review_doc(
@@ -880,10 +938,17 @@ def invoke_llmfs_review(
         doc=doc,
         timeout_seconds=float(timeout_seconds),
     )
+    was_rejected_event = any(isinstance(ev, dict) and ev.get("rejected") is True for ev in (events or []))
     assembled = llmfs_bridge.assemble_openai_response_from_llmfs_events(
         events, stream=False, model=llmfs_model
     )
     if not assembled.get("ok"):
+        if was_rejected_event or assembled.get("error") == "llmfs generation rejected":
+            raise LlmFsReviewError(
+                f"blind review llmfs generation failed: {assembled.get('error')}",
+                http_status=None,
+                llmfs_refusal=True,
+            )
         raise LlmFsReviewError(
             f"blind review llmfs generation failed: {assembled.get('error')}",
             http_status=assembled.get("http_status"),
@@ -1028,6 +1093,7 @@ def run_blind_review(
     dry_run: bool = False,
     env: dict[str, str] | None = None,
     llmfs_invoke_impl: Callable[..., list[dict[str, Any]]] | None = None,
+    read_account_json_impl: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     effective_repo = repo or os.getcwd()
     source_env = dict(env) if env is not None else dict(os.environ)
@@ -1199,7 +1265,17 @@ def run_blind_review(
                 env=source_env,
             )
         except Exception as primary_err:
-            if fallback_used or not is_quota_or_rate_limit_error(primary_err):
+            if fallback_used:
+                raise
+            quota_reason: str | None = str(primary_err) if is_quota_or_rate_limit_error(primary_err) else None
+            if not quota_reason and _is_ambiguous_llmfs_refusal(primary_err):
+                quota_reason = _confirm_quota_cooldown_over_ap(
+                    socket_path=socket_path,
+                    account=active["account"],
+                    timeout_seconds=timeout_seconds,
+                    read_account_json_impl=read_account_json_impl,
+                )
+            if not quota_reason:
                 raise
             if not fallback["configured"]:
                 raise
@@ -1210,7 +1286,7 @@ def run_blind_review(
             if not fallback["eligible"] or not recheck["ok"]:
                 reason = fallback.get("ineligible_reason") or "; ".join(recheck["errors"])
                 raise RuntimeError(
-                    f'primary reviewer "{active["account"]}/{active["model"]}" hit quota/rate-limit ({primary_err}), '
+                    f'primary reviewer "{active["account"]}/{active["model"]}" hit quota/rate-limit ({quota_reason}), '
                     f'and fallback "{fallback["account"]}/{fallback["model"]}" was refused fail-closed: {reason}'
                 ) from primary_err
             from_account = active["account"]
@@ -1227,7 +1303,7 @@ def run_blind_review(
                 "from_model": from_model,
                 "to_account": active["account"],
                 "to_model": active["model"],
-                "reason": str(primary_err),
+                "reason": quota_reason,
             }
             run_res = invoke_llmfs_review(
                 account=active["account"],

@@ -90,10 +90,11 @@ def _run_cli(args: list[str], *, env: dict[str, str] | None = None) -> subproces
 class _MockApLlmFsServer:
     """Real AF_UNIX mock implementing Alan's `/mnt/llm` `aP` clone/data/events protocol."""
 
-    def __init__(self, sock_path: str, *, on_generation, on_clone=None) -> None:
+    def __init__(self, sock_path: str, *, on_generation, on_clone=None, get_account_state=None) -> None:
         self.sock_path = sock_path
         self.on_generation = on_generation
         self.on_clone = on_clone
+        self.get_account_state = get_account_state
         self._stop = threading.Event()
         self._srv: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -167,6 +168,10 @@ class _MockApLlmFsServer:
                     names = req["names"]
                     kind = names[-1]
                     account = names[3]
+                    if len(names) == 5 and kind in ("info", "cooldown"):
+                        fid_info[req["newfid"]] = {"kind": kind, "account": account, "doc_sent": False}
+                        reply_ok({"qids": []})
+                        continue
                     encoded_model = names[5]
                     gen_id = None if kind == "clone" else names[6]
                     if kind == "clone" and self.on_clone is not None:
@@ -205,7 +210,23 @@ class _MockApLlmFsServer:
                     reply_ok({})
                 elif op == "read":
                     info = fid_info[req["fid"]]
-                    if info["kind"] == "clone":
+                    if info["kind"] in ("info", "cooldown"):
+                        if not info["doc_sent"]:
+                            info["doc_sent"] = True
+                            st = (
+                                self.get_account_state(info["account"])
+                                if self.get_account_state is not None
+                                else {"enabled": True, "cooldown": {"active": False}}
+                            )
+                            doc = (
+                                {"version": 1, "account": info["account"], "enabled": st.get("enabled", True)}
+                                if info["kind"] == "info"
+                                else {"version": 1, "account": info["account"], "cooldown": st.get("cooldown", {"active": False})}
+                            )
+                            reply_ok({"data": list((json.dumps(doc) + "\n").encode("utf-8"))})
+                        else:
+                            reply_ok({"data": []})
+                    elif info["kind"] == "clone":
                         with self._lock:
                             self._gen_seq += 1
                             gen_id = f"gen-{self._gen_seq}"
@@ -279,12 +300,16 @@ class BlindReviewEngineATests(unittest.TestCase):
         self.assertIsNone(br.resolve_default_account_for_family("anthropic"))
 
         self.assertEqual(br.resolve_llmfs_reasoning_effort("gpt-6.3-astra"), "high")
+        self.assertEqual(br.resolve_llmfs_reasoning_effort("gpt-6.3-astra@low"), "low")
         self.assertEqual(br.resolve_llmfs_reasoning_effort("gemini-4-neon"), "medium")
+        self.assertEqual(br.resolve_llmfs_reasoning_effort("gemini-4-neon@high"), "high")
         self.assertEqual(br.resolve_llmfs_reasoning_effort("vertex/gemini-4-neon"), "medium")
-        self.assertEqual(br.resolve_llmfs_reasoning_effort("gemini-4-neon", "low"), "low")
+        self.assertEqual(br.resolve_llmfs_reasoning_effort("gemini-4-neon@high", "low"), "low")
         self.assertIsNone(br.resolve_llmfs_reasoning_effort("claude-opus-4-6"))
         with self.assertRaisesRegex(ValueError, "invalid --reasoning-effort"):
             br.resolve_llmfs_reasoning_effort("gemini-4-neon", "ultra")
+        with self.assertRaisesRegex(ValueError, "invalid model reasoning effort suffix"):
+            br.resolve_llmfs_reasoning_effort("gemini-4-neon@ultra")
 
         self.assertEqual(br.resolve_llmfs_model_id("vertex/gemini-4-neon"), "gemini-4-neon")
         self.assertEqual(br.resolve_llmfs_model_id("google-vertex/gemini-4-neon@medium"), "gemini-4-neon")
@@ -298,15 +323,17 @@ class BlindReviewEngineATests(unittest.TestCase):
         )
         self.assertEqual(sock, os.path.join("/tmp/xdg-rt", "alan", "run", "namespace.ap.sock"))
 
-        # Strict quota/rate-limit/cooldown classification.
-        self.assertTrue(br.is_quota_or_rate_limit_error(br.LlmFsReviewError("rejected", http_status=429)))
-        self.assertTrue(br.is_quota_or_rate_limit_error(llmfs_bridge.ApRpcError("NoAccess")))
+        # Strict explicit quota/rate-limit classification (ambiguous refusals require account state confirmation).
+        self.assertTrue(br.is_quota_or_rate_limit_error(br.LlmFsReviewError("429", http_status=429)))
         self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("blind review llmfs generation failed: stream_error:rate_limit")))
         self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("blind review llmfs generation failed: stream_error:usage_limit")))
         self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("blind review llmfs generation failed: stream_error:credit_exhausted")))
-        self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("llmfs generation rejected")))
-        self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("account cooldown active")))
+        self.assertTrue(br.is_quota_or_rate_limit_error(RuntimeError("HTTP 429 Too Many Requests")))
 
+        self.assertFalse(br.is_quota_or_rate_limit_error(br.LlmFsReviewError("llmfs generation rejected", llmfs_refusal=True)))
+        self.assertFalse(br.is_quota_or_rate_limit_error(RuntimeError("llmfs generation rejected")))
+        self.assertFalse(br.is_quota_or_rate_limit_error(llmfs_bridge.ApRpcError("no_access")))
+        self.assertFalse(br.is_quota_or_rate_limit_error(llmfs_bridge.ApRpcError("NoAccess")))
         self.assertFalse(br.is_quota_or_rate_limit_error(RuntimeError("blind review llmfs generation failed: stream_error:authentication")))
         self.assertFalse(br.is_quota_or_rate_limit_error(RuntimeError("blind review llmfs generation failed: stream_error:bad_request")))
         self.assertFalse(br.is_quota_or_rate_limit_error(llmfs_bridge.ApRpcError("NotFound")))
@@ -554,6 +581,18 @@ class BlindReviewEngineATests(unittest.TestCase):
                 self.assertFalse(contra["ok"])
                 self.assertEqual(contra["receipt"]["decision"], "reject")
 
+                # 5b. Reviewer model @effort suffix is preserved over defaults and stripped on the wire.
+                seen.clear()
+                mode["value"] = "approve-r1"
+                suf_res = br.run_blind_review(
+                    repo=str(repo), base="main", head="feat/volume-guard",
+                    builder_model="gpt-6.3-astra", reviewer_model="gemini-4-neon@high",
+                    account="vertex-main", ap_socket=sock_path, env=_clean_env(),
+                )
+                self.assertTrue(suf_res["ok"])
+                self.assertEqual(seen[0]["encoded_model"], "gemini-4-neon")
+                self.assertEqual(seen[0]["doc"]["reasoning"], {"effort": "high"})
+
                 # 5. OpenRouter prefixed model preserves anthropic%2Fclaude-opus-4-6 on wire & canonical ID in receipt.
                 seen.clear()
                 mode["value"] = "approve-r1"
@@ -576,7 +615,17 @@ class BlindReviewEngineATests(unittest.TestCase):
             sock_path = os.path.join(sdir, "s.sock")
 
             seen: list[dict] = []
-            state = {"behavior": "rate_limit", "clone_err": None, "forbid_fallback": False}
+            state: dict = {
+                "behavior": "rate_limit",
+                "clone_err": None,
+                "forbid_fallback": False,
+                "chatgpt_account": {"enabled": True, "cooldown": {"active": False}},
+            }
+
+            def get_acct_state(account: str):
+                if account == "chatgpt-main":
+                    return state["chatgpt_account"]
+                return {"enabled": True, "cooldown": {"active": False}}
 
             def on_clone(*, account: str, encoded_model: str):
                 if account == "chatgpt-main" and state["clone_err"]:
@@ -635,17 +684,18 @@ class BlindReviewEngineATests(unittest.TestCase):
                     {"done": True},
                 ]
 
-            with _MockApLlmFsServer(sock_path, on_generation=on_gen, on_clone=on_clone):
-                # 1. Quota/rate-limit/429/cooldown triggers fall back chatgpt-main -> vertex-main (gemini-4-neon@medium).
-                for label, beh, c_err in (
-                    ("stream_error:rate_limit", "rate_limit", None),
-                    ("stream_error:usage_limit", "usage_limit", None),
-                    ("stream_error:credit_exhausted", "credit_exhausted", None),
-                    ("ev.rejected (429)", "rejected", None),
-                    ("aP NoAccess cooldown", "rate_limit", "NoAccess"),
+            with _MockApLlmFsServer(sock_path, on_generation=on_gen, on_clone=on_clone, get_account_state=get_acct_state):
+                # 1. Explicit stream quota errors and confirmed active quota cooldowns fall back chatgpt-main -> vertex-main.
+                for label, beh, c_err, acct_state in (
+                    ("stream_error:rate_limit", "rate_limit", None, {"enabled": True, "cooldown": {"active": False}}),
+                    ("stream_error:usage_limit", "usage_limit", None, {"enabled": True, "cooldown": {"active": False}}),
+                    ("stream_error:credit_exhausted", "credit_exhausted", None, {"enabled": True, "cooldown": {"active": False}}),
+                    ("ev.rejected + quota_window_exhausted cooldown", "rejected", None, {"enabled": True, "cooldown": {"active": True, "kind": "quota_window_exhausted", "reason": "stream_error:usage_limit"}}),
+                    ("aP no_access + rate_limited cooldown", "rate_limit", "no_access", {"enabled": True, "cooldown": {"active": True, "kind": "rate_limited", "reason": "stream_error:rate_limit"}}),
+                    ("aP no_access + credit_exhausted cooldown", "rate_limit", "no_access", {"enabled": True, "cooldown": {"active": True, "kind": "credit_exhausted", "reason": "stream_error:credit_exhausted"}}),
                 ):
                     seen.clear()
-                    state.update({"behavior": beh, "clone_err": c_err, "forbid_fallback": False})
+                    state.update({"behavior": beh, "clone_err": c_err, "forbid_fallback": False, "chatgpt_account": acct_state})
                     res = br.run_blind_review(
                         repo=str(repo), base="main", head="feat/volume-guard",
                         builder_model="deepseek/deepseek-v4.1-flash", ap_socket=sock_path, env=_clean_env(),
@@ -675,22 +725,29 @@ class BlindReviewEngineATests(unittest.TestCase):
                 self.assertEqual(r2_fb["receipt"]["reviewer_model"], "gemini-4-neon")
                 self.assertIn("guard missing", seen[-1]["doc"]["messages"][0]["content"])
 
-                # 3. NEVER fall back on reject verdict, malformed JSON, MAX_TOKENS, auth error, or aP NotFound.
-                for label, beh, c_err, expected_rc in (
-                    ("reject verdict", "reject-verdict", None, 1),
-                    ("bad JSON", "bad-json", None, 2),
-                    ("MAX_TOKENS", "max-tokens", None, 2),
-                    ("authentication error", "auth-error", None, 2),
-                    ("aP NotFound", "rate_limit", "NotFound", 2),
+                # 3. NEVER fall back on reject verdict, malformed JSON, MAX_TOKENS, auth error, NotFound,
+                # validation/schema `rejected`, disabled/revoked account, or non-quota (`auth_failed`/`upstream_unavailable`) cooldown.
+                for label, beh, c_err, acct_state, expected_rc in (
+                    ("reject verdict", "reject-verdict", None, {"enabled": True, "cooldown": {"active": False}}, 1),
+                    ("bad JSON", "bad-json", None, {"enabled": True, "cooldown": {"active": False}}, 2),
+                    ("MAX_TOKENS", "max-tokens", None, {"enabled": True, "cooldown": {"active": False}}, 2),
+                    ("authentication error", "auth-error", None, {"enabled": True, "cooldown": {"active": False}}, 2),
+                    ("aP NotFound", "rate_limit", "NotFound", {"enabled": True, "cooldown": {"active": False}}, 2),
+                    ("validation rejected without cooldown", "rejected", None, {"enabled": True, "cooldown": {"active": False}}, 2),
+                    ("disabled account no_access (even with cooldown)", "rate_limit", "no_access", {"enabled": False, "cooldown": {"active": True, "kind": "rate_limited"}}, 2),
+                    ("disabled account rejected", "rejected", None, {"enabled": False, "cooldown": {"active": False}}, 2),
+                    ("auth_failed cooldown no_access", "rate_limit", "no_access", {"enabled": True, "cooldown": {"active": True, "kind": "auth_failed", "reason": "stream_error:authentication"}}, 2),
+                    ("upstream_unavailable cooldown no_access", "rate_limit", "no_access", {"enabled": True, "cooldown": {"active": True, "kind": "upstream_unavailable", "reason": "stream_error:unavailable"}}, 2),
                 ):
                     seen.clear()
-                    state.update({"behavior": beh, "clone_err": c_err, "forbid_fallback": True})
+                    state.update({"behavior": beh, "clone_err": c_err, "forbid_fallback": True, "chatgpt_account": acct_state})
                     cli = _run_cli([
                         "review", "--repo", str(repo), "--base", "main", "--head", "feat/volume-guard",
                         "--builder-model", "deepseek/deepseek-v4.1-flash", "--max-rounds", "1", "--ap-socket", sock_path,
                     ])
                     self.assertEqual(cli.returncode, expected_rc, f"{label}: {cli.stdout + cli.stderr}")
                     self.assertEqual(len(seen), 1, f"{label}: must NEVER call fallback")
+                state["chatgpt_account"] = {"enabled": True, "cooldown": {"active": False}}
 
                 # 4. Strict NO-SELF-REVIEW: Gemini builder + chatgpt-main quota hit refuses vertex-main (0 calls).
                 seen.clear()
