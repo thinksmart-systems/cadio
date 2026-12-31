@@ -87,6 +87,7 @@ impl Session {
             "doc.create_cylinder" => format!("Cylinder {id}"),
             "doc.torus" => format!("Torus {id}"),
             "doc.create_slot" => format!("Slot {id}"),
+            cadio_model::commands::CREATE_COIL_SPRING => format!("Coil Spring {id}"),
             other => format!("{other} {id}"),
         };
         let size = recipe

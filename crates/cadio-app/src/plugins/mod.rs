@@ -44,6 +44,9 @@ pub const EMBEDDED_CABLE_CLIP_DSL: &str = include_str!("../../assets/plugins/cab
 /// Bundled open-source `.rs` DSL heavy-duty rounded mounting lug (`cadio.dsl/mounting_lug`).
 pub const EMBEDDED_MOUNTING_LUG_DSL: &str = include_str!("../../assets/plugins/mounting_lug.rs");
 
+/// Bundled open-source `.rs` DSL analytic helical coil spring (`cadio.dsl/coil_spring`).
+pub const EMBEDDED_COIL_SPRING_DSL: &str = include_str!("../../assets/plugins/coil_spring.rs");
+
 /// Official open-source `.rs` DSL custom feature package catalog shipped with Cadio.
 pub const BUNDLED_DSL_PACKAGES: &[(&str, &str)] = &[
     ("mounting_gusset.rs", EMBEDDED_MOUNTING_GUSSET_DSL),
@@ -53,6 +56,7 @@ pub const BUNDLED_DSL_PACKAGES: &[(&str, &str)] = &[
     ("rib_web.rs", EMBEDDED_RIB_WEB_DSL),
     ("cable_clip.rs", EMBEDDED_CABLE_CLIP_DSL),
     ("mounting_lug.rs", EMBEDDED_MOUNTING_LUG_DSL),
+    ("coil_spring.rs", EMBEDDED_COIL_SPRING_DSL),
 ];
 
 /// Bundled reference zero-import `.wasm` compute plugin (`cadio.wasm/finned_heatsink`).

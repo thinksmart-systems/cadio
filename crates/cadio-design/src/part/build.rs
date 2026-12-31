@@ -172,6 +172,44 @@ impl PartBuilder {
         BodyRef::new(id)
     }
 
+    /// Create a right-handed closed-and-ground helical coil spring (`doc.create_coil_spring`).
+    #[track_caller]
+    pub fn coil_spring(
+        &mut self,
+        id: &str,
+        wire_diameter: impl IntoMm,
+        mean_diameter: impl IntoMm,
+        active_coils: f64,
+        free_length: impl IntoMm,
+    ) -> BodyRef {
+        self.update(|p| p.coil_spring(id, wire_diameter, mean_diameter, active_coils, free_length));
+        BodyRef::new(id)
+    }
+
+    /// Create a compressed helical coil spring (`doc.create_coil_spring`).
+    #[track_caller]
+    pub fn coil_spring_compressed(
+        &mut self,
+        id: &str,
+        wire_diameter: impl IntoMm,
+        mean_diameter: impl IntoMm,
+        active_coils: f64,
+        free_length: impl IntoMm,
+        travel: impl IntoMm,
+    ) -> BodyRef {
+        self.update(|p| {
+            p.coil_spring_compressed(
+                id,
+                wire_diameter,
+                mean_diameter,
+                active_coils,
+                free_length,
+                travel,
+            )
+        });
+        BodyRef::new(id)
+    }
+
     /// Create an extruded rounded slot on the XY plane (`doc.create_slot`).
     #[track_caller]
     pub fn slot(

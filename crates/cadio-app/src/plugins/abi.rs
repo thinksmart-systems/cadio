@@ -879,6 +879,7 @@ pub fn is_allowed_package_command(command: &str) -> bool {
             | cadio_model::commands::CREATE_PROFILE
             | "doc.create_slot"
             | cadio_model::commands::TORUS
+            | cadio_model::commands::CREATE_COIL_SPRING
             | "doc.revolve"
             | cadio_model::commands::SWEEP
             | cadio_model::commands::LOFT

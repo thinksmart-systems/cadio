@@ -28,6 +28,7 @@ pub mod fixture;
 mod focus_params;
 mod history;
 mod imports;
+mod incremental_rebuild;
 mod interference;
 mod linked_assemblies;
 pub mod links;
@@ -70,6 +71,7 @@ pub use cam_modal::*;
 pub use command::{
     CallCtx, CallOutcome, Command, CommandError, Group, ParamCheck, Registry, Requirement,
 };
+pub use incremental_rebuild::DirtyBodyRebuildReport;
 pub use linked_assemblies::*;
 pub use m4::{DatumGeometry, TangentChainObservation};
 pub use m5::{
@@ -304,6 +306,19 @@ const RECIPE_PARAMS: &[(&str, &[&str])] = &[
     (
         "doc.torus",
         &["major_radius", "minor_radius", "inner_radius"],
+    ),
+    (
+        cadio_model::commands::CREATE_COIL_SPRING,
+        &[
+            "wire_diameter",
+            "mean_diameter",
+            "active_coils",
+            "free_length",
+            "compressed_length",
+            "travel",
+            "right_handed",
+            "end_style",
+        ],
     ),
     (
         "doc.cut_hole",
@@ -934,6 +949,7 @@ pub struct Session {
     /// Persistent per-feature B-Rep topological lineage scope backed by `CellTracker`.
     brep_scope: brep_scope::BRepScope,
     rebuild_cache: rebuild_cache::IncrementalRebuildCache,
+    last_dirty_body_rebuild: Option<incremental_rebuild::DirtyBodyRebuildReport>,
     location: program::ReplayLocation,
 }
 
@@ -1311,6 +1327,10 @@ mod tests {
         record(&mut session, "doc.create_cylinder");
         session.create_torus(7.0, 2.0, None).expect("a torus");
         record(&mut session, "doc.torus");
+        session
+            .create_coil_spring(cadio_model::commands::CoilSpringParams::default())
+            .expect("a coil spring");
+        record(&mut session, cadio_model::commands::CREATE_COIL_SPRING);
         // A hole and a rod are modifications of a box, so each gets its own box: the
         // recipe they record is the whole cutting operation, shape included.
         session
@@ -1399,6 +1419,9 @@ mod tests {
             .create_slot(30.0, 8.0, 10.0, None, None)
             .expect("a slot");
         session.create_cylinder(2.0, 5.0, None).expect("a cylinder");
+        session
+            .create_coil_spring(cadio_model::commands::CoilSpringParams::default())
+            .expect("a coil spring");
         session
             .create_body(20.0, 10.0, 5.0, 5.0, None, None)
             .expect("a box to cut");

@@ -261,6 +261,9 @@ impl EvalCtx<'_> {
             "torus" | "torus_named" | "torus_tube" => {
                 self.eval_torus(tp, method, args, arg_exprs, line, span)
             }
+            "coil_spring" | "coil_spring_compressed" | "coil_spring_full" => {
+                self.eval_coil_spring(tp, method, args, arg_exprs, line, span)
+            }
             "slot" => {
                 check_arity(method, args, 4, span, self.source)?;
                 let id = expect_str(&args[0], arg_exprs[0].span(), self.source)?;

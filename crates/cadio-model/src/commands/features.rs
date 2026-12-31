@@ -20,6 +20,164 @@ pub fn default_pattern_angle() -> f64 {
     360.0
 }
 
+/// Default spring wire diameter when omitted in `doc.create_coil_spring`.
+pub fn default_spring_wire_diameter() -> f64 {
+    4.0
+}
+
+/// Default spring mean coil diameter when omitted in `doc.create_coil_spring`.
+pub fn default_spring_mean_diameter() -> f64 {
+    28.0
+}
+
+/// Default spring active coil count when omitted in `doc.create_coil_spring`.
+pub fn default_spring_active_coils() -> f64 {
+    6.0
+}
+
+/// Default spring free length when omitted in `doc.create_coil_spring`.
+pub fn default_spring_free_length() -> f64 {
+    72.0
+}
+
+fn default_spring_right_handed() -> bool {
+    true
+}
+
+/// End-conditioning style for an analytic helical coil spring (`doc.create_coil_spring`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CoilSpringEndStyle {
+    /// Plain open helical ends capped orthogonal to the helix tangents.
+    Open,
+    /// Closed end coils ground flat onto horizontal planes at `z = 0` and `z = working_length`.
+    #[default]
+    ClosedAndGround,
+}
+
+/// Parameters for creating an exact analytic helical coil spring (`doc.create_coil_spring`).
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CoilSpringParams {
+    /// Wire cross-section diameter `d` (`> 0`).
+    #[serde(default = "default_spring_wire_diameter")]
+    #[schemars(title = "Wire diameter", range(min = 0.2, max = 50.0))]
+    pub wire_diameter: f64,
+    /// Mean coil diameter `D` (`D > wire_diameter`).
+    #[serde(default = "default_spring_mean_diameter")]
+    #[schemars(title = "Mean diameter", range(min = 1.0, max = 500.0))]
+    pub mean_diameter: f64,
+    /// Number of active working coils `N_a` (`>= 0.5`).
+    #[serde(default = "default_spring_active_coils")]
+    #[schemars(title = "Active coils", range(min = 0.5, max = 60.0))]
+    pub active_coils: f64,
+    /// Unloaded free length `L_free` along `+Z`.
+    #[serde(default = "default_spring_free_length")]
+    #[schemars(title = "Free length", range(min = 2.0, max = 2000.0))]
+    pub free_length: f64,
+    /// Optional explicit compressed/installed length (`<= free_length`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Compressed length", range(min = 1.0, max = 2000.0))]
+    pub compressed_length: Option<f64>,
+    /// Axial compression travel (`>= 0.0`), subtracted from `compressed_length` or `free_length`.
+    #[serde(default)]
+    #[schemars(title = "Travel", range(min = 0.0, max = 1000.0))]
+    pub travel: f64,
+    /// Right-handed (`true`, default) or left-handed (`false`) helical winding.
+    #[serde(default = "default_spring_right_handed")]
+    pub right_handed: bool,
+    /// End-conditioning style (`open` or `closed_and_ground`).
+    #[serde(default)]
+    pub end_style: CoilSpringEndStyle,
+    /// Optional human-readable feature name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Default for CoilSpringParams {
+    fn default() -> Self {
+        Self {
+            wire_diameter: default_spring_wire_diameter(),
+            mean_diameter: default_spring_mean_diameter(),
+            active_coils: default_spring_active_coils(),
+            free_length: default_spring_free_length(),
+            compressed_length: None,
+            travel: 0.0,
+            right_handed: true,
+            end_style: CoilSpringEndStyle::ClosedAndGround,
+            name: None,
+        }
+    }
+}
+
+impl CoilSpringParams {
+    /// Validate geometric bounds and coil-bind clearance without building B-Rep geometry.
+    pub fn validate(&self) -> Result<(), String> {
+        let pos = |name: &str, v: f64| -> Result<f64, String> {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!(
+                    "`{name}` is {v}; a coil spring parameter must be finite and positive"
+                ));
+            }
+            Ok(v)
+        };
+        let d = pos("wire_diameter", self.wire_diameter)?;
+        let mean_d = pos("mean_diameter", self.mean_diameter)?;
+        let coils = pos("active_coils", self.active_coils)?;
+        let free_l = pos("free_length", self.free_length)?;
+        if coils < 0.5 {
+            return Err(format!(
+                "`active_coils` is {coils}; a coil spring needs at least 0.5 active coils"
+            ));
+        }
+        if !self.travel.is_finite() || self.travel < 0.0 {
+            return Err(format!(
+                "`travel` is {}; compression travel must be finite and non-negative",
+                self.travel
+            ));
+        }
+        if let Some(comp) = self.compressed_length {
+            let comp = pos("compressed_length", comp)?;
+            if comp > free_l + 1e-9 {
+                return Err(format!(
+                    "`compressed_length` ({comp}) cannot exceed `free_length` ({free_l})"
+                ));
+            }
+        }
+        if mean_d <= d + 1e-3 * d {
+            return Err(format!(
+                "`mean_diameter` ({mean_d}) must strictly exceed `wire_diameter` ({d})"
+            ));
+        }
+        let working_len = self.compressed_length.unwrap_or(free_l) - self.travel;
+        let solid_h = match self.end_style {
+            CoilSpringEndStyle::Open => (coils + 1.0) * d,
+            CoilSpringEndStyle::ClosedAndGround => (coils + 2.0) * d,
+        };
+        let guarded_d = d * 1.03;
+        let ratio = (guarded_d / (std::f64::consts::PI * mean_d)).min(0.95);
+        let min_pitch = guarded_d / (1.0 - ratio * ratio).sqrt();
+        let min_working = match self.end_style {
+            CoilSpringEndStyle::Open => coils * min_pitch + d,
+            CoilSpringEndStyle::ClosedAndGround => (coils + 2.0) * min_pitch,
+        }
+        .max(solid_h + 0.05_f64.max(0.01 * d));
+        if !working_len.is_finite() || working_len <= min_working {
+            return Err(format!(
+                "coil bind refused: compressed length {working_len:.3} mm is at or below solid \
+                 height {solid_h:.3} mm (minimum working length {min_working:.3} mm)"
+            ));
+        }
+        if free_l <= min_working {
+            return Err(format!(
+                "coil bind refused: free length {free_l:.3} mm is at or below solid height \
+                 {solid_h:.3} mm (minimum working length {min_working:.3} mm)"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A body mirrored across a named or explicit plane.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]

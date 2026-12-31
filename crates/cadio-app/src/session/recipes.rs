@@ -435,6 +435,17 @@ impl Session {
                     cadio_model::Tolerance::default(),
                 )
             }
+            cadio_model::commands::CREATE_COIL_SPRING => {
+                let params: cadio_model::commands::CoilSpringParams =
+                    serde_json::from_value(recipe.params.clone())
+                        .map_err(|error| error.to_string())?;
+                let spec = cadio_design::standard::springs::params_to_kernel_spec(&params);
+                return cadio_kernel::spring::build_coil_spring(
+                    &spec,
+                    cadio_model::Tolerance::default(),
+                )
+                .map_err(|error| error.to_string());
+            }
             "doc.torus" => {
                 let major_radius = value("major_radius", 10.0);
                 let minor_radius = value("minor_radius", 2.0);

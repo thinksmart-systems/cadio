@@ -67,6 +67,8 @@ pub const SET_CONSTRAINTS: &str = "doc.set_constraints";
 pub const CREATE_CYLINDER: &str = "doc.create_cylinder";
 /// Command name for creating a solid ring torus primitive.
 pub const TORUS: &str = "doc.torus";
+/// Command name for creating an analytic helical coil spring solid.
+pub const CREATE_COIL_SPRING: &str = cadio_model::commands::CREATE_COIL_SPRING;
 /// Command name for creating an extruded slot solid.
 pub const CREATE_SLOT: &str = "doc.create_slot";
 /// Command name for creating a body of revolution.
@@ -344,7 +346,7 @@ impl Part {
     }
 
     #[track_caller]
-    fn push_infallible(
+    pub(crate) fn push_infallible(
         self,
         id: &str,
         command: &str,

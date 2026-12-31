@@ -276,6 +276,176 @@ pub(super) fn emit_part_feature(
             w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
             Ok(Some(feature_id.to_owned()))
         }
+        CREATE_COIL_SPRING => {
+            let p: cadio_model::commands::CoilSpringParams =
+                serde_json::from_value(record.params.clone())
+                    .map_err(|e| format!("invalid {CREATE_COIL_SPRING} params: {e}"))?;
+            let start_line = w.current_line();
+            let has_travel_binding = bindings.get(&record.id, "travel").is_some();
+            let has_compressed_binding = bindings.get(&record.id, "compressed_length").is_some();
+            let simple_defaults = p.compressed_length.is_none()
+                && !has_compressed_binding
+                && p.right_handed
+                && p.end_style == cadio_model::commands::CoilSpringEndStyle::ClosedAndGround
+                && p.name.is_none();
+            if simple_defaults && p.travel.abs() <= 1e-12 && !has_travel_binding {
+                w.push_str(&format!("        .coil_spring({}, ", rust_str(feature_id)));
+                w.push_field(
+                    p.wire_diameter,
+                    record,
+                    record_index,
+                    "wire_diameter",
+                    "wire_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.mean_diameter,
+                    record,
+                    record_index,
+                    "mean_diameter",
+                    "mean_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.active_coils,
+                    record,
+                    record_index,
+                    "active_coils",
+                    "active_coils",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.free_length,
+                    record,
+                    record_index,
+                    "free_length",
+                    "free_length",
+                    bindings,
+                );
+                w.push_line(")");
+            } else if simple_defaults {
+                w.push_str(&format!(
+                    "        .coil_spring_compressed({}, ",
+                    rust_str(feature_id)
+                ));
+                w.push_field(
+                    p.wire_diameter,
+                    record,
+                    record_index,
+                    "wire_diameter",
+                    "wire_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.mean_diameter,
+                    record,
+                    record_index,
+                    "mean_diameter",
+                    "mean_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.active_coils,
+                    record,
+                    record_index,
+                    "active_coils",
+                    "active_coils",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.free_length,
+                    record,
+                    record_index,
+                    "free_length",
+                    "free_length",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(p.travel, record, record_index, "travel", "travel", bindings);
+                w.push_line(")");
+            } else {
+                w.push_str(&format!(
+                    "        .coil_spring_full({}, ",
+                    rust_str(feature_id)
+                ));
+                w.push_field(
+                    p.wire_diameter,
+                    record,
+                    record_index,
+                    "wire_diameter",
+                    "wire_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.mean_diameter,
+                    record,
+                    record_index,
+                    "mean_diameter",
+                    "mean_diameter",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.active_coils,
+                    record,
+                    record_index,
+                    "active_coils",
+                    "active_coils",
+                    bindings,
+                );
+                w.push_str(", ");
+                w.push_field(
+                    p.free_length,
+                    record,
+                    record_index,
+                    "free_length",
+                    "free_length",
+                    bindings,
+                );
+                w.push_str(", ");
+                if p.compressed_length.is_some() || has_compressed_binding {
+                    let cl = p.compressed_length.unwrap_or(p.free_length);
+                    w.push_str("Some(");
+                    w.push_field(
+                        cl,
+                        record,
+                        record_index,
+                        "compressed_length",
+                        "compressed_length",
+                        bindings,
+                    );
+                    w.push_str(")");
+                } else {
+                    w.push_str("None");
+                }
+                w.push_str(", ");
+                w.push_field(p.travel, record, record_index, "travel", "travel", bindings);
+                let style_tok = match p.end_style {
+                    cadio_model::commands::CoilSpringEndStyle::Open => "SpringEndStyle::Open",
+                    cadio_model::commands::CoilSpringEndStyle::ClosedAndGround => {
+                        "SpringEndStyle::ClosedAndGround"
+                    }
+                };
+                match p.name.as_deref() {
+                    Some(name) => w.push_line(&format!(
+                        ", {}, {style_tok}, Some({}))",
+                        p.right_handed,
+                        rust_str(name)
+                    )),
+                    None => w.push_line(&format!(", {}, {style_tok}, None)", p.right_handed)),
+                }
+            }
+            let end_line = w.current_line() - 1;
+            w.record_line_range(start_line, end_line, record_index, &record.id, entity_ids);
+            Ok(Some(feature_id.to_owned()))
+        }
         TORUS => {
             let p = TorusParams::from_json(&record.params)?;
             let start_line = w.current_line();

@@ -19,6 +19,7 @@ if (( $# == 1 )); then
   exit
 fi
 cargo test --locked -p cadio-app --no-default-features --test modeling step_transfer:: -- --test-threads=1 --nocapture
+cargo test --locked -p cadio-app --no-default-features --test modeling coil_spring_showcase:: -- --test-threads=1 --nocapture
 cargo test --locked -p cadio-app --no-default-features --test modeling an_outline_follows_its_projected_edge -- --test-threads=1 --nocapture
 cargo test --locked -p cadio-exchange --test step_revolved_solids -- --nocapture
 cargo test --locked -p cadio-exchange --test step_ap242 three_level_nested_assembly_round_trips_with_composed_world_transforms -- --exact --nocapture

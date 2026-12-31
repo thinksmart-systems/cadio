@@ -9,6 +9,8 @@ use crate::selector::{EdgeSelector, FaceSelector};
 
 /// A solid ring torus primitive centred at the origin.
 pub const TORUS: &str = "doc.torus";
+/// An analytic helical coil spring solid centred along the world +Z axis.
+pub const CREATE_COIL_SPRING: &str = "doc.create_coil_spring";
 /// A body extruded from a rectangle.
 pub const CREATE_BODY: &str = "doc.create_body";
 /// A body extruded from a drawn outline.
@@ -213,11 +215,12 @@ pub use drawing::{
     ToleranceKind,
 };
 pub use features::{
-    ActivateConfigurationParams, ChamferParams, DatumAxisParams, DatumPlaneParams, DirectionRef,
-    DraftParams, ExplicitPlane, FilletRadiusLaw, FilletVariableParams, LoftParams, LoftSectionSpec,
-    MirrorParams, PatternCircularParams, PatternLinearParams, PlaneRef, RemoveConfigurationParams,
-    SetConfigurationParams, SweepCurve, SweepParams, SweepPath, SweepSourceRecipe,
-    default_pattern_angle,
+    ActivateConfigurationParams, ChamferParams, CoilSpringEndStyle, CoilSpringParams,
+    DatumAxisParams, DatumPlaneParams, DirectionRef, DraftParams, ExplicitPlane, FilletRadiusLaw,
+    FilletVariableParams, LoftParams, LoftSectionSpec, MirrorParams, PatternCircularParams,
+    PatternLinearParams, PlaneRef, RemoveConfigurationParams, SetConfigurationParams, SweepCurve,
+    SweepParams, SweepPath, SweepSourceRecipe, default_pattern_angle, default_spring_active_coils,
+    default_spring_free_length, default_spring_mean_diameter, default_spring_wire_diameter,
 };
 pub use pmi_import::{
     ADD_DATUM_FEATURE, ADD_FCF, AddDatumFeatureParams, AddFcfParams, DatumRefParam, IMPORT_DRAWING,

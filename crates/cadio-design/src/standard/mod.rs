@@ -15,6 +15,7 @@ pub mod bearings;
 pub mod extrusions;
 pub mod fasteners;
 pub mod gears;
+pub mod springs;
 pub mod threads;
 
 use std::collections::BTreeMap;
@@ -26,6 +27,9 @@ use serde_json::Value;
 
 pub use bearings::{BearingBuilder, BearingDimensions, BearingSeries, bearing, custom_bearing};
 pub use cadio_kernel::gear::{GearGeometry, GearSpec, KeywaySpec};
+pub use cadio_kernel::spring::{
+    CoilSpringProperties, CoilSpringSpec, Helix, HelixFrame, SpringEndStyle, SpringError,
+};
 pub use cadio_kernel::thread::{Handedness, Iso68Profile, ThreadMetadata, ThreadMode, ThreadSpec};
 pub use extrusions::{
     ExtrusionDimensions, ExtrusionSeries, TSlotExtrusionBuilder, custom_t_slot_extrusion,
@@ -36,6 +40,7 @@ pub use fasteners::{
     hex_bolt_custom, hex_nut, hex_nut_custom, socket_head_cap_screw, washer, washer_custom,
 };
 pub use gears::{GearBuilder, helical_gear, spur_gear};
+pub use springs::{CoilSpringBuilder, compression_spring};
 pub use threads::{
     ExternalThreadBuilder, IsoMetricDimensions, IsoMetricSize, ThreadPitchSeries, external_thread,
     iso_metric_thread,

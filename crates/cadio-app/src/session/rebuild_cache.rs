@@ -1,14 +1,8 @@
 //! Incremental dirty-dependency rebuild cache for localized parametric edits.
 //!
-//! Tracks a deterministic dependency DAG (`BTreeMap<NodeKey, BTreeSet<NodeKey>>`) linking
-//! `! param` names -> definitions -> occurrences & mate groups -> derived artifacts (`Bom`,
-//! `WorldBounds`, `Display`), keys each cached definition evaluation by a deterministic
-//! [`EvalKey`] (kernel version + build + command JSON + bound parameters + link digests +
-//! upstream consumed keys), and computes transitive dirty closures via deterministic BFS.
-//!
-//! Invariant: every incremental rebuild produces exact bit-identical `observe.bom`, world AABB
-//! bounds, and clash/interference verdicts as a clean full-document replay. Any corrupted,
-//! mismatched, or missing cache key triggers clean recomputation or full-replay fallback.
+//! Tracks a deterministic dependency DAG (`Param -> Definition -> Occurrence/MateGroup -> Derived`)
+//! keyed by [`EvalKey`]. Guarantees bit-identical `observe.bom`, world AABB, and clash verdicts vs
+//! full-document replay, falling back cleanly on any key mismatch or corruption.
 
 use crate::time::Instant;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -355,6 +349,12 @@ impl IncrementalRebuildCache {
         self.initialized = false;
         self.graph = DependencyGraph::new();
         self.definitions.clear();
+    }
+    pub(super) fn evict_definition(&mut self, id: &str) {
+        self.definitions.remove(id);
+    }
+    pub(super) fn set_last_stats(&mut self, stats: RebuildStats) {
+        self.last_stats = stats;
     }
 
     /// Invalidate a single definition entry's digest to exercise cache-miss recomputation paths.
@@ -1065,6 +1065,7 @@ fn is_auto_placed_primitive(cmd: &str) -> bool {
         cmd,
         cadio_model::commands::CREATE_BODY
             | cadio_model::commands::CREATE_PROFILE
+            | cadio_model::commands::CREATE_COIL_SPRING
             | "doc.create_cylinder"
             | "doc.create_slot"
             | "doc.torus"
@@ -1249,6 +1250,7 @@ fn is_localized_definition_command(cmd: &str) -> bool {
         cmd,
         cadio_model::commands::CREATE_BODY
             | cadio_model::commands::CREATE_PROFILE
+            | cadio_model::commands::CREATE_COIL_SPRING
             | "doc.create_cylinder"
             | "doc.create_slot"
             | "doc.torus"

@@ -96,10 +96,10 @@ pub use material::Material;
 pub use mold::{Mold, MoldDesignError, MoldSplitBuilder};
 pub use outline::{Closed, Open, OpenProfile, Profile, ProfileImportError};
 pub use part::{
-    BodyRef, CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature, IntoDefeatureMode,
-    IntoDirectionRef, IntoPlaneRef, IntoSweepPath, IntoSweepProfile, LoftSection, PLACE, Part,
-    PartBuilder, REVOLVE, SET_CONSTRAINTS, SET_HIDDEN, SweepCurveExt, SweepOptions,
-    SweepProfileInput, SweepSpineInput, TORUS, body_command,
+    BodyRef, CREATE_COIL_SPRING, CREATE_CYLINDER, CREATE_SLOT, CUT_HOLE, Confirmation, Feature,
+    IntoDefeatureMode, IntoDirectionRef, IntoPlaneRef, IntoSweepPath, IntoSweepProfile,
+    LoftSection, PLACE, Part, PartBuilder, REVOLVE, SET_CONSTRAINTS, SET_HIDDEN, SweepCurveExt,
+    SweepOptions, SweepProfileInput, SweepSpineInput, TORUS, body_command,
 };
 pub use placement::Placement;
 pub use pmi::{Datum, Fcf, PmiDesignError, PmiTargetSpec};
@@ -164,6 +164,7 @@ pub mod prelude {
     };
     pub use crate::sketch::{IntoMm, Plane, Sketch};
     pub use crate::sketch3d::{Sketch3D, Sketch3DDesignError, Sketch3DRef};
+    pub use crate::standard::{CoilSpringBuilder, SpringEndStyle, compression_spring};
     pub use crate::surfacing::{
         MatchReferenceBuilder, NurbsCurveBuilder, NurbsSurfaceBuilder, SubdCageBuilder,
         SurfacingDesignError,

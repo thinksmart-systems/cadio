@@ -77,6 +77,7 @@ impl Session {
             beside: None,
             brep_scope: brep_scope::BRepScope::default(),
             rebuild_cache: rebuild_cache::IncrementalRebuildCache::default(),
+            last_dirty_body_rebuild: None,
             location: Default::default(),
             editing: false,
             edit_snapshot: false,

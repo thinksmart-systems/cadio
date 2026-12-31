@@ -608,6 +608,13 @@ impl Session {
 
         if doc.program != self.program {
             if self.try_fast_placement_update(&doc, &eval_params, &eval_bindings, true)?
+                || self.try_dirty_body_incremental_rebuild_doc(
+                    &doc,
+                    &eval_params,
+                    &eval_bindings,
+                    true,
+                    false,
+                )?
                 || self.try_incremental_document_rebuild(
                     registry,
                     &doc,
@@ -712,7 +719,7 @@ impl Session {
             }
             return Ok(true);
         }
-        self.apply_fast_record_updates(
+        self.apply_motion_record_updates(
             changed_records,
             mini_doc.parameters,
             mini_doc.bindings,
@@ -720,7 +727,6 @@ impl Session {
             mini_doc.active_configuration,
             &eval_params,
             &eval_bindings,
-            false,
         )
     }
 
@@ -855,9 +861,10 @@ impl Session {
                     ) else {
                         return Ok(false);
                     };
+                    let later = &self.program[idx + 1..];
                     if old_p.id != new_p.id
                         || !self.document.mates.iter().any(|m| m.id == new_p.id)
-                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                        || super::incremental_rebuild::has_later_mate_mutation(later, &new_p.id)
                     {
                         return Ok(false);
                     }
@@ -872,9 +879,10 @@ impl Session {
                     ) else {
                         return Ok(false);
                     };
+                    let later = &self.program[idx + 1..];
                     if old_p.id != new_p.id
                         || !self.document.mates.iter().any(|m| m.id == new_p.id)
-                        || has_later_mate_mutation(&self.program[idx + 1..], &new_p.id)
+                        || super::incremental_rebuild::has_later_mate_mutation(later, &new_p.id)
                     {
                         return Ok(false);
                     }
@@ -1280,14 +1288,6 @@ impl Session {
             }
         }
     }
-}
-
-fn has_later_mate_mutation(later: &[Record], mate_id: &str) -> bool {
-    use cadio_model::commands::{MATE, REMOVE_MATE, SET_MATE_VALUE};
-    later.iter().any(|rec| {
-        matches!(rec.command.as_str(), MATE | REMOVE_MATE | SET_MATE_VALUE)
-            && rec.params.get("id").and_then(serde_json::Value::as_str) == Some(mate_id)
-    })
 }
 
 #[cfg(test)]

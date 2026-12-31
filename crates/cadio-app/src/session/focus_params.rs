@@ -103,11 +103,19 @@ impl Session {
                     }
                 };
                 if used_fast_path {
-                    // Restore pre-drag pose in-place so the single atomic undo checkpoint captures
-                    // both the pre-drag pose and the original `.rs` source.
+                    if self.try_commit_previewed_rust_dsl(
+                        &rewritten,
+                        &evaluated,
+                        name,
+                        start_value,
+                    )? {
+                        return Ok(());
+                    }
+                    // Preview program did not match re-evaluated DSL: restore pre-drag pose before
+                    // falling through to incremental commit or full DSL replay.
                     let _ = self.try_set_focus_parameter_preview(name, start_value)?;
                 }
-                if self.try_commit_rust_dsl_fast_placement(&rewritten, &evaluated)? {
+                if self.try_commit_rust_dsl_incremental(&rewritten, &evaluated)? {
                     return Ok(());
                 }
             } else if used_fast_path {
@@ -123,9 +131,18 @@ impl Session {
         }
 
         if used_fast_path {
+            let final_doc = self.document.clone();
+            let final_program = self.program.clone();
+            let final_scope = self.brep_scope.clone();
+            let final_report = self.last_dirty_body_rebuild.clone();
             let _ = self.try_set_motion_parameter(name, start_value)?;
             self.checkpoint();
-            self.try_set_motion_parameter(name, final_value)?;
+            self.document = final_doc;
+            self.program = final_program;
+            self.brep_scope = final_scope;
+            self.last_dirty_body_rebuild = final_report;
+            self.pending = None;
+            self.invalidate_caches();
             return Ok(());
         }
 
@@ -133,42 +150,201 @@ impl Session {
             .map(|_| ())
     }
 
-    /// Attempt to commit a re-evaluated Rust DSL parameter change using the placement-only /
-    /// kinematic fast path (recording one atomic undo step and updating `.rs` source metadata)
-    /// without rebuilding any B-Rep bodies. Returns `Ok(false)` whenever geometry, bindings,
-    /// materials, configurations, or program structure changed.
-    fn try_commit_rust_dsl_fast_placement(
+    /// Commit an already-previewed Focus slider drag as **one atomic undo step** WITHOUT
+    /// rebuilding any B-Rep bodies on release. Preserves every `Arc<Body>` pointer (including
+    /// any dirty-body spring rebuilt during the drag) so `RtScene::structure_signature()` stays
+    /// invariant across release and Studio RT never flashes back.
+    fn try_commit_previewed_rust_dsl(
         &mut self,
         rewritten: &str,
         evaluated: &cadio_design::EvaluatedDesign,
+        name: &str,
+        start_value: f64,
     ) -> Result<bool, String> {
-        use cadio_model::commands::{MATE, OCCURRENCE, SET_MATE_VALUE};
-
         let next_doc = &evaluated.document;
-        if self.rollback != self.document.features.len()
-            || next_doc.units != self.unit()
-            || next_doc.name != self.name()
-            || self.document.active_configuration.is_some()
-            || next_doc.active_configuration.is_some()
-            || !next_doc.configurations.is_empty()
-            || next_doc.bindings != self.document.bindings
-            || next_doc.entity_materials != self.document.entity_materials
-            || !next_doc.links.is_empty()
-            || !next_doc.custom_features.is_empty()
-            || !next_doc.anchors.is_empty()
-            || next_doc.program.len() != self.program.len()
+        if !self.rust_dsl_metadata_matches(next_doc)
+            || !self.preview_program_matches_evaluated(&next_doc.program)
         {
             return Ok(false);
         }
 
+        let mut eval_doc = next_doc.clone();
+        let eval_params = eval_doc
+            .evaluate_parameters()
+            .map_err(|err| err.to_string())?;
+        let eval_bindings = eval_doc.resolve_bindings().map_err(|err| err.to_string())?;
+
+        // Snapshot the already-built final preview state (cheap Arc<Body> refcount bumps).
+        let final_doc = self.document.clone();
+        let final_program = self.program.clone();
+        let final_scope = self.brep_scope.clone();
+        let final_report = self.last_dirty_body_rebuild.clone();
+
+        // Restore pre-drag state so the single atomic undo checkpoint records the start pose and
+        // original `.rs` source.
+        if !self.try_set_focus_parameter_preview(name, start_value)? {
+            self.document = final_doc;
+            self.program = final_program;
+            self.brep_scope = final_scope;
+            self.last_dirty_body_rebuild = final_report;
+            return Ok(false);
+        }
+        self.checkpoint_preserving_authored_source();
+
+        // Reinstall the final preview state with every Arc<Body> intact + updated `.rs` metadata.
+        self.document = final_doc;
+        self.program = final_program;
+        self.brep_scope = final_scope;
+        self.last_dirty_body_rebuild = final_report;
+        let _ = self.sync_preview_program_with_evaluated(&next_doc.program);
+        self.document.parameters = next_doc.parameters.clone();
+        self.document.evaluated_parameters = eval_params;
+        self.document.evaluated_bindings = eval_bindings;
+        self.set_rust_dsl_state(
+            Some(rewritten.to_owned()),
+            Some(evaluated.bindings.clone()),
+            evaluated.declared_params.clone(),
+        );
+        self.pending = None;
+        self.invalidate_caches();
+        Ok(true)
+    }
+
+    /// Returns `true` when every record in `self.program` matches `next` record-for-record,
+    /// allowing mated `doc.occurrence` records whose baked world placements already equal the
+    /// session's live mate-solved feature placements in SE(3).
+    pub(super) fn preview_program_matches_evaluated(&self, next: &[cadio_model::Record]) -> bool {
+        self.collect_preview_occurrence_syncs(next).is_some()
+    }
+
+    /// Validate that `self.program` matches `next` (up to mate-solved `doc.occurrence` world
+    /// placements) and synchronize those occurrence records/recipes in-place without rebuilding
+    /// any B-Rep body or changing any `Arc<Body>` pointer.
+    pub(super) fn sync_preview_program_with_evaluated(
+        &mut self,
+        next: &[cadio_model::Record],
+    ) -> bool {
+        let Some(syncs) = self.collect_preview_occurrence_syncs(next) else {
+            return false;
+        };
+        for (idx, feat_id, world, new_params, def_raw) in syncs {
+            let resolved_def = self.resolve_feature_alias(&def_raw).to_owned();
+            let recipe_params = occurrence_recipe_params(&new_params, &resolved_def);
+            self.program[idx].params = new_params;
+            self.document.base_placements.insert(feat_id.clone(), world);
+            if let Some(feature) = self.document.features.iter_mut().find(|f| f.id == feat_id) {
+                feature.recipe = Some(super::Recipe::new(
+                    cadio_model::commands::OCCURRENCE,
+                    recipe_params,
+                ));
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn collect_preview_occurrence_syncs(
+        &self,
+        next: &[cadio_model::Record],
+    ) -> Option<
+        Vec<(
+            usize,
+            String,
+            cadio_model::OccurrencePlacement,
+            serde_json::Value,
+            String,
+        )>,
+    > {
+        use cadio_model::commands::{OCCURRENCE, OccurrenceParams};
+
+        if self.program.len() != next.len() {
+            return None;
+        }
+        let mut syncs = Vec::new();
+        for (idx, (old, new)) in self.program.iter().zip(next.iter()).enumerate() {
+            if old.id != new.id || old.command != new.command {
+                return None;
+            }
+            if old.params == new.params {
+                continue;
+            }
+            if old.command != OCCURRENCE {
+                return None;
+            }
+            let old_p: OccurrenceParams = serde_json::from_value(old.params.clone()).ok()?;
+            let new_p: OccurrenceParams = serde_json::from_value(new.params.clone()).ok()?;
+            if !occurrence_params_fast_updatable(&old_p, &new_p) {
+                return None;
+            }
+            let world = new_p.world_placement();
+            if !world.is_finite() {
+                return None;
+            }
+            let feat_id = match old.resolved.get("created") {
+                Some(created) if created.len() == 1 => created[0].clone(),
+                None if old.at.is_some() => old.id.clone(),
+                _ => return None,
+            };
+            let live_feature = self
+                .document
+                .features
+                .iter()
+                .find(|f| f.id == feat_id && !f.suppressed)?;
+            let expected = super::Placement::from_degrees(
+                world.x, world.y, world.z, world.spin, world.tilt, world.roll,
+            );
+            if !placements_match_se3(live_feature.placement, expected) {
+                return None;
+            }
+            syncs.push((idx, feat_id, world, new.params.clone(), new_p.definition));
+        }
+        Some(syncs)
+    }
+
+    fn rust_dsl_metadata_matches(&self, next_doc: &cadio_model::Document) -> bool {
+        self.rollback == self.document.features.len()
+            && next_doc.units == self.unit()
+            && next_doc.name == self.name()
+            && self.document.active_configuration.is_none()
+            && next_doc.active_configuration.is_none()
+            && next_doc.configurations.is_empty()
+            && next_doc.bindings == self.document.bindings
+            && next_doc.entity_materials == self.document.entity_materials
+            && next_doc.links.is_empty()
+            && next_doc.custom_features.is_empty()
+            && next_doc.anchors.is_empty()
+            && next_doc.program.len() == self.program.len()
+    }
+
+    /// Attempt to commit a re-evaluated Rust DSL parameter change using either the placement-only
+    /// fast path or the dirty-body incremental rebuild tier (recording one atomic undo step and
+    /// updating `.rs` source metadata). Returns `Ok(false)` whenever unsupported geometry,
+    /// bindings, materials, configurations, or program structure changed.
+    fn try_commit_rust_dsl_incremental(
+        &mut self,
+        rewritten: &str,
+        evaluated: &cadio_design::EvaluatedDesign,
+    ) -> Result<bool, String> {
+        let next_doc = &evaluated.document;
+        if !self.rust_dsl_metadata_matches(next_doc) {
+            return Ok(false);
+        }
+
         let mut changed_records: Vec<(usize, cadio_model::Record)> = Vec::new();
+        let mut has_dirty_body = false;
         for (idx, (old, new)) in self.program.iter().zip(next_doc.program.iter()).enumerate() {
             if old.id != new.id || old.command != new.command {
                 return Ok(false);
             }
             if old.params != new.params {
-                if !matches!(old.command.as_str(), MATE | SET_MATE_VALUE | OCCURRENCE) {
+                let cmd = old.command.as_str();
+                if !super::incremental_rebuild::is_fast_or_dirty_body_command(cmd) {
                     return Ok(false);
+                }
+                if super::incremental_rebuild::is_dirty_body_creation_command(cmd)
+                    || cmd == cadio_model::commands::recipe::SET_PARAMS
+                {
+                    has_dirty_body = true;
                 }
                 let mut updated = new.clone();
                 updated.resolved = old.resolved.clone();
@@ -195,16 +371,30 @@ impl Session {
             return Ok(true);
         }
 
-        let applied = self.apply_fast_record_updates(
-            changed_records,
-            next_doc.parameters.clone(),
-            self.document.bindings.clone(),
-            self.document.configurations.clone(),
-            self.document.active_configuration.clone(),
-            &eval_params,
-            &eval_bindings,
-            true,
-        )?;
+        let applied = if has_dirty_body {
+            self.try_dirty_body_incremental_rebuild(
+                changed_records,
+                next_doc.parameters.clone(),
+                self.document.bindings.clone(),
+                self.document.configurations.clone(),
+                self.document.active_configuration.clone(),
+                &eval_params,
+                &eval_bindings,
+                true,
+                true,
+            )?
+        } else {
+            self.apply_fast_record_updates(
+                changed_records,
+                next_doc.parameters.clone(),
+                self.document.bindings.clone(),
+                self.document.configurations.clone(),
+                self.document.active_configuration.clone(),
+                &eval_params,
+                &eval_bindings,
+                true,
+            )?
+        };
         if applied {
             self.set_rust_dsl_state(
                 Some(rewritten.to_owned()),
@@ -263,15 +453,15 @@ fn assembly_path_structure_matches(
         })
 }
 
-/// Returns `true` only when the re-evaluated DSL program matches the live previewed program
-/// record-for-record (`id`, `command`, and `params`). Any structural or unbound placement delta
-/// falls back to full DSL replay.
-pub(super) fn program_matches_preview(
-    current: &[cadio_model::Record],
-    next: &[cadio_model::Record],
-) -> bool {
-    current.len() == next.len()
-        && current.iter().zip(next.iter()).all(|(old, new)| {
-            old.id == new.id && old.command == new.command && old.params == new.params
-        })
+/// Exact SE(3) rigid-frame comparison immune to Euler gimbal-lock ambiguity (e.g. `tilt = ±90°`).
+fn placements_match_se3(a: super::Placement, b: super::Placement) -> bool {
+    let basis = [
+        cadio_model::Point3::new(0.0, 0.0, 0.0),
+        cadio_model::Point3::new(1.0, 0.0, 0.0),
+        cadio_model::Point3::new(0.0, 1.0, 0.0),
+        cadio_model::Point3::new(0.0, 0.0, 1.0),
+    ];
+    basis
+        .into_iter()
+        .all(|p| a.apply(p).distance(b.apply(p)) <= 1e-4)
 }
