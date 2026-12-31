@@ -44,12 +44,32 @@ fn a_displaced_polar_support_cannot_supply_the_missing_volume() {
     assert!(mass::try_area(&half).is_err());
 }
 
+fn reverse_latitudes(patch: &mut NurbsSurface) {
+    for row in &mut patch.control {
+        row.reverse();
+    }
+    for row in &mut patch.weights {
+        row.reverse();
+    }
+}
+
 #[test]
 fn polar_lens_matches_two_spherical_caps_in_both_orders() {
     let stock = sphere_ball(Point3::default(), 3.);
     let (s, c) = 65_f64.to_radians().sin_cos();
-    for d in [6.75_f64.sqrt() - 0.002, 6.75_f64.sqrt(), 2.7] {
-        let tool = nurbs_ball(Point3::new(d * c, d * s, 0.), 1.5);
+    let through = 6.75_f64.sqrt();
+    let near = through - 0.0003;
+    for (d, low_pole) in [(near, false), (near, true), (through, false), (2.7, false)] {
+        let mut tool = nurbs_ball(Point3::new(d * c, d * s, 0.), 1.5);
+        if low_pole {
+            for face in &mut tool.shells[0].faces {
+                let SurfaceDef::Nurbs(patch) = &mut tool.surfaces[face.surface.0] else {
+                    panic!("hemisphere")
+                };
+                reverse_latitudes(patch);
+                face.sense = face.sense.flipped();
+            }
+        }
         let x = (d * d + 6.75) / (2. * d);
         let (h, k) = (3. - x, 1.5 - d + x);
         let volume = PI * (h * h * (3. - h / 3.) + k * k * (1.5 - k / 3.));
@@ -744,12 +764,7 @@ fn tilted_lens(axis: Vector3, high: bool) -> Body {
     let mut lens = sphere_ball(centre, 1.);
     let mut patch = hemisphere_at(1., true, centre);
     if !high {
-        for row in &mut patch.control {
-            row.reverse();
-        }
-        for row in &mut patch.weights {
-            row.reverse();
-        }
+        reverse_latitudes(&mut patch);
     }
     lens.surfaces[0] = SurfaceDef::nurbs(patch);
     lens.surfaces.push(SurfaceDef::Sphere {

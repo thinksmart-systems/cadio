@@ -389,7 +389,8 @@ impl PolarDisk {
         let (count, depth) = if self.along_u { (nu, nv) } else { (nv, nu) };
         let ray = |i: usize| {
             let at = |offset: usize| {
-                let j = if self.span > 0. {
+                // The span points from the collapsed row towards the rim.
+                let j = if self.span.is_sign_positive() {
                     offset
                 } else {
                     depth - 1 - offset
