@@ -13,7 +13,7 @@
 
 use std::f64::consts::PI;
 
-use cadio_kernel::blend::{chamfer_edges, fillet_edges};
+use cadio_kernel::blend::{chamfer_edges, chamfer_edges_asymmetric, fillet_edges};
 use cadio_kernel::boolean::{Hole, cut_through_hole};
 use cadio_kernel::capability::{BooleanOperation, Limit};
 use cadio_kernel::direct::{
@@ -21,11 +21,13 @@ use cadio_kernel::direct::{
     replace_face_journalled,
 };
 use cadio_kernel::extrude::{extrude, extrude_on};
+use cadio_kernel::revolve::revolve;
 use cadio_kernel::solid_boolean::combine_bodies;
 use cadio_kernel::validate::validate;
 use cadio_kernel::{is_closed, mass, tessellate};
 use cadio_model::{
-    Body, EntityId, Face, Plane, Point2, Point3, Profile, Sense, SurfaceDef, Tolerance, Vector3,
+    Axis, Body, EntityId, Face, Plane, Point2, Point3, Profile, Sense, SurfaceDef, Tolerance,
+    Vector3,
 };
 
 fn make_box(w: f64, d: f64, h: f64) -> Body {
@@ -623,5 +625,105 @@ fn planar_and_conical_chamfers_regenerate_on_direct_edits_and_refuse_on_collapse
     assert!(
         (mass::volume(&cone_raised) - (cone_vol_orig + PI * 100.0 * 4.0)).abs() < 1e-2,
         "exact volume after conical chamfer raise"
+    );
+}
+
+#[test]
+fn asymmetric_chamfer_with_nearby_setbacks_is_not_averaged_to_equal_distance() {
+    // Planar asymmetric chamfer (2.0 along top, 2.01 along right): setbacks differ by 0.5%,
+    // which is well beyond modeling tolerance and must never be stripped and averaged to 2.005.
+    let bx = make_box(20.0, 20.0, 10.0);
+    let top = find_plane_by_normal(&bx, Vector3::new(0.0, 0.0, 1.0));
+    let right = find_plane_by_normal(&bx, Vector3::new(1.0, 0.0, 0.0));
+    let edge = shared_edge(&bx, top, right);
+
+    let asym = chamfer_edges_asymmetric(&bx, &[edge], top, 2.0, 2.01, Tolerance::default())
+        .expect("asymmetric planar chamfer")
+        .body;
+    assert_valid_watertight(&asym, "initial asymmetric planar chamfer");
+
+    let bevel_normal = |body: &Body| -> Vector3 {
+        let bevel_face = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find(|f| {
+                face_outward_normal(body, f)
+                    .is_some_and(|n| n.x.abs().max(n.y.abs()).max(n.z.abs()) < 0.9)
+            })
+            .expect("bevel face");
+        face_outward_normal(body, bevel_face).expect("bevel outward normal")
+    };
+    let n_orig = bevel_normal(&asym);
+    let bisector = Vector3::new(1.0, 0.0, 1.0).normalized().expect("unit");
+    let orig_angle_err = n_orig.dot(bisector).clamp(-1.0, 1.0).acos();
+    assert!(
+        orig_angle_err > 2e-3,
+        "asymmetric chamfer normal must differ from 45° bisector, got {orig_angle_err}"
+    );
+
+    let top_f = find_plane_by_normal(&asym, Vector3::new(0.0, 0.0, 1.0));
+    let raised_off = offset_faces(&asym, &[top_f], 2.0).expect("offset top of asymmetric chamfer");
+    assert_valid_watertight(&raised_off, "asymmetric chamfer after outward offset");
+    let n_off = bevel_normal(&raised_off);
+    assert!(
+        (n_off - n_orig).length() < 1e-12,
+        "outward offset must preserve exact asymmetric bevel angle (got {n_off:?}, orig {n_orig:?})"
+    );
+
+    let raised_mov = move_faces(&asym, &[top_f], Vector3::new(0.0, 0.0, 2.0))
+        .expect("move top of asymmetric chamfer");
+    assert_valid_watertight(&raised_mov, "asymmetric chamfer after move");
+    let n_mov = bevel_normal(&raised_mov);
+    assert!(
+        (n_mov - n_orig).length() < 1e-12,
+        "move must preserve exact asymmetric bevel angle (got {n_mov:?}, orig {n_orig:?})"
+    );
+
+    // Conical asymmetric rim bevel (2.0 radial, 2.01 axial) on an R=20 cylinder:
+    // must likewise never be treated as equal-distance and averaged to 45° (slope = 1.0).
+    let xz_plane = Plane::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let rev_pts = [
+        Point2::new(0.0, 0.0),
+        Point2::new(20.0, 0.0),
+        Point2::new(20.0, 17.99),
+        Point2::new(18.0, 20.0),
+        Point2::new(0.0, 20.0),
+    ];
+    let cone_asym = revolve(
+        &Profile::polyline(&rev_pts).expect("asymmetric bevel profile"),
+        xz_plane,
+        Axis::Z,
+        Tolerance::default(),
+    )
+    .expect("revolved asymmetric bevel cylinder");
+    assert_valid_watertight(&cone_asym, "initial asymmetric conical rim bevel");
+    let cone_slope = |body: &Body| -> f64 {
+        body.shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find_map(|f| match body.surface(f.surface) {
+                Some(SurfaceDef::Cone { slope, .. }) => Some(slope.abs()),
+                _ => None,
+            })
+            .expect("cone face")
+    };
+    let s_orig = cone_slope(&cone_asym);
+    assert!(
+        (s_orig - 2.0 / 2.01).abs() < 1e-12,
+        "asymmetric cone slope must equal 2.0/2.01, got {s_orig}"
+    );
+    let c_top_f = find_plane_by_normal(&cone_asym, Vector3::new(0.0, 0.0, 1.0));
+    let cone_off =
+        offset_faces(&cone_asym, &[c_top_f], 2.0).expect("offset top of asymmetric cone");
+    assert_valid_watertight(&cone_off, "asymmetric cone after outward offset");
+    let s_off = cone_slope(&cone_off);
+    assert!(
+        (s_off - s_orig).abs() < 1e-12,
+        "outward offset must preserve exact asymmetric cone slope (got {s_off}, orig {s_orig})"
     );
 }

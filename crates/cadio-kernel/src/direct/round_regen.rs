@@ -284,7 +284,8 @@ fn detect_edge_round_networks(
     //    3-edge corner chamfers while never misclassifying box support faces (`Top`/`Right`/`Front`)
     //    whose two adjacent chamfer faces have bevel angle 45°.
     if let ChamferPolicy::FilletsAndChamfers { inward_offset } = policy {
-        let ang_tol = tol.angular().max(1e-3);
+        let parallel_tol = tol.angular().max(1e-3);
+        let bisector_ang_tol = tol.angular().max(1e-4);
         let min_bevel = 5.0_f64.to_radians();
         let max_bevel = 85.0_f64.to_radians();
         for shell in &body.shells {
@@ -339,13 +340,13 @@ fn detect_edge_round_networks(
                     for j in (i + 1)..plane_neighbors.len() {
                         let (id_a, na) = plane_neighbors[i];
                         let (id_b, nb) = plane_neighbors[j];
-                        if na.dot(nb).abs() > 1.0 - ang_tol {
+                        if na.dot(nb).abs() > 1.0 - parallel_tol {
                             continue;
                         }
                         let Some(bisector) = (na + nb).normalized() else {
                             continue;
                         };
-                        if bisector.dot(n_self).abs() < 1.0 - ang_tol {
+                        if bisector.dot(n_self).abs().clamp(0.0, 1.0).acos() > bisector_ang_tol {
                             continue;
                         }
                         let mut supports = [id_a, id_b];
@@ -353,7 +354,7 @@ fn detect_edge_round_networks(
                             supports.swap(0, 1);
                         }
                         if let Some(size) =
-                            compute_planar_chamfer_size(body, face.id, supports, &adj, lin_tol)
+                            compute_planar_chamfer_size(body, face.id, supports, &adj, tol)
                         {
                             if found.is_some() {
                                 ambiguous = true;
@@ -613,7 +614,7 @@ fn compute_planar_chamfer_size(
     chamfer_face_id: EntityId,
     supports: [EntityId; 2],
     adj: &Adjacency,
-    lin_tol: f64,
+    tol: Tolerance,
 ) -> Option<f64> {
     let f0 = find_face(body, supports[0]).ok()?;
     let f1 = find_face(body, supports[1]).ok()?;
@@ -651,12 +652,14 @@ fn compute_planar_chamfer_size(
             d1 = Some(dist);
         }
     }
+    let lin_tol = tol.linear().max(1e-6);
     let (a, b) = (d0?, d1?);
     if a <= lin_tol || b <= lin_tol {
         return None;
     }
-    // Equal-distance chamfer check.
-    if (a - b).abs() > (lin_tol * 100.0).max(1e-2 * a.max(b)) {
+    // Equal-distance chamfer check within modeling tolerance (do not average genuinely
+    // asymmetric chamfers with nearby setbacks such as 2.0 vs 2.01).
+    if (a - b).abs() > lin_tol * 5.0 {
         return None;
     }
     Some(0.5 * (a + b))

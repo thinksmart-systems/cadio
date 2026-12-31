@@ -57,7 +57,7 @@ pub(super) fn detect_circular_rim_rounds(
             }
             Some(SurfaceDef::Cone { apex, axis, slope }) if include_chamfers => {
                 if let Some(ax) = axis.normalized()
-                    && (slope.abs() - 1.0).abs() <= 1e-2
+                    && (slope.abs() - 1.0).abs() <= ang_tol * 2.0
                 {
                     candidates.push((face.id, RoundKind::Chamfer, 0.0, *apex, ax));
                 }
@@ -245,8 +245,9 @@ pub(super) fn detect_circular_rim_rounds(
         };
         let dr = (r_p - r_c).abs();
         let dz = (z_p - z_c).abs();
+        let eq_tol = tol.linear().max(1e-6) * 5.0;
         let check_tol = lin_tol * 50.0 * (1.0 + r_c.max(dr));
-        if dr <= lin_tol || (dr - dz).abs() > check_tol {
+        if dr <= lin_tol || (dr - dz).abs() > eq_tol {
             continue;
         }
 
