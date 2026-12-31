@@ -388,6 +388,12 @@ fn boundary_terms(
     tolerance: f64,
     sample: impl Fn(u32) -> Option<Vec<(f64, f64)>>,
 ) -> Option<(f64, f64)> {
+    struct LevelWalk {
+        points: Vec<(f64, f64)>,
+        fine: (f64, f64),
+        mid: (f64, f64),
+    }
+    let mut prev: Option<LevelWalk> = None;
     for level in 0..=6 {
         let points = sample(64 << level)?;
         // A boundary moving by the linear tolerance sweeps a strip
@@ -405,7 +411,23 @@ fn boundary_terms(
         }
         let budget = length * tolerance;
         let walk = |stride| strips(surface, &points, stride, tolerance);
-        let (fine, mid, coarse) = (walk(1)?, walk(2)?, walk(4)?);
+        let fine = walk(1)?;
+        // When `points` nests the previous level's samples bit-for-bit at even indices,
+        // `walk(2)` and `walk(4)` are identical to the previous level's `fine` and `mid`.
+        let reused = prev.as_ref().and_then(|prior| {
+            (prior.points.len() >= 2
+                && prior.points.len() * 2 - 1 == points.len()
+                && prior
+                    .points
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &p)| points[i * 2] == p))
+            .then_some((prior.fine, prior.mid))
+        });
+        let (mid, coarse) = match reused {
+            Some(pair) => pair,
+            None => (walk(2)?, walk(4)?),
+        };
         let extrapolate = |a: f64, b: f64| a + (a - b) / 3.;
         let area = extrapolate(fine.0, mid.0);
         let flux = extrapolate(fine.1, mid.1);
@@ -414,6 +436,7 @@ fn boundary_terms(
         {
             return Some((area, flux));
         }
+        prev = Some(LevelWalk { points, fine, mid });
     }
     None
 }

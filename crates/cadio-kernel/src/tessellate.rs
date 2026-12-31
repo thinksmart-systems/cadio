@@ -31,8 +31,8 @@ use periodic::{
 use polygon::triangulate_rings;
 use refine::{
     RimEdge, RingRows, chordal_ring_rows, parameter_key, parameter_span, patch_band,
-    refine_nurbs_parameter_mesh, refine_parameter_mesh, ring_fill, signed_parameter_area,
-    warm_start_nurbs_uv,
+    refine_nurbs_parameter_mesh, refine_nurbs_parameter_mesh_with_budget, refine_parameter_mesh,
+    ring_fill, signed_parameter_area, warm_start_nurbs_uv,
 };
 use rings::{
     band, band_rings, circle_points, domain_extent, ellipse_points, extrusion_band,
@@ -127,6 +127,27 @@ fn discretize_edges(body: &Body, tolerance: Tolerance) -> BTreeMap<EntityId, Vec
     for edge in &body.edges {
         if let Some(points) = discretize_edge(body, edge, tolerance) {
             cache.insert(edge.id, points);
+        }
+    }
+    cache
+}
+
+/// Discretize only the distinct `Edge`s in `edge_ids` (avoiding `O(|body.edges|)` full-body
+/// discretization on single-loop or single-face queries such as `ring_of_loop` and `trimmed_patch`).
+fn discretize_edges_for(
+    body: &Body,
+    edge_ids: impl IntoIterator<Item = EntityId>,
+    tolerance: Tolerance,
+) -> BTreeMap<EntityId, Vec<Point3>> {
+    let mut cache = BTreeMap::new();
+    for id in edge_ids {
+        if cache.contains_key(&id) {
+            continue;
+        }
+        if let Some(edge) = body.edge(id)
+            && let Some(points) = discretize_edge(body, edge, tolerance)
+        {
+            cache.insert(id, points);
         }
     }
     cache

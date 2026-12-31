@@ -73,7 +73,7 @@ impl<'a> TrimProjection<'a> {
         }
         // If coarse station seeds missed the right branch on a high-aspect thin patch (e.g.
         // opposite airfoil skin ~0.8 mm away), fall back to the full surface inverter.
-        let loose_tol = 1e-7 * (1.0 + target.length());
+        let loose_tol = 1e-4 * (1.0 + target.length()).min(10.0);
         if best.is_none_or(|(gap, _, _)| gap > loose_tol)
             && let Some((iu, iv)) = super::invert(self.surface, point, 1.0)
         {
@@ -108,7 +108,7 @@ impl<'a> TrimProjection<'a> {
         let mut add = |t| {
             let p = curve.point_at(t);
             let target: cadio_model::Vector3 = p.into();
-            let hit_tol = 1e-9 * (1.0 + target.length());
+            let hit_tol = 1e-5 * (1.0 + target.length()).min(10.0);
             // Warm-start Newton from the previous sample along the curve so closely spaced
             // opposite skins (e.g. a thin airfoil trailing edge) stay on the continuous branch.
             let warm = prev_uv.and_then(|seed| {
@@ -128,20 +128,79 @@ impl<'a> TrimProjection<'a> {
             Some(())
         };
         add(0.)?;
-        let mut span = |a: f64, b: f64| {
-            for i in 1..=subdivisions {
-                add(a + (b - a) * (f64::from(i) / f64::from(subdivisions)))?;
+        let mut span = |a: f64, b: f64, steps: u32| {
+            for i in 1..=steps {
+                add(a + (b - a) * (f64::from(i) / f64::from(steps)))?;
             }
             Some(())
         };
         if let cadio_model::CurveDef::Nurbs(spline) = curve {
             let [lo, hi] = spline.domain();
-            for (a, b) in super::spans(&spline.knots, lo, hi) {
-                span((a - lo) / (hi - lo), (b - lo) / (hi - lo))?;
+            let knot_spans = super::spans(&spline.knots, lo, hi);
+            let span_count = knot_spans.len().max(1) as u32;
+            // Distribute `subdivisions` across knot spans while keeping every knot break on a
+            // multiple of 4 (preserving stride-4 Richardson extrapolation without multiplying
+            // `subdivisions` by 100+ spans on dense STEP airfoil splines).
+            let per_span = if subdivisions >= 64 {
+                let base = ((64 / span_count).max(4) + 3) & !3;
+                base * (subdivisions / 64)
+            } else {
+                subdivisions.max(1)
+            };
+            for (a, b) in knot_spans {
+                span((a - lo) / (hi - lo), (b - lo) / (hi - lo), per_span)?;
             }
         } else {
-            span(0., 1.)?;
+            span(0., 1., subdivisions)?;
         }
         Some((residual, points))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadio_model::{CurveDef, NurbsCurve};
+
+    #[test]
+    fn sample_curve_scales_subdivisions_across_many_knot_spans() {
+        // Flat unit square NURBS surface on [0, 1] x [0, 1].
+        let surface = NurbsSurface::new(
+            1,
+            1,
+            vec![
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            vec![vec![1.0, 1.0], vec![1.0, 1.0]],
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .expect("valid unit square NURBS");
+        // Degree-1 NURBS diagonal with 100 distinct knot spans (101 control points).
+        let span_count = 100usize;
+        let control: Vec<Point3> = (0..=span_count)
+            .map(|i| {
+                let t = i as f64 / span_count as f64;
+                Point3::new(t, t, 0.0)
+            })
+            .collect();
+        let weights = vec![1.0; span_count + 1];
+        let mut knots = vec![0.0];
+        for i in 0..=span_count {
+            knots.push(i as f64 / span_count as f64);
+        }
+        knots.push(1.0);
+        let curve = CurveDef::Nurbs(
+            NurbsCurve::new(1, control, weights, knots).expect("valid 100-span NURBS curve"),
+        );
+
+        let proj = TrimProjection::new(&surface);
+        let (gap0, pts0) = proj.sample_curve(&curve, 64).expect("level 0 projection");
+        assert!(gap0 <= 1e-12);
+        assert_eq!(pts0.len(), span_count * 4 + 1);
+        let (gap1, pts1) = proj.sample_curve(&curve, 128).expect("level 1 projection");
+        assert!(gap1 <= 1e-12);
+        assert_eq!(pts1.len(), span_count * 8 + 1);
     }
 }

@@ -384,10 +384,30 @@ pub(super) fn refine_nurbs_parameter_mesh(
     u_start: f64,
     period: f64,
 ) -> Vec<[Point3; 3]> {
+    let max_total = (triangles.len() + MAX_REFINE_TRIANGLES * 2).min(16_384);
+    refine_nurbs_parameter_mesh_with_budget(
+        surface, triangles, rim, tolerance, unwrapped, u_start, period, max_total, 10,
+    )
+}
+
+/// Chordal-error-driven conforming refinement with explicit triangle and pass budgets, caching
+/// per-vertex NURBS evaluations and already-converged interior edges across passes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refine_nurbs_parameter_mesh_with_budget(
+    surface: &cadio_model::NurbsSurface,
+    triangles: Vec<[Point3; 3]>,
+    rim: &BTreeSet<RimEdge>,
+    tolerance: Tolerance,
+    unwrapped: bool,
+    u_start: f64,
+    period: f64,
+    max_total_cap: usize,
+    max_passes: usize,
+) -> Vec<[Point3; 3]> {
     let linear_tol = tolerance.linear().max(1e-12);
     let angular_tol =
         crate::tessellate::grid::tessellation_angular_tolerance(tolerance, linear_tol);
-    let max_total = (triangles.len() + MAX_REFINE_TRIANGLES * 2).min(16_384);
+    let max_total = max_total_cap.max(triangles.len());
 
     let edge_key = |one: Point3, two: Point3| -> RimEdge {
         let (a, b) = (parameter_key(one.x, one.y), parameter_key(two.x, two.y));
@@ -419,6 +439,13 @@ pub(super) fn refine_nurbs_parameter_mesh(
     }
 
     let mut mesh = triangles;
+    let mut eval_cache: BTreeMap<(u64, u64), (Point3, Vector3, Vector3)> = BTreeMap::new();
+    let mut eval_cached = |u: f64, v: f64| -> (Point3, Vector3, Vector3) {
+        *eval_cache
+            .entry((u.to_bits(), v.to_bits()))
+            .or_insert_with(|| eval_nurbs_param(surface, u, v, unwrapped, u_start, period))
+    };
+
     // Measure the locked boundary rim's own chordal sag on angularly-converged rim edges (for
     // example circular arcs capped at 512 steps under tight 1e-6 tolerance). Refining interior
     // chords finer than the locked boundary they stitch to cannot reduce geometric error and
@@ -432,14 +459,11 @@ pub(super) fn refine_nurbs_parameter_mesh(
             if !rim.contains(&key) || !seen_rim.insert(key) {
                 continue;
             }
-            let (p1, du1, dv1) =
-                eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
-            let (p2, du2, dv2) =
-                eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+            let (p1, du1, dv1) = eval_cached(one.x, one.y);
+            let (p2, du2, dv2) = eval_cached(two.x, two.y);
             let mid_u = 0.5 * (one.x + two.x);
             let mid_v = 0.5 * (one.y + two.y);
-            let (pm, dum, dvm) =
-                eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
+            let (pm, dum, dvm) = eval_cached(mid_u, mid_v);
             let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
             if angle <= angular_tol {
                 rim_sag = rim_sag.max(point_to_segment_distance(pm, p1, p2));
@@ -448,37 +472,39 @@ pub(super) fn refine_nurbs_parameter_mesh(
     }
     let effective_linear_tol = linear_tol.max(rim_sag * 1.05);
 
-    const MAX_PASSES: usize = 10;
-    for pass in 0..MAX_PASSES {
+    let mut converged: BTreeSet<RimEdge> = BTreeSet::new();
+    for pass in 0..max_passes {
         if mesh.is_empty() || mesh.len() >= max_total {
             break;
         }
-        // Score every unlockable interior edge by its 3D chordal sag and normal turn so huge
-        // low-subdivision outer triangles always refine before tiny dense-hole slivers exhaust
+        // Score every unlockable, unconverged interior edge by its 3D chordal sag and normal turn
+        // so coarse high-error spans always refine before tiny dense-hole slivers exhaust
         // `max_total`.
         let mut edge_scores: BTreeMap<RimEdge, f64> = BTreeMap::new();
         for corners in &mesh {
             for index in 0..3 {
                 let (one, two) = (corners[index], corners[(index + 1) % 3]);
                 let key = edge_key(one, two);
-                if locked.contains(&key) || edge_scores.contains_key(&key) {
+                if locked.contains(&key)
+                    || converged.contains(&key)
+                    || edge_scores.contains_key(&key)
+                {
                     continue;
                 }
                 let mid_u = 0.5 * (one.x + two.x);
                 let mid_v = 0.5 * (one.y + two.y);
                 if locked_vertices.contains(&parameter_key(mid_u, mid_v)) {
+                    converged.insert(key);
                     continue;
                 }
-                let (p1, du1, dv1) =
-                    eval_nurbs_param(surface, one.x, one.y, unwrapped, u_start, period);
-                let (p2, du2, dv2) =
-                    eval_nurbs_param(surface, two.x, two.y, unwrapped, u_start, period);
+                let (p1, du1, dv1) = eval_cached(one.x, one.y);
+                let (p2, du2, dv2) = eval_cached(two.x, two.y);
                 let edge_len = p1.distance(p2);
                 if edge_len <= effective_linear_tol * 2.0 {
+                    converged.insert(key);
                     continue;
                 }
-                let (pm, dum, dvm) =
-                    eval_nurbs_param(surface, mid_u, mid_v, unwrapped, u_start, period);
+                let (pm, dum, dvm) = eval_cached(mid_u, mid_v);
                 let sag = point_to_segment_distance(pm, p1, p2);
                 let angle = max_normal_turn((du1, dv1), (dum, dvm), (du2, dv2));
                 if sag > effective_linear_tol || angle > angular_tol {
@@ -487,13 +513,15 @@ pub(super) fn refine_nurbs_parameter_mesh(
                     // dense-rim slivers consume the budget.
                     let score = sag * edge_len + (angle * edge_len * edge_len * 1e-3);
                     edge_scores.insert(key, score);
+                } else {
+                    converged.insert(key);
                 }
             }
         }
         if edge_scores.is_empty() {
             break;
         }
-        let passes_left = MAX_PASSES - pass;
+        let passes_left = max_passes - pass;
         let per_pass_budget = (max_total.saturating_sub(mesh.len()) / (2 * passes_left)).max(32);
         let allowed: BTreeSet<RimEdge> = if edge_scores.len() <= per_pass_budget
             && mesh.len() + edge_scores.len() * 2 <= max_total

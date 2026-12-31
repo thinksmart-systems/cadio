@@ -15,7 +15,13 @@ pub(crate) fn offset_mesh(
 ) -> Result<Vec<Triangle>, KernelError> {
     let domain = stated_domain(surface, face);
     if !face.loops.is_empty() {
-        let edge_cache = discretize_edges(body, tolerance);
+        let edge_cache = discretize_edges_for(
+            body,
+            face.loops
+                .iter()
+                .flat_map(|loop_| loop_.coedges.iter().map(|c| c.edge)),
+            tolerance,
+        );
         if let Some(trimmed) = trimmed_parameter_surface(
             body,
             face,
@@ -289,7 +295,7 @@ pub(crate) fn ring_of_loop(
     loop_: &cadio_model::Loop,
     tolerance: Tolerance,
 ) -> Vec<Point3> {
-    let edge_cache = discretize_edges(body, tolerance);
+    let edge_cache = discretize_edges_for(body, loop_.coedges.iter().map(|c| c.edge), tolerance);
     ring_of_loop_cached(body, loop_, &edge_cache, tolerance)
 }
 

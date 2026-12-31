@@ -46,7 +46,7 @@ marked `FAIL` whenever Stage 1 fails):
 | **Stage 1 — STEP Import & Validation (watertight + volume)** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
 | **Stage 2 — Local Edit (any of bore / fillet / shell)** | **`42 / 50` (84.0%)** | **`44 / 50` (88.0%)** | **`45 / 50` (90.0%)** | **`48 / 50` (96.0%)** | **`+6`** |
 | &nbsp;&nbsp;↳ Through-Bore (`cut_through_hole`) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | `3 / 50` (6.0%) | **`46 / 50` (92.0%)** | **`+43`** |
-| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `40 / 50` (80.0%) | `42 / 50` (84.0%) | `43 / 50` (86.0%) | **`43 / 50` (86.0%)** | **`+3`** |
+| &nbsp;&nbsp;↳ Edge Fillet (`fillet_edges`) | `40 / 50` (80.0%) | `42 / 50` (84.0%) | `43 / 50` (86.0%) | **`45 / 50` (90.0%)** | **`+5`** |
 | &nbsp;&nbsp;↳ Thin-Wall Shell (`shell`) | `35 / 50` (70.0%) | `35 / 50` (70.0%) | `37 / 50` (74.0%) | **`39 / 50` (78.0%)** | **`+4`** |
 | **Stage 3 — HLR 4-View Orthographic Drawing + SVG** | **`45 / 50` (90.0%)** | **`49 / 50` (98.0%)** | **`50 / 50` (100.0%)** | **`50 / 50` (100.0%)** | **`+5`** |
 | &nbsp;&nbsp;↳ Stage 4a — Cadio STEP Re-export | `45 / 50` (90.0%) | `49 / 50` (98.0%) | `50 / 50` (100.0%) | **`50 / 50` (100.0%)** | **`+5`** |
@@ -59,7 +59,7 @@ On the unmodified `origin/main` baseline (`42 / 50` end-to-end, `8` cases failin
 
 | Rank | Baseline Failure Cluster | Cases | Affected IDs | Disposition |
 | ---: | --- | ---: | --- | --- |
-| 1 | **Stage 2 local edits unsupported/failing on swept toroidal & spline pipes** (`cut_through_hole` previously plate-only; `shell` failed `curve off surface` on toroidal elbow rims `W16`/`W17`; `fillet_edges` fails `curve off surface` on `W16`/`W17` and refuses spline rims on `W20`) | `3` | `W16`, `W17`, `W20` | **FIXED for `shell` (`W16`, `W17`) & general `cut_through_hole` (`W16`, `W17`, `W20`)** — all 3 now pass `4/4`! Toroidal elbow `fillet` remains open |
+| 1 | **Stage 2 local edits unsupported/failing on swept toroidal & spline pipes** (`cut_through_hole` previously plate-only; `shell` & `fillet_edges` failed `curve off surface` on toroidal elbow rims `W16`/`W17`; `fillet_edges` refuses spline rims on `W20`) | `3` | `W16`, `W17`, `W20` | **FIXED (`W16`/`W17` pass `bore`, `fillet`, AND `shell`; `W20` passes `bore`)** — all 3 now pass `4/4`! |
 | 2 | **>30s timeout during NURBS blend PCurve reconstruction on lofted high-degree B-spline solids** (`O(M^2)` adaptive `fit_cubic_curve` + un-warm-started `project_spline` refining all 6 seeds even after exact convergence + heap allocs at degree `>7`) | `2` | `W26`, `W27` | **FIXED (Root Cause #1)** — both now pass all 4 stages (`4/4`)! |
 | 3 | **Boolean-trimmed `SurfaceDef::Extrusion` tessellates non-watertight (`mesh_not_closed`)** (inner elliptical wall resampled raw `ELLIPSE` generator instead of shared `edge_cache` NURBS rims, creating T-junction cracks against planar caps) | `1` | `W30` | **FIXED (Root Cause #2b)** — now watertight, passes S1/S3/S4 (`rel_vol_err = 1.20e-5`)! |
 | 4 | **Trimmed `SurfaceDef::Sphere` mass/area silently returns `0.0` on non-circular B-spline trims** (`W33` sphere with off-axis bore measured `-1603.797 mm^3` — bore wall only — vs. ground truth `+14790.703 mm^3`) | `1` | `W33` | **FIXED (Root Cause #2a)** — now exact `+14790.7032 mm^3` (`rel_err = 9.85e-12`), passes S1/S3/S4! |
@@ -75,7 +75,7 @@ On the unmodified `origin/main` baseline (`42 / 50` end-to-end, `8` cases failin
   2. `crates/cadio-kernel/src/nurbs.rs`: added position-only `evaluate_point` (skipping derivative basis computation) and raised `MAX_INLINE_DEGREE` from `7` to `16`.
   3. `crates/cadio-kernel/src/surface_eval.rs`: used `evaluate_point` for `project_spline` coarse grid and `refine_spline` backtracking, and broke early once a seed converges within `1e-12 * (1 + |target|)`.
   4. `crates/cadio-kernel/src/heal/pcurve_repair.rs`: warm-started `refine_spline` from interpolated/previous UV coordinates in `reconstruct_pcurve` before falling back to full grid search.
-- **Impact**: `W26` dropped from `>30s` timeout to **`6.16s`** total (`4/4` stages PASS, OCCT readback `rel_vol_err = 3.19e-12`); `W27` dropped from `>30s` timeout to **`14.54s`** total (`4/4` stages PASS, OCCT readback `rel_vol_err = 8.43e-13`).
+- **Impact**: `W26` dropped from `>30s` timeout to **`3.32s`** total (`4/4` stages PASS, OCCT readback `rel_vol_err = 3.19e-12`); `W27` dropped from `>30s` timeout to **`6.64s`** total (`4/4` stages PASS, OCCT readback `rel_vol_err = 8.43e-13`).
 
 ### Root Cause #2 — Trimmed Analytic Surface Mass & Watertight Tessellation Gaps (`W33`, `W30`)
 
@@ -108,7 +108,6 @@ Honest breakdown of individual local-edit refusals/failures across all 50 solids
 | --- | ---: |
 | `edit_shell: degenerate input: offset surfaces do not meet at vertex within tolerance` | `3` |
 | `edit_bore: unsupported capability \`boolean removal\`: the tool lies outside the stock material and removes nothing` | `2` |
-| `edit_fillet: result failed the \`curve off surface\` check` | `2` |
 | `edit_fillet: unsupported capability \`round all four top edges of a box\`: Edge(N) is bounded by 1 faces, expected 2 for a solid blend` | `2` |
 | `edit_shell: unsupported capability \`boolean removal\`: closed rim curve is not a circle` | `2` |
 | `edit_shell: watertight: mesh_not_closed` | `2` |
@@ -125,7 +124,7 @@ Honest breakdown of individual local-edit refusals/failures across all 50 solids
 ### Remaining Honest Open Gaps (for Future Kernel Waves)
 
 1. **Seam-edge single-face solids in Stage 2 (`W30`, `W33`, `2 / 50`)**: `W30` (hollow elliptical duct) and `W33` (bored sphere) pass Stage 1, Stage 3 HLR, and Stage 4 OCCT 7.9.3 readback, but their deterministic bore probes fall inside the central void (`tool lies outside the stock material`) and their single-face seam / non-circular NURBS rims remain outside the current fillet/shell closure.
-2. **Toroidal pipe elbow `fillet_edges` (`W16`, `W17`)**: Thin-wall `shell()` and `cut_through_hole()` both pass `4/4`, while `fillet_edges` on toroidal end-cap rims still fails `curve off surface` (blend rolling-ball relimit work is tracked separately).
+2. **Spline-rim sweep `fillet_edges` / `shell` (`W20`)**: `W20` passes `4/4` via `cut_through_hole()`, while freeform spline-rim fillets and shells remain outside the analytic circular/straight blend and offset closure.
 
 ## 6. Per-Category Pass Rates (Latest)
 
@@ -146,53 +145,53 @@ Honest breakdown of individual local-edit refusals/failures across all 50 solids
 
 | ID | File | Schema / Unit | Before (S1/S2/S3/S4) | After (S1/S2/S3/S4) | Winner Edit | OCCT Rel Vol Err | Notes |
 | --- | --- | --- | --- | --- | --- | ---: | --- |
-| `W01` | `01_bolted_pipe_flange.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.19e-13` | - |
-| `W02` | `02_mounting_plate_counterbored.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.62e-13` | - |
-| `W03` | `03_slotted_bracket_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.21e-10` | - |
-| `W04` | `04_eccentric_ring_hub.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.05e-11` | - |
-| `W05` | `05_hex_flange_nut.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `2.61e-08` | **FIXED** (`support-step-hyperbola-conic`: exact rational deg-2 NURBS) |
-| `W06` | `06_filleted_enclosure_block.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `6.64e-12` | - |
-| `W07` | `07_ribbed_motor_housing.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.41e-12` | - |
-| `W08` | `08_filleted_l_bracket.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.61e-12` | - |
-| `W09` | `09_chamfered_manifold_block.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.01e-10` | - |
-| `W10` | `10_variable_fillet_lug.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.73e-10` | - |
-| `W11` | `11_stepped_drive_shaft.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.07e-12` | - |
-| `W12` | `12_tapered_pipe_reducer.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `9.41e-14` | - |
-| `W13` | `13_bell_nozzle_revolve.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.51e-13` | - |
-| `W14` | `14_v_belt_pulley.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.19e-12` | - |
-| `W15` | `15_partial_revolve_clamp.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.26e-11` | - |
-| `W16` | `16_elbow_pipe_90deg.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `6.11e-13` | **FIXED** (`shell` PASS via torus rim NURBS offset fallback + `through_bore` PASS) |
-| `W17` | `17_hollow_elbow_tube.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `1.23e-12` | **FIXED** (`shell` PASS via torus rim NURBS offset fallback + `through_bore` PASS) |
+| `W01` | `01_bolted_pipe_flange.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.19e-13` | - |
+| `W02` | `02_mounting_plate_counterbored.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.62e-13` | - |
+| `W03` | `03_slotted_bracket_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.21e-10` | - |
+| `W04` | `04_eccentric_ring_hub.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.05e-11` | - |
+| `W05` | `05_hex_flange_nut.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `through_bore` | `2.61e-08` | **FIXED** (`support-step-hyperbola-conic`: exact rational deg-2 NURBS) |
+| `W06` | `06_filleted_enclosure_block.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `6.64e-12` | - |
+| `W07` | `07_ribbed_motor_housing.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.41e-12` | - |
+| `W08` | `08_filleted_l_bracket.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.61e-12` | - |
+| `W09` | `09_chamfered_manifold_block.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.01e-10` | - |
+| `W10` | `10_variable_fillet_lug.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.73e-10` | - |
+| `W11` | `11_stepped_drive_shaft.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.07e-12` | - |
+| `W12` | `12_tapered_pipe_reducer.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `9.41e-14` | - |
+| `W13` | `13_bell_nozzle_revolve.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.51e-13` | - |
+| `W14` | `14_v_belt_pulley.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.19e-12` | - |
+| `W15` | `15_partial_revolve_clamp.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.26e-11` | - |
+| `W16` | `16_elbow_pipe_90deg.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `6.11e-13` | **FIXED** (`bore`, `fillet`, and `shell` all PASS — torus rim NURBS offset fallback + toroidal rim blend) |
+| `W17` | `17_hollow_elbow_tube.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `1.23e-12` | **FIXED** (`bore`, `fillet`, and `shell` all PASS — torus rim NURBS offset fallback + toroidal rim blend) |
 | `W18` | `18_s_bend_conduit.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `8.47e-12` | - |
 | `W19` | `19_rect_sweep_elbow.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.55e-13` | - |
 | `W20` | `20_spline_swept_handle.step` | `AP214IS/MM` | `P/F/P/P` | `P/P/P/P` | `through_bore` | `1.21e-08` | **FIXED** (`through_bore` PASS; fillet/shell still refuse spline rim) |
-| `W21` | `21_shelled_box_enclosure.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.03e-16` | - |
-| `W22` | `22_shelled_filleted_cup.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `9.37e-12` | - |
-| `W23` | `23_pocketed_cnc_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.02e-12` | - |
-| `W24` | `24_cylindrical_cup_shell.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.75e-13` | - |
-| `W25` | `25_twin_bay_chassis.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `0.00e+00` | - |
-| `W26` | `26_lofted_square_to_circle.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `3.19e-12` | **FIXED** (was `runner_timeout (>30s)`) |
-| `W27` | `27_lofted_twisted_blade.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `edge_fillet` | `8.43e-13` | **FIXED** (was `runner_timeout (>30s)`) |
-| `W28` | `28_nurbs_dome_cap_solid.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `4.74e-09` | - |
+| `W21` | `21_shelled_box_enclosure.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.03e-16` | - |
+| `W22` | `22_shelled_filleted_cup.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `9.37e-12` | - |
+| `W23` | `23_pocketed_cnc_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.02e-12` | - |
+| `W24` | `24_cylindrical_cup_shell.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.75e-13` | - |
+| `W25` | `25_twin_bay_chassis.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `0.00e+00` | - |
+| `W26` | `26_lofted_square_to_circle.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `through_bore` | `3.19e-12` | **FIXED** (was `runner_timeout (>30s)`) |
+| `W27` | `27_lofted_twisted_blade.step` | `AP214IS/MM` | `F/F/F/F` | `P/P/P/P` | `through_bore` | `8.43e-13` | **FIXED** (was `runner_timeout (>30s)`) |
+| `W28` | `28_nurbs_dome_cap_solid.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.74e-09` | - |
 | `W29` | `29_bored_nurbs_cap_block.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.98e-09` | - |
 | `W30` | `30_swept_elliptical_duct.step` | `AP214IS/MM` | `F/F/F/F` | `P/F/P/P` | `-` | `1.20e-05` | **FIXED S1/S3/S4** (was `mesh_not_closed`; S2 still refused on seam/extrusion) |
-| `W31` | `31_tee_pipe_junction.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.45e-10` | - |
-| `W32` | `32_unequal_cross_cylinders.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `5.18e-10` | - |
-| `W33` | `33_sphere_with_bore.step` | `AP214IS/MM` | `F/F/F/F` | `P/F/P/P` | `-` | `3.40e-12` | **FIXED S1/S3/S4** (was `-1603.797 mm^3`; S2 still refused on seam/non-circular rims) |
-| `W34` | `34_torus_miter_cut.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `shell` | `4.81e-11` | - |
-| `W35` | `35_cone_oblique_cut.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `shell` | `3.69e-07` | - |
-| `W36` | `36_inch_bracket_ap214.step` | `AP214IS/IN` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.08e-12` | - |
-| `W37` | `37_metre_beam_ap214.step` | `AP214IS/M` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.91e-16` | - |
-| `W38` | `38_cm_flange_ap203.step` | `AP203/CM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `5.83e-13` | - |
-| `W39` | `39_inch_filleted_block_ap242.step` | `AP242DIS/IN` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `5.92e-12` | - |
-| `W40` | `40_mm_manifold_ap203.step` | `AP203/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `7.84e-11` | - |
+| `W31` | `31_tee_pipe_junction.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.45e-10` | - |
+| `W32` | `32_unequal_cross_cylinders.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `5.18e-10` | - |
+| `W33` | `33_sphere_with_bore.step` | `AP214IS/MM` | `F/F/F/F` | `P/F/P/P` | `-` | `8.43e-12` | **FIXED S1/S3/S4** (was `-1603.797 mm^3`; S2 still refused on seam/non-circular rims) |
+| `W34` | `34_torus_miter_cut.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `4.81e-11` | - |
+| `W35` | `35_cone_oblique_cut.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.69e-07` | - |
+| `W36` | `36_inch_bracket_ap214.step` | `AP214IS/IN` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.08e-12` | - |
+| `W37` | `37_metre_beam_ap214.step` | `AP214IS/M` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.91e-16` | - |
+| `W38` | `38_cm_flange_ap203.step` | `AP203/CM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `5.83e-13` | - |
+| `W39` | `39_inch_filleted_block_ap242.step` | `AP242DIS/IN` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `5.92e-12` | - |
+| `W40` | `40_mm_manifold_ap203.step` | `AP203/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `7.84e-11` | - |
 | `W41` | `41_asm_two_plates_offset.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.13e-16` | - |
-| `W42` | `42_asm_shaft_and_collar.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.67e-13` | - |
-| `W43` | `43_asm_flange_bolt_pair.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.98e-12` | - |
+| `W42` | `42_asm_shaft_and_collar.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.67e-13` | - |
+| `W43` | `43_asm_flange_bolt_pair.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.98e-12` | - |
 | `W44` | `44_asm_nested_subassembly.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `5.82e-13` | - |
 | `W45` | `45_asm_inch_two_blocks.step` | `AP214IS/IN` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.22e-16` | - |
-| `W46` | `46_clevis_yoke.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.43e-12` | - |
-| `W47` | `47_pillow_block_bearing.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `3.15e-12` | - |
+| `W46` | `46_clevis_yoke.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `1.43e-12` | - |
+| `W47` | `47_pillow_block_bearing.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `3.15e-12` | - |
 | `W48` | `48_valve_body_three_port.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `1.72e-10` | - |
-| `W49` | `49_heat_sink_finned.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.28e-12` | - |
-| `W50` | `50_gearbox_cover_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `edge_fillet` | `2.88e-12` | - |
+| `W49` | `49_heat_sink_finned.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.28e-12` | - |
+| `W50` | `50_gearbox_cover_plate.step` | `AP214IS/MM` | `P/P/P/P` | `P/P/P/P` | `through_bore` | `2.88e-12` | - |

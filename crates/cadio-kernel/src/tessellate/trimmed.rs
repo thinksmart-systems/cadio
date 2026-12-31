@@ -36,7 +36,13 @@ pub(crate) fn trimmed_patch(
     sense: Sense,
     tolerance: Tolerance,
 ) -> Result<Vec<Triangle>, KernelError> {
-    let edge_cache = discretize_edges(body, tolerance);
+    let edge_cache = discretize_edges_for(
+        body,
+        face.loops
+            .iter()
+            .flat_map(|loop_| loop_.coedges.iter().map(|c| c.edge)),
+        tolerance,
+    );
     trimmed_patch_cached(body, face, surface, sense, &edge_cache, tolerance)
 }
 
@@ -307,22 +313,38 @@ pub(super) fn trimmed_patch_cached(
         }
     }
     // For curved multi-loop or non-star-shaped NURBS faces, seed a constrained interior UV lattice
-    // via Spade CDT, conformally refine interior edges to meet chordal/angular surface tolerance
-    // across nonuniform knots and localized bulges, and verify 3D manifoldness before accepting.
+    // via Spade CDT (matching `ChordalPatchSampler`'s 64-step ceiling), conformally refine interior
+    // edges within a bounded per-face triangle budget to catch nonuniform knots and localized
+    // bulges, and verify 3D manifoldness before accepting.
+    const MAX_CDT_SEED_STEPS: usize = 64;
+    const MAX_CDT_REFINE_TRIANGLES: usize = 6_144;
+    const MAX_CDT_REFINE_PASSES: usize = 6;
     let (iso_u, iso_v) = ChordalPatchSampler::new(tolerance).iso_steps(surface);
     let dom_u = (us[1] - us[0]).abs().max(1e-12);
     let dom_v = (vs[1] - vs[0]).abs().max(1e-12);
-    let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, 64);
-    let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, 64);
+    let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, MAX_CDT_SEED_STEPS);
+    let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, MAX_CDT_SEED_STEPS);
     if (iso_u > 2 || iso_v > 2)
         && let Some(cdt_tris) = super::periodic::angular_grid(&parameter, grid_u, grid_v)
     {
-        let refined_cdt = refine_nurbs_parameter_mesh(
-            surface, cdt_tris, &rim, tolerance, unwrapped, us[0], period,
+        let refined_cdt = refine_nurbs_parameter_mesh_with_budget(
+            surface,
+            cdt_tris.clone(),
+            &rim,
+            tolerance,
+            unwrapped,
+            us[0],
+            period,
+            MAX_CDT_REFINE_TRIANGLES,
+            MAX_CDT_REFINE_PASSES,
         );
         let placed = place_corners(&refined_cdt);
         if placed_is_manifold(&placed) {
             return Ok(placed);
+        }
+        let placed_raw = place_corners(&cdt_tris);
+        if placed_is_manifold(&placed_raw) {
+            return Ok(placed_raw);
         }
     }
     let clipped = triangulate_rings(&parameter, Vector3::new(0.0, 0.0, 1.0))?;
