@@ -222,6 +222,28 @@ fn neighboring_imprints_preserve_the_whole_rim() {
     }
 }
 
+#[test]
+fn an_extended_cut_stops_at_the_rim_in_both_directions() {
+    let (body, face, surface) = plate();
+    let a = Point3::new(10., -0.0001, 0.);
+    let b = Point3::new(10., 20.0001, 0.);
+    for (start, end) in [(a, b), (b, a)] {
+        let chord = cut(&surface, CurveDef::line(start, end), false);
+        let result = split_face(&body, face, &[chord], Tolerance::for_scale(20.)).unwrap();
+        let sheet = &result.sheet;
+        validate(sheet).unwrap();
+        assert_eq!(face_count(sheet), 2);
+        let section = sheet
+            .curves
+            .iter()
+            .find(|curve| (curve.point_at(0.5).x - 10.).abs() < 1e-10)
+            .expect("vertical split edge");
+        let mut ys = [section.point_at(0.).y, section.point_at(1.).y];
+        ys.sort_by(f64::total_cmp);
+        assert!(ys[0].abs() < 1e-10 && (ys[1] - 20.).abs() < 1e-10, "{ys:?}");
+    }
+}
+
 /// Corner tolerances stay on the original corners. A cut in the middle of
 /// the same rim uses the face and edge tolerances at its new vertex.
 #[test]

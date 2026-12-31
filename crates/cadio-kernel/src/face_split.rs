@@ -660,18 +660,19 @@ fn append_arcs(
     // Adjacent marks naming one vertex need a single split parameter.
     // Discarding the short arc after trimming would leave a gap.
     let mut stops = vec![(0.0, first)];
-    let mut previous = first;
-    for param in interior {
-        let node = node_at(param, None);
-        if node != previous {
-            stops.push((param, node));
-            previous = node;
-        }
-    }
-    if previous == last {
-        stops.pop();
-    }
+    stops.extend(interior.into_iter().map(|t| (t, node_at(t, None))));
     stops.push((1.0, last));
+    // The rim already owns the vertex. An extended cut may put its
+    // endpoint and its actual crossing there. Keep the closer mark.
+    stops.dedup_by(|next, kept| {
+        if next.1 != kept.1 {
+            return false;
+        }
+        let vertex = nodes.points[kept.1].point;
+        let gap = |t| source.curve.point_at(t).distance(vertex);
+        kept.0 = std::cmp::min_by(kept.0, next.0, |a, b| gap(*a).total_cmp(&gap(*b)));
+        true
+    });
     for &[(from, one), (to, other)] in stops.array_windows() {
         let pcurve = sub_pcurve(&source.pcurve, from, to)?;
         // A section on a rim splits the rim at its ends but contributes
