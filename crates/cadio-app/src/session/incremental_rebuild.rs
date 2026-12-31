@@ -652,11 +652,42 @@ fn has_prior_feature_record(earlier: &[Record]) -> bool {
     })
 }
 
+/// Returns `true` when any later record creates a feature whose placement can be auto-arranged
+/// via `Session::next_placement` (primitives, profiles, STEP/DXF/SVG imports, sweeps, lofts,
+/// partitions, weld/sheet primitives, or any record carrying an explicit `beside` hint).
 fn has_later_auto_arranged_record(later: &[Record]) -> bool {
     later.iter().any(|rec| {
-        rec.at.is_none()
-            && (is_dirty_body_creation_command(&rec.command)
-                || rec.command == cadio_model::commands::CREATE_PROFILE)
+        if matches!(
+            rec.command.as_str(),
+            OCCURRENCE
+                | PATTERN_LINEAR
+                | PATTERN_CIRCULAR
+                | cadio_model::commands::BOOLEAN
+                | cadio_model::commands::CUT
+                | cadio_model::commands::SHELL
+                | MATE
+                | SET_MATE_VALUE
+                | REMOVE_MATE
+                | SET_PARAMS
+                | "doc.place"
+                | "doc.show"
+                | "doc.hide"
+                | "doc.set_material"
+        ) || rec.command.starts_with("doc.export_")
+        {
+            return false;
+        }
+        let anchored_profile = rec.command == cadio_model::commands::CREATE_PROFILE
+            && !cadio_model::Record::can_arrange(&rec.command, &rec.params);
+        if anchored_profile {
+            return false;
+        }
+        let creates_feature = rec
+            .resolved
+            .get("created")
+            .is_some_and(|ids| !ids.is_empty())
+            || rec.may_create_feature();
+        creates_feature && (rec.at.is_none() || rec.resolved.contains_key("beside"))
     })
 }
 

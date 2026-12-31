@@ -1157,3 +1157,92 @@ fn dirty_body_source_located_first_box_shifts_following_auto_arranged_box() {
         "following auto-arranged box x={live_b2_x} must match cold replay x={cold_b2_x}"
     );
 }
+
+#[test]
+fn dirty_body_first_box_followed_by_imported_step_shifts_import_matching_cold_replay() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let tmp = TempDirGuard::new("dirty-box-import-step");
+
+    // Export a valid STEP box fixture into the temp dir.
+    let mut seed = Session::new();
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 16.0, "height": 12.0, "above": 6.0, "below": 6.0 }),
+            &mut seed,
+            &ui,
+        )
+        .expect("seed box");
+    let step_path = tmp.path("imported_block.step");
+    registry
+        .call(
+            "doc.export_step",
+            json!({ "path": step_path }),
+            &mut seed,
+            &ui,
+        )
+        .expect("export seed STEP");
+
+    // Create a parameterized box followed by an auto-arranged `doc.import_step`.
+    let mut session = Session::new();
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("first box");
+    let box_rec_id = session.program().last().expect("box rec").id.clone();
+
+    let import_id = registry
+        .call(
+            "doc.import_step",
+            json!({ "path": step_path }),
+            &mut session,
+            &ui,
+        )
+        .expect("import step")
+        .result["id"]
+        .as_str()
+        .expect("import_id")
+        .to_owned();
+
+    session.set_parameter(&registry, "w1", "20").expect("param");
+    session
+        .bind_parameter(&registry, &format!("{box_rec_id}.width"), Some("w1"))
+        .expect("bind w1");
+
+    let import_x_before = session
+        .document_feature(&import_id)
+        .expect("import before")
+        .placement
+        .x;
+
+    // Widening the first box must shift the following auto-arranged STEP import to match cold replay!
+    session
+        .set_parameter(&registry, "w1", "60")
+        .expect("widen first box");
+    assert_session_matches_cold_replay(&registry, &session, "box_then_import_step_w60");
+
+    let live_x = session
+        .document_feature(&import_id)
+        .expect("import after")
+        .placement
+        .x;
+    let cold = program::replay(&registry, &program::save(&session)).expect("cold replay");
+    let cold_x = cold
+        .document_feature(&import_id)
+        .expect("cold import")
+        .placement
+        .x;
+    assert!(
+        (live_x - import_x_before).abs() > 10.0,
+        "following STEP import must shift right when box widens: before={import_x_before}, after={live_x}"
+    );
+    assert!(
+        (live_x - cold_x).abs() < 1e-9,
+        "following STEP import x={live_x} must match cold replay x={cold_x}"
+    );
+}
