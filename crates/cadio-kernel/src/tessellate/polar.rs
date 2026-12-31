@@ -28,8 +28,12 @@ pub(super) fn trimmed_disk(
     if signed_parameter_area(&disk) <= 0. {
         return None;
     }
-    let rows = RingRows::Chordal(super::patch_steps(surface, tolerance));
-    let corners = ring_fill(&disk, rows)?;
+    // Only rays from the pole follow constant longitudes and preserve
+    // creases. A trim through or beside the pole needs its own centre.
+    let steps = super::patch_steps(surface, tolerance);
+    let pole = Point3::new(0., 0., 0.);
+    let corners = super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(pole))
+        .or_else(|| ring_fill(&disk, RingRows::Chordal(steps)))?;
     let lift = |p: Point3| {
         originals
             .get(&parameter_key(p.x, p.y))

@@ -151,6 +151,14 @@ pub(super) fn chordal_ring_rows(
 /// angular samples bridged cleanly to every outer rim vertex via a conforming monotone strip so
 /// interior curvature rows remain bounded without disturbing neighboring face closure.
 pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 3]>> {
+    ring_fill_from(ring, mode, None)
+}
+
+pub(super) fn ring_fill_from(
+    ring: &[Point3],
+    mode: RingRows,
+    origin: Option<Point3>,
+) -> Option<Vec<[Point3; 3]>> {
     if ring.len() < 3 {
         return None;
     }
@@ -181,7 +189,9 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
         let c = sum_uv * (1.0 / count);
         Point3::new(c.x, c.y, 0.0)
     };
-    let centre = if inside_parameter_polygon(&outer, bbox_centre) {
+    let centre = if let Some(point) = origin {
+        point
+    } else if inside_parameter_polygon(&outer, bbox_centre) {
         bbox_centre
     } else if inside_parameter_polygon(&outer, mean_centre) {
         mean_centre

@@ -548,3 +548,58 @@ fn trim_projection_follows_a_meridian_all_the_way_to_the_pole() {
         assert!(evaluate(&patch, u, v).0.distance(meridian.point_at(t)) <= 1e-7);
     }
 }
+
+#[test]
+fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
+    use cadio_model::{Point2, Point3, Profile};
+    for (n, scale) in [(3, 2.), (4, 1.25), (5, 4.)] {
+        let angle = std::f64::consts::TAU / n as f64;
+        let rim: Vec<_> = (0..n)
+            .map(|i| {
+                let a = angle * i as f64;
+                Point2::new(2. * a.cos(), 2. * a.sin())
+            })
+            .collect();
+        let pole = Point3::new(0., 0., 4.);
+        // Continue the same planar facets past the trim at z = 1.
+        let net = rim
+            .iter()
+            .chain(&rim[..1])
+            .map(|p| vec![Point3::new(scale * p.x, scale * p.y, 4. - 3. * scale), pole])
+            .collect();
+        let knots = std::iter::once(0.)
+            .chain((0..=n).map(|i| i as f64 / n as f64))
+            .chain([1.])
+            .collect();
+        let patch = NurbsSurface::new(
+            1,
+            1,
+            net,
+            vec![vec![1.; 2]; n + 1],
+            knots,
+            vec![0., 0., 1., 1.],
+        )
+        .unwrap();
+        let mut body = capped_plate(Profile::polyline(&rim).unwrap(), patch);
+        // Orient the prism's loops so the top rim retains the pole on its left.
+        for face in &mut body.shells[0].faces {
+            let edges = &mut face.loops[0].coedges;
+            edges.reverse();
+            for edge in edges {
+                edge.sense = edge.sense.flipped();
+            }
+        }
+        cadio_kernel::validate::validate(&body).unwrap();
+        let mesh = tessellate(&body, body.tolerance).unwrap();
+        assert!(is_closed(&mesh));
+        let area = 2. * n as f64 * angle.sin();
+        // A 2 mm high prism and a 3 mm high pyramid.
+        let volume = tessellate::mesh_volume(&mesh);
+        assert!((volume - 3. * area).abs() < 1e-8, "{n} sides: {volume}");
+        assert!(
+            mesh.iter()
+                .flat_map(|t| [t.a, t.b, t.c])
+                .any(|p| p.distance(pole) < 1e-8)
+        );
+    }
+}
