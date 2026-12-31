@@ -15,7 +15,13 @@ pub(crate) fn offset_mesh(
 ) -> Result<Vec<Triangle>, KernelError> {
     let domain = stated_domain(surface, face);
     if !face.loops.is_empty() {
-        let edge_cache = discretize_edges(body, tolerance);
+        let edge_cache = discretize_edges_for(
+            body,
+            face.loops
+                .iter()
+                .flat_map(|loop_| loop_.coedges.iter().map(|c| c.edge)),
+            tolerance,
+        );
         if let Some(trimmed) = trimmed_parameter_surface(
             body,
             face,
@@ -289,7 +295,7 @@ pub(crate) fn ring_of_loop(
     loop_: &cadio_model::Loop,
     tolerance: Tolerance,
 ) -> Vec<Point3> {
-    let edge_cache = discretize_edges(body, tolerance);
+    let edge_cache = discretize_edges_for(body, loop_.coedges.iter().map(|c| c.edge), tolerance);
     ring_of_loop_cached(body, loop_, &edge_cache, tolerance)
 }
 
@@ -448,10 +454,17 @@ pub(super) fn band_rings(
     edge_cache: &BTreeMap<EntityId, Vec<Point3>>,
     tolerance: Tolerance,
 ) -> Option<(Vec<Point3>, Vec<Point3>, bool)> {
+    // A face with internal holes cannot be represented by a simple two-ring band.
+    if face.loops.iter().any(|loop_| loop_.internal) {
+        return None;
+    }
     // Each entry carries the rim, and how much of a full turn its arcs have added up to.
     let mut rings: Vec<(f64, Vec<Point3>, f64)> = Vec::new();
+    let mut line_edges: Vec<(EntityId, Point3, Point3)> = Vec::new();
+    let mut edge_uses: BTreeMap<EntityId, usize> = BTreeMap::new();
     for loop_ in &face.loops {
         for coedge in &loop_.coedges {
+            *edge_uses.entry(coedge.edge).or_insert(0) += 1;
             let Some(edge) = body.edge(coedge.edge) else {
                 continue;
             };
@@ -463,11 +476,17 @@ pub(super) fn band_rings(
             let (centre, sweep_arc) = match curve {
                 CurveDef::Circle { centre, span, .. } => (*centre, span.abs()),
                 CurveDef::Ellipse { centre, span, .. } => (*centre, span.abs()),
-                // A seam and a spline are never a band's rim: a band is bounded by circles, and a corner is
-                // not one.
-                CurveDef::CylinderSeam { .. } | CurveDef::Line { .. } | CurveDef::Nurbs(_) => {
+                CurveDef::Line { .. } => {
+                    let (Some(v0), Some(v1)) =
+                        (body.vertex(edge.vertices[0]), body.vertex(edge.vertices[1]))
+                    else {
+                        return None;
+                    };
+                    line_edges.push((edge.id, v0.point, v1.point));
                     continue;
                 }
+                // A curved seam or spline side edge needs the general trimmed surface tessellator.
+                CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_) => return None,
             };
             let mut points = edge_cache
                 .get(&edge.id)
@@ -521,6 +540,34 @@ pub(super) fn band_rings(
     let (_, mut low, low_sweep) = rings.pop()?;
     let whole_turn = |sweep: f64| (sweep - std::f64::consts::TAU).abs() <= 1e-6;
     let closed = whole_turn(high_sweep) && whole_turn(low_sweep);
+    // Reject bands whose side generator lines are subdivided by intermediate vertices (e.g. a
+    // cooling fin or step meeting the side of a cylinder): `band()` emits one straight chord from
+    // `low` to `high` and would skip the intermediate vertex, creating a T-junction crack.
+    let end_tol = tolerance.linear().max(1e-7);
+    if closed {
+        let on_rings = |p: Point3| {
+            low.iter().any(|q| q.distance(p) <= end_tol)
+                || high.iter().any(|q| q.distance(p) <= end_tol)
+        };
+        for &(eid, p0, p1) in &line_edges {
+            if edge_uses.get(&eid).copied().unwrap_or(0) != 2 || !on_rings(p0) || !on_rings(p1) {
+                return None;
+            }
+        }
+    } else {
+        let (&l0, &l1, &h0, &h1) = (low.first()?, low.last()?, high.first()?, high.last()?);
+        let at_corner = |p: Point3| {
+            p.distance(l0) <= end_tol
+                || p.distance(l1) <= end_tol
+                || p.distance(h0) <= end_tol
+                || p.distance(h1) <= end_tol
+        };
+        for &(_, p0, p1) in &line_edges {
+            if !at_corner(p0) || !at_corner(p1) {
+                return None;
+            }
+        }
+    }
     if closed {
         // Both rims must run the same way round the axis, or the band they make is a twist that
         // still closes and still has the right counts, and encloses the wrong volume. An open

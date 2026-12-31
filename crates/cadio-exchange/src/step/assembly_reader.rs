@@ -283,6 +283,7 @@ impl Part21 {
             ));
         }
 
+        let owners = self.representation_owners()?;
         let mut products = BTreeMap::new();
         let mut counts = BTreeMap::new();
         for pd in child_nodes.iter().copied().chain(roots.iter().copied()) {
@@ -291,25 +292,98 @@ impl Part21 {
             products.insert(pd, product);
         }
         // A unique source tuple is already the stable key for links and
-        // usage paths. Only shared tuples need a graph role to disambiguate
-        // them. Record numbers and display names cannot identify a product.
+        // usage paths. Shared tuples first disambiguate by graph role; if multiple
+        // distinct leaves/subassemblies still share a tuple (common in MCAD/ECAD
+        // STEP exports), disambiguate by record-number-independent canonical usage path
+        // ONLY when their owned shape representations are non-empty and pairwise disjoint.
+        let mut by_role_id: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for (&pd, (identity, _)) in &mut products {
+            if counts[identity] > 1 {
+                let role = if !child_nodes.contains(&pd) {
+                    "root"
+                } else if children_by_parent.contains_key(&pd) {
+                    "assembly"
+                } else {
+                    "part"
+                };
+                *identity = format!("{role}:{identity}");
+            }
+            by_role_id.entry(identity.clone()).or_default().push(pd);
+        }
+        let mut pd_reps: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        for (&rep_id, defs) in &owners {
+            for &pd in defs {
+                pd_reps.entry(pd).or_default().insert(rep_id);
+            }
+        }
+        let mut canonical_paths: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        if by_role_id.values().any(|group| group.len() > 1) {
+            fn collect_paths(
+                node: u64,
+                path: &mut Vec<String>,
+                children_by_parent: &BTreeMap<u64, Vec<(u64, u64, String)>>,
+                canonical: &mut BTreeMap<u64, Vec<String>>,
+            ) {
+                canonical
+                    .entry(node)
+                    .and_modify(|best| {
+                        if *path < *best {
+                            *best = path.clone();
+                        }
+                    })
+                    .or_insert_with(|| path.clone());
+                if let Some(children) = children_by_parent.get(&node) {
+                    for (_, child, usage_id) in children {
+                        path.push(usage_id.clone());
+                        collect_paths(*child, path, children_by_parent, canonical);
+                        path.pop();
+                    }
+                }
+            }
+            for &root in &roots {
+                let mut path = vec![products[&root].0.clone()];
+                collect_paths(root, &mut path, &children_by_parent, &mut canonical_paths);
+            }
+        }
         let mut claimed = BTreeSet::new();
-        for (pd, (identity, _)) in &mut products {
-            if counts[identity] == 1 {
+        for (base_id, group) in by_role_id {
+            if group.len() == 1 {
+                claimed.insert(base_id);
                 continue;
             }
-            let role = if !child_nodes.contains(pd) {
-                "root"
-            } else if children_by_parent.contains_key(pd) {
-                "assembly"
-            } else {
-                "part"
-            };
-            *identity = format!("{role}:{identity}");
-            if !claimed.insert(identity.clone()) {
-                return Err(unsupported(format!(
-                    "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
-                )));
+            let mut seen_reps = BTreeSet::new();
+            for &pd in &group {
+                let Some(reps) = pd_reps.get(&pd) else {
+                    return Err(unsupported(format!(
+                        "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
+                    )));
+                };
+                if reps.is_empty() || reps.iter().any(|r| !seen_reps.insert(*r)) {
+                    return Err(unsupported(format!(
+                        "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
+                    )));
+                }
+            }
+            for &pd in &group {
+                let Some(path) = canonical_paths.get(&pd).filter(|p| p.len() > 1) else {
+                    return Err(unsupported(format!(
+                        "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
+                    )));
+                };
+                let suffix: String = path
+                    .iter()
+                    .skip(1)
+                    .map(|seg| format!("{}:{seg}", seg.len()))
+                    .collect();
+                let disambiguated = format!("{base_id}@{suffix}");
+                if !claimed.insert(disambiguated.clone()) {
+                    return Err(unsupported(format!(
+                        "ambiguous source product identity for PRODUCT_DEFINITION #{pd}"
+                    )));
+                }
+                if let Some((identity, _)) = products.get_mut(&pd) {
+                    *identity = disambiguated;
+                }
             }
         }
         let mut part_cache: BTreeMap<(u64, u64), (Body, StepSewingDiagnostic)> = BTreeMap::new();
@@ -518,7 +592,7 @@ impl Part21 {
             part: self,
             unit,
             children_by_parent: &children_by_parent,
-            owners: &self.representation_owners()?,
+            owners: &owners,
             products: &products,
             part_cache: &mut part_cache,
             total_edges: &mut total_edges,

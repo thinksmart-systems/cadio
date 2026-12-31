@@ -386,6 +386,7 @@ fn both_periods_preserve_the_clipped_interval_and_rim_clearance() {
                     (-0.3, -0.2),
                 ],
                 uv_bounds: Some(((-0.3, -0.2), (0.3, 0.2))),
+                uv_chunks: vec![],
                 space: vec![],
                 arcs: vec![],
                 internal: false,

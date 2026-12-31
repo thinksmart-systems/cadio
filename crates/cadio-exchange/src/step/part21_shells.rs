@@ -766,65 +766,21 @@ impl Part21 {
                     classify_non_planar_bounds(&body, surface, &mut loops, &outer_flags);
                 }
                 if loops.is_empty() && saw_vertex_loop {
-                    let mut synthesized = false;
-                    let sphere_params = match body.surfaces.get(surface.0) {
-                        Some(&SurfaceDef::Sphere { centre, radius }) => Some((centre, radius)),
-                        _ => None,
+                    let synthesized = if let Some(loop_) = synthesize_vertex_loop_seam(
+                        &mut body,
+                        &mut builder,
+                        surface,
+                        &vertex_loop_refs,
+                        &vertex_ids,
+                    ) {
+                        loops.push(loop_);
+                        true
+                    } else {
+                        false
                     };
-                    if let Some((centre, radius)) = sphere_params
-                        && let Some(&v_ref) = vertex_loop_refs.first()
-                        && let Some(&v_id) = vertex_ids.get(&v_ref)
-                        && let Some(v_point) = body.vertex(v_id).map(|v| v.point)
-                    {
-                        let radial = (v_point - centre)
-                            .normalized()
-                            .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-                        let tangent = CurveDef::basis(radial).0;
-                        let circle_normal = radial
-                            .cross(tangent)
-                            .normalized()
-                            .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
-                        let (bx, by) = CurveDef::basis(circle_normal);
-                        let start = radial.dot(by).atan2(radial.dot(bx));
-                        // The seam starts and ends at the same vertex, so its geometry
-                        // is a complete great circle. It does not trim the sphere.
-                        let span = std::f64::consts::TAU;
-                        let curve_ref = CurveRef(body.curves.len());
-                        body.curves.push(CurveDef::Circle {
-                            centre,
-                            normal: circle_normal,
-                            radius,
-                            start,
-                            span,
-                        });
-                        let edge_id = builder.id();
-                        body.edges.push(Edge {
-                            id: edge_id,
-                            curve: curve_ref,
-                            vertices: [v_id, v_id],
-                            tolerance: Tolerance::default(),
-                        });
-                        loops.push(Loop {
-                            internal: false,
-                            split: None,
-                            coedges: vec![
-                                Coedge {
-                                    pcurve: None,
-                                    edge: edge_id,
-                                    sense: Sense::Forward,
-                                },
-                                Coedge {
-                                    pcurve: None,
-                                    edge: edge_id,
-                                    sense: Sense::Reversed,
-                                },
-                            ],
-                        });
-                        synthesized = true;
-                    }
                     import_warnings.push(if synthesized {
                         format!(
-                            "ADVANCED_FACE #{face_ref}: only degenerate VERTEX_LOOP bounds (synthesized closed-sphere seam)"
+                            "ADVANCED_FACE #{face_ref}: only degenerate VERTEX_LOOP bounds (synthesized closed polar seam)"
                         )
                     } else {
                         format!(
@@ -1264,6 +1220,7 @@ impl Part21 {
                 }
             })
             .unwrap_or_else(|| Tolerance::for_scale(2.0 * body.extent()));
+        normalize_void_shell_orientations(&mut body, &mut import_warnings);
         Ok((body, import_warnings))
     }
 

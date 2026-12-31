@@ -337,7 +337,7 @@ pub(super) fn ruled(
 /// Ensure rebuilt planar faces with multiple loops keep every internal loop strictly inside the
 /// outer boundary and mutually disjoint (preventing colliding opposing island-rib blends).
 fn validate_rebuilt_planar_loops(body: &Body, model: &Model, tol: f64) -> Result<(), KernelError> {
-    let slack = tol * 16.0;
+    let slack = (tol * 16.0).max(0.0);
     for face in body.shells.iter().flat_map(|s| &s.faces) {
         if !model.affected.contains(&face.id.value()) || face.loops.len() < 2 {
             continue;
@@ -345,8 +345,8 @@ fn validate_rebuilt_planar_loops(body: &Body, model: &Model, tol: f64) -> Result
         let Some(frame) = frame_of(body, face.id) else {
             continue;
         };
-        let mut outer_rings: Vec<Vec<Point2>> = Vec::new();
-        let mut inner_rings: Vec<Vec<Point2>> = Vec::new();
+        let mut outer_rings: Vec<(Vec<Point2>, [f64; 4])> = Vec::new();
+        let mut inner_rings: Vec<(Vec<Point2>, [f64; 4])> = Vec::new();
         for loop_ in &face.loops {
             let ring: Vec<Point2> = crate::tessellate::ring_of_loop(body, loop_, body.tolerance)
                 .into_iter()
@@ -355,39 +355,102 @@ fn validate_rebuilt_planar_loops(body: &Body, model: &Model, tol: f64) -> Result
             if ring.len() < 3 {
                 continue;
             }
+            let aabb = ring_aabb(&ring);
             if loop_.internal {
-                inner_rings.push(ring);
+                inner_rings.push((ring, aabb));
             } else {
-                outer_rings.push(ring);
+                outer_rings.push((ring, aabb));
             }
         }
-        for i in 0..inner_rings.len() {
-            // Each internal loop must remain strictly inside the outer boundary.
-            if let Some(outer) = outer_rings.first()
-                && (rings_intersect_or_touch(&inner_rings[i], outer, slack)
-                    || !ring_contains_point(outer, inner_rings[i][0]))
+        validate_planar_loop_rings(&outer_rings, &mut inner_rings, slack)?;
+    }
+    Ok(())
+}
+
+fn validate_planar_loop_rings(
+    outer_rings: &[(Vec<Point2>, [f64; 4])],
+    inner_rings: &mut [(Vec<Point2>, [f64; 4])],
+    slack: f64,
+) -> Result<(), KernelError> {
+    // Sweep-and-prune by min_x turns O(N^2) pairwise hole checks (e.g. 544-hole PCBs) into
+    // O(N log N + K) while preserving exact collision/containment semantics.
+    inner_rings.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    for i in 0..inner_rings.len() {
+        let box_i = inner_rings[i].1;
+        // Each internal loop must remain strictly inside the outer boundary.
+        if let Some((outer, outer_box)) = outer_rings.first()
+            && (!aabbs_within(box_i, *outer_box, slack)
+                || rings_intersect_or_touch(&inner_rings[i].0, outer, slack)
+                || !ring_contains_point(outer, inner_rings[i].0[0]))
+        {
+            return Err(refuse(
+                "rebuilt internal loop intersects or escapes the face outer boundary",
+            ));
+        }
+        // Distinct internal loops on the same planar face must remain disjoint.
+        for j in (i + 1)..inner_rings.len() {
+            let box_j = inner_rings[j].1;
+            if box_j[0].is_finite() && box_i[2].is_finite() && box_j[0] > box_i[2] + slack {
+                break;
+            }
+            if !aabbs_within(box_i, box_j, slack) {
+                continue;
+            }
+            if rings_intersect_or_touch(&inner_rings[i].0, &inner_rings[j].0, slack)
+                || ring_contains_point(&inner_rings[i].0, inner_rings[j].0[0])
+                || ring_contains_point(&inner_rings[j].0, inner_rings[i].0[0])
             {
                 return Err(refuse(
-                    "rebuilt internal loop intersects or escapes the face outer boundary",
+                    "opposing island blend trim loops collide on the shared support face",
                 ));
-            }
-            // Distinct internal loops on the same planar face must remain disjoint.
-            for j in (i + 1)..inner_rings.len() {
-                if rings_intersect_or_touch(&inner_rings[i], &inner_rings[j], slack)
-                    || ring_contains_point(&inner_rings[i], inner_rings[j][0])
-                    || ring_contains_point(&inner_rings[j], inner_rings[i][0])
-                {
-                    return Err(refuse(
-                        "opposing island blend trim loops collide on the shared support face",
-                    ));
-                }
             }
         }
     }
     Ok(())
 }
 
+fn ring_aabb(ring: &[Point2]) -> [f64; 4] {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in ring {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    [min_x, min_y, max_x, max_y]
+}
+
+fn aabbs_within(a: [f64; 4], b: [f64; 4], slack: f64) -> bool {
+    !(a[2] + slack < b[0] || b[2] + slack < a[0] || a[3] + slack < b[1] || b[3] + slack < a[1])
+}
+
 fn rings_intersect_or_touch(a: &[Point2], b: &[Point2], slack: f64) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    let a_box = ring_aabb(a);
+    let b_box = ring_aabb(b);
+    if !aabbs_within(a_box, b_box, slack) {
+        return false;
+    }
+    let b_segs: Vec<(Point2, Point2, [f64; 4])> = (0..b.len())
+        .filter_map(|j| {
+            let (q0, q1) = (b[j], b[(j + 1) % b.len()]);
+            let q_box = [
+                q0.x.min(q1.x),
+                q0.y.min(q1.y),
+                q0.x.max(q1.x),
+                q0.y.max(q1.y),
+            ];
+            aabbs_within(q_box, a_box, slack).then_some((q0, q1, q_box))
+        })
+        .collect();
+    if b_segs.is_empty() {
+        return false;
+    }
     let seg_dist = |p0: Point2, p1: Point2, q0: Point2, q1: Point2| -> f64 {
         let cross =
             |o: Point2, u: Point2, v: Point2| (u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x);
@@ -418,8 +481,19 @@ fn rings_intersect_or_touch(a: &[Point2], b: &[Point2], slack: f64) -> bool {
     };
     for i in 0..a.len() {
         let (p0, p1) = (a[i], a[(i + 1) % a.len()]);
-        for j in 0..b.len() {
-            let (q0, q1) = (b[j], b[(j + 1) % b.len()]);
+        let p_box = [
+            p0.x.min(p1.x),
+            p0.y.min(p1.y),
+            p0.x.max(p1.x),
+            p0.y.max(p1.y),
+        ];
+        if !aabbs_within(p_box, b_box, slack) {
+            continue;
+        }
+        for &(q0, q1, q_box) in &b_segs {
+            if !aabbs_within(p_box, q_box, slack) {
+                continue;
+            }
             if seg_dist(p0, p1, q0, q1) <= slack {
                 return true;
             }
@@ -550,4 +624,78 @@ pub(super) fn loop_domain(frame: Frame, loops: &[Loop], sink: &Sink) -> Option<D
         return None;
     }
     Some(Domain::new(low[0], high[0], low[1], high[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn circle_ring(cx: f64, cy: f64, r: f64, segments: usize) -> (Vec<Point2>, [f64; 4]) {
+        let ring: Vec<Point2> = (0..segments)
+            .map(|k| {
+                let angle = std::f64::consts::TAU * (k as f64) / (segments as f64);
+                Point2::new(cx + r * angle.cos(), cy + r * angle.sin())
+            })
+            .collect();
+        let aabb = ring_aabb(&ring);
+        (ring, aabb)
+    }
+
+    fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> (Vec<Point2>, [f64; 4]) {
+        let ring = vec![
+            Point2::new(x0, y0),
+            Point2::new(x1, y0),
+            Point2::new(x1, y1),
+            Point2::new(x0, y1),
+        ];
+        let aabb = ring_aabb(&ring);
+        (ring, aabb)
+    }
+
+    #[test]
+    fn planar_loop_validation_handles_many_disjoint_holes_and_catches_collisions() {
+        let outer = vec![rect_ring(-10.0, -10.0, 260.0, 160.0)];
+        let slack = 1e-4;
+        // 544 disjoint 64-segment circular holes on a 32x17 grid (matching high-hole-count PCBs).
+        let mut disjoint_holes = Vec::with_capacity(544);
+        for row in 0..17 {
+            for col in 0..32 {
+                let cx = 5.0 + col as f64 * 7.5;
+                let cy = 5.0 + row as f64 * 8.5;
+                disjoint_holes.push(circle_ring(cx, cy, 1.0, 64));
+            }
+        }
+        validate_planar_loop_rings(&outer, &mut disjoint_holes, slack)
+            .expect("544 disjoint holes strictly inside outer loop must validate cleanly");
+
+        // Adding a colliding hole (touching within slack) must still be refused.
+        let mut colliding = disjoint_holes.clone();
+        colliding.push(circle_ring(6.99995, 5.0, 1.0, 64));
+        assert!(
+            validate_planar_loop_rings(&outer, &mut colliding, slack).is_err(),
+            "holes within slack distance must be refused"
+        );
+
+        // Adding a nested hole completely inside another hole must still be refused.
+        let mut nested = vec![
+            circle_ring(20.0, 20.0, 3.0, 32),
+            circle_ring(20.0, 20.0, 1.0, 32),
+        ];
+        assert!(
+            validate_planar_loop_rings(&outer, &mut nested, slack).is_err(),
+            "nested internal loops must be refused"
+        );
+
+        // A hole escaping or touching the outer loop must still be refused.
+        let mut escaped = vec![circle_ring(270.0, 50.0, 1.0, 32)];
+        assert!(
+            validate_planar_loop_rings(&outer, &mut escaped, slack).is_err(),
+            "internal loop outside outer boundary must be refused"
+        );
+        let mut crossing_outer = vec![circle_ring(259.5, 50.0, 1.0, 32)];
+        assert!(
+            validate_planar_loop_rings(&outer, &mut crossing_outer, slack).is_err(),
+            "internal loop crossing outer boundary must be refused"
+        );
+    }
 }

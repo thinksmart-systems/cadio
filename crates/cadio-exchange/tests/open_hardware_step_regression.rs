@@ -1,21 +1,23 @@
-//! Regression suite for the 24-case provenance-verified Open-Hardware STEP corpus
+//! Regression suite for the 54-case provenance-verified Open-Hardware STEP corpus
 //! (`fixtures/exchange/open-hardware-step/`).
 //!
 //! Verifies:
-//! 1. All 24 pinned STEP fixture SHA-256 digests and archived license files match `sha256sums.txt`
+//! 1. All 54 pinned STEP fixture SHA-256 digests and archived license files match `sha256sums.txt`
 //!    and `manifest.json`.
-//! 2. Cluster 1 (`H01`, `H02`, `H11`, `H24`): collapsed-pole & high-span helical NURBS trim
-//!    projection, non-panicking `mass::try_volume`, watertight conforming tessellation, and
-//!    STEP re-export.
-//! 3. Cluster 2 (`H07`, `H10`, `H13`): bounded-time `shell()` (no >45s hang) and fast HLR
-//!    orthographic projection on high-hole-count solids (587 faces, 280 holes).
-//! 4. Cluster 3 (`H19`, `H23`): multi-solid `ADVANCED_BREP_SHAPE_REPRESENTATION` sibling-solid
-//!    preservation (`6` and `37` logical solids) through import, per-shell watertightness, STEP
-//!    assembly re-export, and independent OCCT 7.9 `TopAbs_SOLID` count parity.
-//! 5. Cluster 5 (`H12`, `H06`): empty placement-only leaf child skipping (while still refusing
-//!    assemblies with orphaned solids) and stray open-shell vertex pruning during Part-21 build.
-//! 6. Exact `HYPERBOLA` conic closure (`H15`, `H21`): 3D `SURFACE_CURVE`/`EDGE_CURVE` and 2D
-//!    `PCURVE` hyperbola import, validation, watertightness, volume parity, HLR, and OCCT readback.
+//! 2. `H01`–`H24` Clusters: collapsed-pole & helical NURBS trims (`H01`, `H02`, `H11`, `H24`),
+//!    bounded-time `shell()` & fast HLR (`H07`, `H10`, `H13`), multi-solid sibling preservation
+//!    (`H19`, `H23`), empty placement leaves & stray vertex pruning (`H12`, `H06`), and exact
+//!    `HYPERBOLA` conic closure (`H15`, `H21`).
+//! 3. `H25`–`H54` Cluster 1 (`H35`, `H41`, `H42`, `H46`): watertight tessellation across partial
+//!    cylinder sectors with inner holes, subdivided generator/NURBS rims, and `BREP_WITH_VOIDS`.
+//! 4. `H25`–`H54` Cluster 2 (`H27`, `H39`): bounded-time import, validation, tessellation, and
+//!    volume measurement on high-B-spline (`286` NURBS) and large multi-solid (`41` solids) bodies.
+//! 5. `H25`–`H54` Cluster 3 (`H30`, `H43`): record-number-independent disambiguation of colliding
+//!    leaf `PRODUCT_DEFINITION` identities whose shape representations are pairwise disjoint.
+//! 6. `H25`–`H54` Clusters 4 & 5 (`H48`, `H47`): outer-lobe trimmed spindle-torus boundary
+//!    integration and `BREP_WITH_VOIDS` inward void shell orientation normalization.
+//! 7. `H25`–`H54` Cluster 6 (`H31`): 54-solid VTOL assembly with closed polar `VERTEX_LOOP`
+//!    NURBS ellipsoids, meridian seam-split caps, multi-hole periodic skins, and thin airfoils.
 
 #![allow(clippy::expect_used, reason = "integration test assertions")]
 
@@ -265,14 +267,14 @@ fn read_single_solid(path: &Path) -> Body {
 }
 
 #[test]
-fn open_hardware_step_24_sha256_digests_and_licenses_match() {
+fn open_hardware_step_54_sha256_digests_and_licenses_match() {
     let dir = openhw_dir();
     let raw = fs::read_to_string(dir.join("sha256sums.txt")).expect("read sha256sums.txt");
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(
         lines.len(),
-        24,
-        "expected exactly 24 open-hardware fixtures"
+        54,
+        "expected exactly 54 open-hardware fixtures"
     );
     for line in lines {
         let mut parts = line.split_whitespace();
@@ -289,7 +291,7 @@ fn open_hardware_step_24_sha256_digests_and_licenses_match() {
         if let Some(rest) = trimmed.strip_prefix("\"license_spdx\":") {
             let spdx = rest.trim().trim_end_matches(',').trim_matches('"');
             assert!(
-                matches!(spdx, "MIT" | "Apache-2.0" | "BSD-3-Clause"),
+                matches!(spdx, "MIT" | "Apache-2.0" | "BSD-3-Clause" | "CC0-1.0"),
                 "non-permissive SPDX license in manifest: {spdx}"
             );
             spdx_count += 1;
@@ -306,10 +308,10 @@ fn open_hardware_step_24_sha256_digests_and_licenses_match() {
         }
     }
     assert_eq!(
-        spdx_count, 24,
-        "expected 24 license_spdx entries in manifest"
+        spdx_count, 54,
+        "expected 54 license_spdx entries in manifest"
     );
-    assert_eq!(repo_count, 24, "expected 24 repo entries in manifest");
+    assert_eq!(repo_count, 54, "expected 54 repo entries in manifest");
 }
 
 #[test]
@@ -617,4 +619,204 @@ fn open_hardware_hyperbola_conics_h15_and_h21_import_validate_draw_and_roundtrip
     let out_h21 = TempStep::new("h21");
     export_assembly_bodies(&out_h21.0, &h21_export);
     verify_occt_solids_if_available(&out_h21.0, 2, h21_expected);
+}
+
+#[test]
+fn open_hardware_h25_h54_cluster1_watertight_cylinders_nurbs_and_voids() {
+    let dir = openhw_dir();
+    for (tag, file, expected_vol, max_rel) in [
+        ("H46", "46_nema_driver_heatsink.step", 3_307.490_122, 1e-5),
+        ("H35", "35_odyssey_tvc_gimbal_cm.step", 24_493.338_107, 1e-4),
+        ("H41", "41_3dloop_extruder_plate.step", 13_140.983_122, 1e-4),
+        (
+            "H42",
+            "42_not618_corexy_duct_mount.step",
+            19_658.887_517,
+            1e-4,
+        ),
+    ] {
+        let body = read_single_solid(&dir.join(file));
+        assert_eq!(body.kind, BodyKind::Solid, "{tag} must import as Solid");
+        validate(&body).expect("raw validate must pass");
+        assert_shells_watertight(tag, &body);
+        let vol = mass::try_volume(&body).expect("try_volume succeeds");
+        let rel = (vol - expected_vol).abs() / expected_vol;
+        assert!(
+            rel <= max_rel,
+            "{tag} volume {vol} vs expected {expected_vol} (rel={rel:.2e})"
+        );
+        let out = TempStep::new(tag);
+        write_step(&out.0, &body, Unit::Millimetre).expect("re-export STEP");
+        verify_occt_solids_if_available(&out.0, 1, expected_vol);
+    }
+}
+
+#[test]
+fn open_hardware_h25_h54_cluster2_bounded_time_spline_and_multisolid() {
+    let dir = openhw_dir();
+
+    // H39: 286-B-spline single solid that previously timed out (>45s).
+    let h39 = read_single_solid(&dir.join("39_chaos_extruder_top.step"));
+    validate(&h39).expect("H39 raw validate");
+    assert_shells_watertight("H39", &h39);
+    let h39_vol = mass::try_volume(&h39).expect("H39 volume");
+    let h39_expected = 28_609.078_260;
+    assert!(
+        (h39_vol - h39_expected).abs() / h39_expected < 1e-4,
+        "H39 volume {h39_vol} vs expected {h39_expected}"
+    );
+    let out_h39 = TempStep::new("h39");
+    write_step(&out_h39.0, &h39, Unit::Millimetre).expect("re-export H39");
+    verify_occt_solids_if_available(&out_h39.0, 1, h39_expected);
+
+    // H27: 41-solid cycloidal drive assembly that previously timed out (>45s).
+    let (h27_asm, h27_report) = read_assembly_with_report_as(
+        &dir.join("27_cycloidal_drive_41b_asm.step"),
+        Unit::Millimetre,
+    )
+    .expect("import H27");
+    assert!(h27_report.diagnostic.closed);
+    let h27_solids: usize = h27_asm
+        .instances
+        .iter()
+        .map(|inst| logical_solid_count(&inst.body))
+        .sum();
+    assert_eq!(h27_solids, 41, "H27 expected 41 solids");
+    let mut h27_vol = 0.0;
+    for (idx, inst) in h27_asm.instances.iter().enumerate() {
+        validate(&inst.body).expect("H27 instance validates");
+        assert_shells_watertight(&format!("H27[{idx}]"), &inst.body);
+        h27_vol += mass::try_volume(&inst.body).expect("H27 volume");
+    }
+    let h27_expected = 1_149_078.938_818;
+    assert!(
+        (h27_vol - h27_expected).abs() / h27_expected < 1e-4,
+        "H27 volume {h27_vol} vs expected {h27_expected}"
+    );
+}
+
+#[test]
+fn open_hardware_h25_h54_cluster3_colliding_product_identities() {
+    let dir = openhw_dir();
+    for (tag, file, expected_solids, expected_vol) in [
+        (
+            "H30",
+            "30_chebyshev_pulleys_12b_asm.step",
+            12usize,
+            5_662.613_552,
+        ),
+        (
+            "H43",
+            "43_stepatten_multipcbs_kicad.step",
+            9usize,
+            702.604_974,
+        ),
+    ] {
+        let (asm, report) =
+            read_assembly_with_report_as(&dir.join(file), Unit::Millimetre).expect("import asm");
+        assert!(report.diagnostic.closed, "{tag} must import closed");
+        let solids: usize = asm
+            .instances
+            .iter()
+            .map(|inst| logical_solid_count(&inst.body))
+            .sum();
+        assert_eq!(solids, expected_solids, "{tag} solid count");
+
+        let mut vol_sum = 0.0;
+        let mut export_items = Vec::new();
+        for (idx, inst) in asm.instances.iter().enumerate() {
+            validate(&inst.body).expect("instance validates");
+            assert_shells_watertight(&format!("{tag}[{idx}]"), &inst.body);
+            vol_sum += mass::try_volume(&inst.body).expect("try_volume succeeds");
+            export_items.push((
+                inst.product_id.clone(),
+                inst.name.clone(),
+                inst.placement,
+                inst.body.clone(),
+            ));
+        }
+        let rel = (vol_sum - expected_vol).abs() / expected_vol;
+        assert!(
+            rel < 1e-4,
+            "{tag} volume {vol_sum} vs expected {expected_vol} (rel={rel:.2e})"
+        );
+        let out = TempStep::new(tag);
+        export_assembly_bodies(&out.0, &export_items);
+        verify_occt_solids_if_available(&out.0, expected_solids, expected_vol);
+    }
+}
+
+#[test]
+fn open_hardware_h25_h54_cluster4_spindle_torus_and_cluster5_void_orientation() {
+    let dir = openhw_dir();
+
+    // H48: trimmed outer-lobe spindle-torus fillets must measure accurately without panicking.
+    let h48 = read_single_solid(&dir.join("48_esp_truck_dash_case_sw.step"));
+    validate(&h48).expect("H48 raw validate");
+    assert_shells_watertight("H48", &h48);
+    let h48_vol = mass::try_volume(&h48).expect("H48 outer-lobe spindle torus volume succeeds");
+    let h48_expected = 30_733.306_898;
+    assert!(
+        (h48_vol - h48_expected).abs() / h48_expected < 1e-5,
+        "H48 volume {h48_vol} vs expected {h48_expected}"
+    );
+    let out_h48 = TempStep::new("h48");
+    write_step(&out_h48.0, &h48, Unit::Millimetre).expect("re-export H48");
+    verify_occt_solids_if_available(&out_h48.0, 1, h48_expected);
+
+    // H47: BREP_WITH_VOIDS double-flipped void shell must normalize inward to exact volume parity.
+    let h47 = read_single_solid(&dir.join("47_qrng_base_bsd3.step"));
+    validate(&h47).expect("H47 raw validate");
+    assert_shells_watertight("H47", &h47);
+    let h47_vol = mass::try_volume(&h47).expect("H47 void-normalized volume succeeds");
+    let h47_expected = 129_238.204_596;
+    let h47_rel = (h47_vol - h47_expected).abs() / h47_expected;
+    assert!(
+        h47_rel < 1e-6,
+        "H47 volume {h47_vol} vs expected {h47_expected} (rel={h47_rel:.2e})"
+    );
+    let out_h47 = TempStep::new("h47");
+    write_step(&out_h47.0, &h47, Unit::Millimetre).expect("re-export H47");
+    verify_occt_solids_if_available(&out_h47.0, 1, h47_expected);
+}
+
+#[test]
+fn open_hardware_h25_h54_cluster6_vtol_polar_nurbs_and_thin_airfoils() {
+    let dir = openhw_dir();
+    let (asm, report) =
+        read_assembly_with_report_as(&dir.join("31_hornbill_vtol_54b_asm.step"), Unit::Millimetre)
+            .expect("import H31");
+    assert!(report.diagnostic.closed, "H31 must import closed");
+    let solids: usize = asm
+        .instances
+        .iter()
+        .map(|inst| logical_solid_count(&inst.body))
+        .sum();
+    assert_eq!(
+        solids, 54,
+        "H31 must preserve all 54 solids including polar ellipsoids"
+    );
+
+    let mut vol_sum = 0.0;
+    let mut export_items = Vec::new();
+    for (idx, inst) in asm.instances.iter().enumerate() {
+        validate(&inst.body).expect("H31 instance validates");
+        assert_shells_watertight(&format!("H31[{idx}]"), &inst.body);
+        vol_sum += mass::try_volume(&inst.body).expect("H31 try_volume succeeds");
+        export_items.push((
+            inst.product_id.clone(),
+            inst.name.clone(),
+            inst.placement,
+            inst.body.clone(),
+        ));
+    }
+    let expected_vol = 34_258_157.375_203;
+    let rel = (vol_sum - expected_vol).abs() / expected_vol;
+    assert!(
+        rel < 1e-3,
+        "H31 total volume {vol_sum} vs expected {expected_vol} (rel={rel:.2e})"
+    );
+    let out = TempStep::new("h31");
+    export_assembly_bodies(&out.0, &export_items);
+    verify_occt_solids_if_available(&out.0, 54, expected_vol);
 }

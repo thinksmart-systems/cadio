@@ -506,3 +506,98 @@ fn invalid_direction_ratios_do_not_produce_measurable_plates() {
         );
     }
 }
+
+#[test]
+fn colliding_leaf_product_identities_with_disjoint_shapes_disambiguate_stably() {
+    use cadio_exchange::step::parse_assembly;
+
+    let source = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    // Create a second leaf PRODUCT_DEFINITION (#402) with the exact same (product, formation,
+    // definition) tuple as #323, but owning its own disjoint shape representation (#404).
+    let extra = "\
+#400=PRODUCT('plate','plate','',(#321));\n\
+#401=PRODUCT_DEFINITION_FORMATION('','',#400);\n\
+#402=PRODUCT_DEFINITION('design','',#401,#324);\n\
+#403=PRODUCT_DEFINITION_SHAPE('','',#402);\n\
+#404=ADVANCED_BREP_SHAPE_REPRESENTATION('plate2',(#153,#312),#349);\n\
+#405=SHAPE_DEFINITION_REPRESENTATION(#403,#404);\n";
+    let disambiguated = source
+        .replace(
+            "#331=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','plate two','',#327,#323,$);",
+            "#331=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','plate two','',#327,#402,$);",
+        )
+        .replace(
+            "#344=(REPRESENTATION_RELATIONSHIP('2','',#334,#347)",
+            "#344=(REPRESENTATION_RELATIONSHIP('2','',#334,#404)",
+        )
+        .replace(
+            "ENDSEC;\nEND-ISO-10303-21;",
+            &format!("{extra}ENDSEC;\nEND-ISO-10303-21;"),
+        );
+
+    let asm = parse_assembly(&disambiguated).expect("disjoint-rep colliding leaves must import");
+    assert_eq!(asm.instances.len(), 2);
+    assert_ne!(
+        asm.instances[0].product_id, asm.instances[1].product_id,
+        "disambiguated leaf product_ids must be distinct"
+    );
+
+    // Renumbering every entity record (`#N -> #(N+1000)`) must yield identical product_ids
+    // and usage_paths (record-number independence).
+    let mut renumbered = String::with_capacity(disambiguated.len() + 512);
+    let bytes = disambiguated.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 {
+                let n: u64 = disambiguated[i + 1..j].parse().unwrap();
+                renumbered.push('#');
+                renumbered.push_str(&(n + 1000).to_string());
+                i = j;
+                continue;
+            }
+        }
+        renumbered.push(bytes[i] as char);
+        i += 1;
+    }
+    let asm_renum = parse_assembly(&renumbered).expect("renumbered colliding assembly imports");
+    assert_eq!(asm_renum.instances.len(), 2);
+    for (a, b) in asm.instances.iter().zip(&asm_renum.instances) {
+        assert_eq!(a.product_id, b.product_id);
+        assert_eq!(a.usage_path, b.usage_path);
+    }
+}
+
+#[test]
+fn colliding_leaf_product_identities_sharing_a_representation_remain_rejected() {
+    use cadio_exchange::step::parse_assembly;
+
+    let source = std::fs::read_to_string(fixture("assembly-two-plates.step")).unwrap();
+    // Two distinct PRODUCT_DEFINITIONs sharing both the same identity tuple AND the same
+    // ADVANCED_BREP_SHAPE_REPRESENTATION (#347) remain a genuine identity conflict.
+    let extra = "\
+#400=PRODUCT('plate','plate','',(#321));\n\
+#401=PRODUCT_DEFINITION_FORMATION('','',#400);\n\
+#402=PRODUCT_DEFINITION('design','',#401,#324);\n\
+#403=PRODUCT_DEFINITION_SHAPE('','',#402);\n\
+#405=SHAPE_DEFINITION_REPRESENTATION(#403,#347);\n";
+    let conflicting = source
+        .replace(
+            "#331=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','plate two','',#327,#323,$);",
+            "#331=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','plate two','',#327,#402,$);",
+        )
+        .replace(
+            "ENDSEC;\nEND-ISO-10303-21;",
+            &format!("{extra}ENDSEC;\nEND-ISO-10303-21;"),
+        );
+
+    let err = parse_assembly(&conflicting).unwrap_err();
+    assert!(
+        matches!(err, StepError::Unsupported(ref msg) if msg.contains("ambiguous source product identity")),
+        "expected ambiguous source product identity error, got: {err}"
+    );
+}

@@ -599,8 +599,14 @@ pub(super) fn trim_select_of(text: &str) -> Result<(Option<u64>, Option<f64>), S
 }
 
 pub(super) fn uses_vertex_loop(body: &Body, face: &Face) -> bool {
-    matches!(body.surface(face.surface), Some(SurfaceDef::Sphere { .. }))
-        && face.is_pure_seam_loop()
+    face.is_pure_seam_loop()
+        && match body.surface(face.surface) {
+            Some(SurfaceDef::Sphere { .. }) => true,
+            Some(SurfaceDef::Nurbs(nurbs)) => {
+                cadio_kernel::nurbs::is_closed_polar_surface(nurbs).is_some()
+            }
+            _ => false,
+        }
 }
 
 /// Only edges used by exported edge loops, including those with no stated pcurves.

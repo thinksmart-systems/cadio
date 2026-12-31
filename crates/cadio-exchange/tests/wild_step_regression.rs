@@ -25,9 +25,11 @@ use cadio_exchange::step::{read_step_with_report_as, write_step};
 use cadio_exchange::svg::svg_sheet;
 use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::hlr::orthographic_sheet;
+use cadio_kernel::shell::{shell, shell_faces};
 use cadio_kernel::validate::validate;
 use cadio_kernel::{is_closed, mass, tessellate};
-use cadio_model::{BodyKind, Unit};
+use cadio_model::commands::ShellParams;
+use cadio_model::{BodyKind, SurfaceDef, Unit};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -291,8 +293,8 @@ fn wild_step_w26_lofted_nurbs_imports_fillets_draws_and_roundtrips() {
         "W26 volume {vol} vs expected {expected_vol}"
     );
 
-    // At least one edge fillet must succeed cleanly and remain watertight (without hanging).
-    let filleted = body
+    // At least one edge fillet must succeed cleanly, remain watertight, and measure smaller volume.
+    let (_filleted, filleted_vol) = body
         .edges
         .iter()
         .take(16)
@@ -300,10 +302,14 @@ fn wild_step_w26_lofted_nurbs_imports_fillets_draws_and_roundtrips() {
             let res = fillet_edges(&body, &[e.id], 0.5, body.tolerance).ok()?;
             validate(&res.body).ok()?;
             let ft = tessellate(&res.body, res.body.tolerance).ok()?;
-            is_closed(&ft).then_some(res.body)
+            if !is_closed(&ft) {
+                return None;
+            }
+            let v = mass::try_volume(&res.body).ok()?;
+            Some((res.body, v))
         })
-        .expect("W26 should admit a valid watertight edge fillet");
-    assert!(mass::volume(&filleted) < vol);
+        .expect("W26 should admit a valid watertight measurable edge fillet");
+    assert!(filleted_vol < vol);
 
     let sheet = orthographic_sheet(&[("w26", &body)], body.tolerance);
     assert!(!sheet.front.is_empty() && !sheet.iso.is_empty());
@@ -351,4 +357,62 @@ fn wild_step_w05_hex_flange_nut_hyperbola_imports_validates_draws_and_roundtrips
     let re_vol = mass::try_volume(&reimported).expect("re-imported W05 volume");
     assert!((re_vol - expected_vol).abs() / expected_vol < 1e-5);
     verify_occt_if_available(&out.0, expected_vol);
+}
+
+#[test]
+fn wild_step_w16_w17_toroidal_pipe_elbows_shell_cleanly_and_roundtrip() {
+    for (tag, file, wall) in [
+        ("w16", "16_elbow_pipe_90deg.step", 1.0),
+        ("w17", "17_hollow_elbow_tube.step", 0.5),
+    ] {
+        let path = wild_step_dir().join(file);
+        let (body, report) = read_step_with_report_as(&path, Unit::Millimetre).expect("import");
+        assert_eq!(body.kind, BodyKind::Solid);
+        assert!(report.diagnostic.closed, "{tag} must import closed");
+        validate(&body).expect("raw validate");
+        let orig_vol = mass::try_volume(&body).expect("original volume");
+
+        // Open one planar end-cap face of the 90-degree horizontal elbow: the opposite cap plane
+        // shifts parallel to the torus meridian, making its offset intersection non-circular so
+        // `shell::offset` must fall back to exact intersection NURBS fitting.
+        let open_cap = body
+            .shells
+            .iter()
+            .flat_map(|s| &s.faces)
+            .find(|f| matches!(body.surface(f.surface), Some(SurfaceDef::Plane { .. })))
+            .expect("elbow has planar end-cap face")
+            .id;
+        let shelled =
+            shell_faces(&body, &[open_cap], wall, body.tolerance).expect("toroidal elbow shell");
+        assert_eq!(shelled.kind, BodyKind::Solid);
+        validate(&shelled).expect("shelled toroidal elbow validates");
+        let tris = tessellate(&shelled, shelled.tolerance).expect("tessellate shelled elbow");
+        assert!(
+            is_closed(&tris),
+            "{tag} shelled toroidal elbow must tessellate watertight"
+        );
+        let shelled_vol = mass::try_volume(&shelled).expect("shelled volume");
+        assert!(
+            shelled_vol > 0.0 && shelled_vol < orig_vol,
+            "{tag} shelled volume {shelled_vol} must be positive and smaller than {orig_vol}"
+        );
+
+        let out = TempStep::new(tag);
+        write_step(&out.0, &shelled, Unit::Millimetre).expect("re-export shelled elbow");
+        verify_occt_if_available(&out.0, shelled_vol);
+    }
+
+    // Also certify closed hollow shelling (BREP_WITH_VOIDS) on W16 through OCCT 7.9 readback.
+    let (w16, _) = read_step_with_report_as(
+        &wild_step_dir().join("16_elbow_pipe_90deg.step"),
+        Unit::Millimetre,
+    )
+    .expect("import W16");
+    let closed_params = ShellParams::new("elbow_closed", 1.0, Some("none".to_owned()));
+    let closed_shelled = shell(&w16, &closed_params, w16.tolerance).expect("closed W16 shell");
+    validate(&closed_shelled).expect("closed shelled W16 validates");
+    let closed_vol = mass::try_volume(&closed_shelled).expect("closed W16 volume");
+    let out_closed = TempStep::new("w16_closed");
+    write_step(&out_closed.0, &closed_shelled, Unit::Millimetre).expect("re-export closed W16");
+    verify_occt_if_available(&out_closed.0, closed_vol);
 }

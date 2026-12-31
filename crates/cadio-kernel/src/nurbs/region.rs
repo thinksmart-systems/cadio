@@ -28,7 +28,7 @@ impl PolarRim {
 }
 
 /// Only a clamped end interpolates its boundary control row.
-pub(super) fn collapsed(surface: &NurbsSurface, along_u: bool, side: usize) -> bool {
+pub(crate) fn collapsed(surface: &NurbsSurface, along_u: bool, side: usize) -> bool {
     let (knots, degree) = if along_u {
         (&surface.knots_v, surface.degree_v)
     } else {
@@ -368,6 +368,9 @@ pub(crate) fn region(
     rings: &[Vec<Point3>],
     tolerance: f64,
 ) -> Region {
+    if face.is_pure_seam_loop() {
+        return Region::Full;
+    }
     if face.loops.len() > 1 {
         return Region::Trimmed;
     }

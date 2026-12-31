@@ -29,7 +29,9 @@ mod cap;
 pub(crate) use cap::Cap;
 mod chart;
 use chart::{Chart, Rim, arc_closest, chart_of, covers_uv, crosses_ray, face_bounds, rim_closed};
-pub(crate) use chart::{periodic_trim, unwrap_rim};
+pub(crate) use chart::{
+    conservative_surface_bounds, curve_conservative_bounds, periodic_trim, unwrap_rim,
+};
 mod distance;
 use distance::face_extrema;
 pub(crate) use distance::{DistanceIndex, OwnedFaceDistance};
@@ -116,6 +118,12 @@ pub fn sample_interior_point(
         return Some((point, surface.invert(point, None, linear(tolerance))?));
     }
     let ((u0, u1), (v0, v1)) = chart.range;
+    if let Some((v_lo, v_hi)) = chart.flat_band_v {
+        let band_uv = ((u0 + u1) * 0.5, (v_lo + v_hi) * 0.5);
+        if covers_uv(&chart, band_uv) {
+            return Some((surface.eval(band_uv.0, band_uv.1).point, band_uv));
+        }
+    }
     let uv = ((u0 + u1) * 0.5, (v0 + v1) * 0.5);
     // An inscribed disc cannot be wider than the parameter box.
     // If its centre attains this bound there is nothing left to refine.
@@ -125,7 +133,7 @@ pub fn sample_interior_point(
             && chart.period_v.is_none()
             && radius > 0.
             && covers_uv(&chart, uv)
-            && chart.clearance(uv) >= radius)
+            && chart.clearance_above(uv, radius * (1.0 - 1e-12)) >= radius)
     {
         return Some((surface.eval(uv.0, uv.1).point, uv));
     }
@@ -141,13 +149,12 @@ pub fn sample_interior_point(
                 if !covers_uv(&chart, uv) {
                     continue;
                 }
-                let clearance = chart.clearance(uv);
-                if clearance <= 0.0 {
+                let min_needed = found.map_or(0.0, |(_, best)| best);
+                let clearance = chart.clearance_above(uv, min_needed);
+                if clearance <= min_needed {
                     continue;
                 }
-                if found.is_none_or(|(_, best)| clearance > best) {
-                    found = Some((uv, clearance));
-                }
+                found = Some((uv, clearance));
             }
         }
         let Some((uv, _)) = found else {

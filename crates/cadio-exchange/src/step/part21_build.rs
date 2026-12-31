@@ -684,6 +684,179 @@ pub(super) fn prune_unused_entities(body: &mut Body) {
     }
 }
 
+/// Synthesize a closed seam loop for a 1-face closed sphere or doubly-collapsed closed polar
+/// NURBS surface whose STEP representation carried only degenerate `VERTEX_LOOP` pole bound(s).
+pub(super) fn synthesize_vertex_loop_seam(
+    body: &mut Body,
+    builder: &mut Builder,
+    surface: SurfaceRef,
+    vertex_loop_refs: &[u64],
+    vertex_ids: &BTreeMap<u64, EntityId>,
+) -> Option<Loop> {
+    let v_ref = *vertex_loop_refs.first()?;
+    let v_id = *vertex_ids.get(&v_ref)?;
+    let v_point = body.vertex(v_id)?.point;
+    match body.surfaces.get(surface.0).cloned()? {
+        SurfaceDef::Sphere { centre, radius } => {
+            let radial = (v_point - centre)
+                .normalized()
+                .unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+            let tangent = CurveDef::basis(radial).0;
+            let circle_normal = radial
+                .cross(tangent)
+                .normalized()
+                .unwrap_or(Vector3::new(0.0, 1.0, 0.0));
+            let (bx, by) = CurveDef::basis(circle_normal);
+            let start = radial.dot(by).atan2(radial.dot(bx));
+            let span = std::f64::consts::TAU;
+            let curve_ref = CurveRef(body.curves.len());
+            body.curves.push(CurveDef::Circle {
+                centre,
+                normal: circle_normal,
+                radius,
+                start,
+                span,
+            });
+            let edge_id = builder.id();
+            body.edges.push(Edge {
+                id: edge_id,
+                curve: curve_ref,
+                vertices: [v_id, v_id],
+                tolerance: Tolerance::default(),
+            });
+            Some(Loop {
+                internal: false,
+                split: None,
+                coedges: vec![
+                    Coedge {
+                        pcurve: None,
+                        edge: edge_id,
+                        sense: Sense::Forward,
+                    },
+                    Coedge {
+                        pcurve: None,
+                        edge: edge_id,
+                        sense: Sense::Reversed,
+                    },
+                ],
+            })
+        }
+        SurfaceDef::Nurbs(nurbs) => {
+            let closed_u = cadio_kernel::nurbs::is_closed_polar_surface(&nurbs)?;
+            let ([u0, _], [v0, _]) = nurbs.domain();
+            // Extract exact meridian iso-curve spanning between the two collapsed poles.
+            let meridian =
+                cadio_kernel::nurbs::iso_curve(&nurbs, !closed_u, if closed_u { u0 } else { v0 })?;
+            let [t0, t1] = meridian.domain();
+            let p_start = meridian.point_at(t0);
+            let p_end = meridian.point_at(t1);
+            let (v_start, v_end) = if v_point.distance(p_start) <= v_point.distance(p_end) {
+                let north = builder.id();
+                body.vertices.push(Vertex {
+                    id: north,
+                    point: p_end,
+                    tolerance: Tolerance::default(),
+                });
+                (v_id, north)
+            } else {
+                let south = builder.id();
+                body.vertices.push(Vertex {
+                    id: south,
+                    point: p_start,
+                    tolerance: Tolerance::default(),
+                });
+                (south, v_id)
+            };
+            let curve_ref = CurveRef(body.curves.len());
+            body.curves.push(CurveDef::Nurbs(meridian));
+            let edge_id = builder.id();
+            body.edges.push(Edge {
+                id: edge_id,
+                curve: curve_ref,
+                vertices: [v_start, v_end],
+                tolerance: Tolerance::default(),
+            });
+            Some(Loop {
+                internal: false,
+                split: None,
+                coedges: vec![
+                    Coedge {
+                        pcurve: None,
+                        edge: edge_id,
+                        sense: Sense::Forward,
+                    },
+                    Coedge {
+                        pcurve: None,
+                        edge: edge_id,
+                        sense: Sense::Reversed,
+                    },
+                ],
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Ensure every `SolidBoundary::Void` shell in a `BREP_WITH_VOIDS` solid carries inward-facing
+/// normals (negative signed volume). Some STEP exporters author the underlying void `CLOSED_SHELL`
+/// already pointing inward while also setting `ORIENTED_CLOSED_SHELL(..., .F.)`; flipping that
+/// shell back restores exact outer-minus-void volume and canonical re-export orientation.
+pub(super) fn normalize_void_shell_orientations(
+    body: &mut Body,
+    import_warnings: &mut Vec<String>,
+) {
+    if !body
+        .shells
+        .iter()
+        .any(|s| matches!(s.boundary, Some(SolidBoundary::Void(_))))
+    {
+        return;
+    }
+    let Ok(volumes) = cadio_kernel::mass::try_shell_volumes(body) else {
+        return;
+    };
+    let volumes: Vec<f64> = volumes.collect();
+    let vol_tol = body.tolerance.linear().powi(3).max(1e-12);
+    for (shell_idx, &vol) in volumes.iter().enumerate() {
+        let Some(shell) = body.shells.get(shell_idx) else {
+            continue;
+        };
+        if !matches!(shell.boundary, Some(SolidBoundary::Void(_)))
+            || !vol.is_finite()
+            || vol <= vol_tol
+        {
+            continue;
+        }
+        for face in &mut body.shells[shell_idx].faces {
+            face.sense = face.sense.flipped();
+            for loop_ in &mut face.loops {
+                loop_.coedges.reverse();
+                for coedge in &mut loop_.coedges {
+                    coedge.sense = coedge.sense.flipped();
+                }
+            }
+        }
+        let updated_domains: Vec<Option<cadio_model::Domain>> = body.shells[shell_idx]
+            .faces
+            .iter()
+            .map(|face| {
+                parameters::face_domain(
+                    body,
+                    face.surface,
+                    &face.loops,
+                    face.sense == Sense::Forward,
+                )
+            })
+            .collect();
+        for (face, domain) in body.shells[shell_idx].faces.iter_mut().zip(updated_domains) {
+            face.domain = domain;
+        }
+        import_warnings.push(format!(
+            "BREP_WITH_VOIDS: reversed outward-oriented void shell[{shell_idx}] to inward orientation"
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

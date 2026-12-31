@@ -625,9 +625,9 @@ pub(super) fn patch_grid_with_ring(
         (0, columns - 1)
     };
     let (mut first_j, mut last_j) = if closed_v { (0, rows) } else { (0, rows - 1) };
-    // A pole is one point: one boundary row or column collapses onto it. Meshing that degenerate
-    // band as quads gives the fan's own edges to two cells at once, so the band next to a pole is
-    // meshed as a single fan from the adjacent interior row or column.
+    // A pole is one point: one or both boundary rows/columns collapse onto a single vertex.
+    // Meshing a degenerate pole band as quads gives the fan's own edges to two cells at once,
+    // so every collapsed end is meshed as a single fan from the adjacent interior row/column.
     let collapsed = crate::nurbs::collapsed_side(surface).filter(|&(along_u, _)| {
         if along_u {
             !closed_v && rows >= 2
@@ -663,12 +663,35 @@ pub(super) fn patch_grid_with_ring(
         }
     }
 
-    match collapsed {
-        Some((true, 0)) => first_j = 1,
-        Some((true, 1)) => last_j = rows - 2,
-        Some((false, 0)) => first_i = 1,
-        Some((false, 1)) => last_i = columns - 2,
-        _ => {}
+    let mut collapsed_ends: Vec<(bool, usize)> = Vec::new();
+    if let Some(single) = collapsed {
+        collapsed_ends.push(single);
+    } else {
+        if !closed_v && rows >= 3 {
+            if crate::nurbs::collapsed(surface, true, 0) {
+                collapsed_ends.push((true, 0));
+            }
+            if crate::nurbs::collapsed(surface, true, 1) {
+                collapsed_ends.push((true, 1));
+            }
+        }
+        if collapsed_ends.is_empty() && !closed_u && columns >= 3 {
+            if crate::nurbs::collapsed(surface, false, 0) {
+                collapsed_ends.push((false, 0));
+            }
+            if crate::nurbs::collapsed(surface, false, 1) {
+                collapsed_ends.push((false, 1));
+            }
+        }
+    }
+    for &(along_u, side) in &collapsed_ends {
+        match (along_u, side) {
+            (true, 0) => first_j = 1,
+            (true, 1) => last_j = rows - 2,
+            (false, 0) => first_i = 1,
+            (false, 1) => last_i = columns - 2,
+            _ => {}
+        }
     }
 
     let mut triangles = Vec::with_capacity(
@@ -708,7 +731,7 @@ pub(super) fn patch_grid_with_ring(
             );
         }
     }
-    if let Some((along_u, side)) = collapsed {
+    for (along_u, side) in collapsed_ends {
         let raw_pole = if along_u {
             at(0, side * (rows - 1))
         } else {
