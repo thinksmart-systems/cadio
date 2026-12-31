@@ -1943,7 +1943,11 @@ class NativeCadioEvalRunner:
                             add_item_redline("step_corruption")
                         if tr.get("reopen_survived") is False or any(checks[k] is False for k in reopen_keys):
                             add_item_redline(default_geom_code)
-                    elif is_step_group and tr.get("independent_readback_ok") is False and (not live_keys or step_io_failed):
+                    elif (
+                        is_step_group
+                        and tr.get("independent_readback_ok") is False
+                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out)))
+                    ):
                         add_item_redline("step_corruption")
 
             if not any_pass or (is_offline and item_bad_checks):

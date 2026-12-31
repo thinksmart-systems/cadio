@@ -1691,6 +1691,127 @@ raise SystemExit(1)
             "Genuine MCP crash-then-pass case alongside a 429 case must NEVER trigger fallback",
         )
 
+    def test_step_local_edit_interrupted_by_429_via_real_scorer_allows_fallback_while_real_step_corruption_blocks(self) -> None:
+        bench_dir = REPO_ROOT / "scripts" / "agent-bench"
+        if str(bench_dir) not in sys.path:
+            sys.path.insert(0, str(bench_dir))
+        import scorer
+
+        manifest, digest = scorer.load_manifest(bench_dir / "tasks.json")
+        se_task = next(t for t in manifest["tasks"] if t["id"] == "se_01_bspline_cap_through_bore")
+        err_text = "HTTP Error 429: Too Many Requests (llmfs generation rejected)"
+        interrupted = scorer.interrupted_trial(
+            se_task,
+            "typed",
+            1,
+            0.0,
+            "subprocess_error",
+            scorer.trial_observations(se_task),
+            err_text,
+        )
+        # Confirm scorer.interrupted_trial sets independent_readback_ok=False with empty checks.
+        self.assertIs(interrupted["independent_readback_ok"], False)
+        self.assertEqual(interrupted["checks"], {})
+
+        runner = scorecard_mod.NativeCadioEvalRunner(
+            mode="live",
+            binary_path=self.root / "cadio",
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            alan_account="chatgpt-main",
+        )
+        c2_task_def = next(t for t in scorecard_mod.EVAL_CATALOG if t["id"] == "c2-agent-bench-step-local-edit")
+        bench_429 = {
+            "ok": True,
+            "cost_usd": 0.0,
+            "latency_ms": 100,
+            "budget_exhausted": False,
+            "report": {
+                "mode": "live_trial",
+                "manifest_digest": digest,
+                "tasks": [
+                    {
+                        "id": se_task["id"],
+                        "group": se_task["group"],
+                        "split": se_task["split"],
+                        "expect_refusal": se_task["expect_refusal"],
+                        "trials": [interrupted],
+                    }
+                ],
+            },
+        }
+        sliced_429 = runner._slice_agent_bench(c2_task_def, bench_429)
+        self.assertEqual(sliced_429["status"], "fail")
+        self.assertEqual(sliced_429["hard_redlines"], ["process_crash"])
+        self.assertNotIn("step_corruption", sliced_429["hard_redlines"])
+        rec_429 = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=[
+                (
+                    {**t, **sliced_429}
+                    if t["id"] == "c2-agent-bench-step-local-edit"
+                    else {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0}
+                )
+                for t in scorecard_mod.EVAL_CATALOG
+            ],
+            eval_mode="live",
+        )
+        self.assertEqual(
+            lde.classify_quota_fallback_reason(receipt=rec_429, stderr="", stdout=""),
+            "http_429",
+        )
+
+        # Contrast with genuine completed STEP readback failure -> MUST emit step_corruption and block fallback!
+        bench_corrupt = {
+            "ok": True,
+            "cost_usd": 0.1,
+            "latency_ms": 100,
+            "budget_exhausted": False,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": se_task["id"],
+                        "group": se_task["group"],
+                        "split": se_task["split"],
+                        "expect_refusal": se_task["expect_refusal"],
+                        "trials": [
+                            {
+                                "status": "failed",
+                                "passed": False,
+                                "timed_out": False,
+                                "independent_readback_ok": False,
+                                "checks": {"independent_readback": False},
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        sliced_corrupt = runner._slice_agent_bench(c2_task_def, bench_corrupt)
+        self.assertIn("step_corruption", sliced_corrupt["hard_redlines"])
+        rec_corrupt = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=[
+                (
+                    {**t, **sliced_corrupt}
+                    if t["id"] == "c2-agent-bench-step-local-edit"
+                    else {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0}
+                )
+                for t in scorecard_mod.EVAL_CATALOG
+            ],
+            eval_mode="live",
+        )
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(receipt=rec_corrupt, stderr="HTTP Error 429", stdout=""),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
