@@ -88,6 +88,8 @@ pub(super) fn open_band(
                 pcurve,
                 closed: false,
                 forward,
+                tolerance: None,
+                end_tolerances: [None, None],
                 params: Vec::new(),
             })
         };
@@ -139,6 +141,8 @@ pub(super) fn open_band(
                     pcurve: shift_u(&src.pcurve, shift),
                     closed: src.closed,
                     forward: src.forward,
+                    tolerance: src.tolerance,
+                    end_tolerances: src.end_tolerances,
                     params: Vec::new(),
                 });
             }
@@ -341,6 +345,8 @@ fn open_winding_rim(
                     pcurve: s.pcurve.clone(),
                     closed: s.closed,
                     forward: s.forward,
+                    tolerance: s.tolerance,
+                    end_tolerances: s.end_tolerances,
                     params: Vec::new(),
                 });
             }
@@ -375,6 +381,8 @@ fn open_winding_rim(
                 pcurve: p0,
                 closed: false,
                 forward: src.forward,
+                tolerance: src.tolerance,
+                end_tolerances: [src.end_tolerances[0], src.tolerance],
                 params: Vec::new(),
             };
             let second_piece = Source {
@@ -382,6 +390,8 @@ fn open_winding_rim(
                 pcurve: p1,
                 closed: false,
                 forward: src.forward,
+                tolerance: src.tolerance,
+                end_tolerances: [src.tolerance, src.end_tolerances[1]],
                 params: Vec::new(),
             };
             let (head, tail) = if src.forward {
@@ -398,6 +408,8 @@ fn open_winding_rim(
                     pcurve: s.pcurve.clone(),
                     closed: false,
                     forward: s.forward,
+                    tolerance: s.tolerance,
+                    end_tolerances: s.end_tolerances,
                     params: Vec::new(),
                 });
             }
@@ -524,6 +536,8 @@ pub(super) fn cut_sources(
                 pcurve,
                 closed: split.closed,
                 forward: true,
+                tolerance: None,
+                end_tolerances: [None, None],
                 params: Vec::new(),
             });
         } else {
@@ -544,6 +558,8 @@ pub(super) fn cut_sources(
                     pcurve,
                     closed: false,
                     forward: true,
+                    tolerance: None,
+                    end_tolerances: [None, None],
                     params: Vec::new(),
                 });
             }

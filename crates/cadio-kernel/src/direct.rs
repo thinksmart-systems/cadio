@@ -19,6 +19,8 @@ mod delete;
 mod edge_curves;
 mod evolve;
 pub mod lineage;
+mod round_regen;
+mod round_regen_rims;
 mod rounds;
 mod sphere;
 mod surface;
@@ -27,10 +29,27 @@ mod validation;
 use delete::{
     can_close_via_internal_loops, close_outer_gap, close_via_internal_loops, delete_whole_shell,
 };
-pub(crate) use evolve::{
-    detect_collapsed_faces, evolve_topology_after_surface_edits, prepare_fillet_preserving_edit,
-    reapply_preserved_fillets,
+pub(crate) use evolve::{detect_collapsed_faces, evolve_topology_after_surface_edits};
+pub(crate) use round_regen::{
+    ChamferPolicy, PreservedRound, prepare_round_preserving_edit, reapply_preserved_rounds,
 };
+
+pub(crate) fn prepare_fillet_preserving_edit(
+    body: &Body,
+    edited_faces: &[EntityId],
+    tol: cadio_model::Tolerance,
+) -> Result<(Body, Vec<PreservedRound>), KernelError> {
+    prepare_round_preserving_edit(body, edited_faces, ChamferPolicy::FilletsOnly, tol)
+}
+
+pub(crate) fn reapply_preserved_fillets(
+    original: &Body,
+    cur: Body,
+    preserved: &[PreservedRound],
+    tol: cadio_model::Tolerance,
+) -> Result<(Body, TopologyJournal), KernelError> {
+    reapply_preserved_rounds(original, cur, preserved, tol)
+}
 use surface::{
     check_face_outward_orientation, finite_vector, offset_surface, translate_surface,
     validate_surface,
@@ -79,7 +98,7 @@ pub fn offset_faces_journalled(
         edits.insert(*face_id, (offset_surface, face.sense));
     }
 
-    apply_surface_edits(body, &edits, None)
+    apply_surface_edits(body, &edits, None, Some(distance))
 }
 
 /// Rigidly translate selected faces by `translation`, trimming or extending adjacent
@@ -125,7 +144,7 @@ pub fn move_faces_journalled(
         edits.insert(*face_id, (moved, face.sense));
     }
 
-    apply_surface_edits(body, &edits, Some(translation))
+    apply_surface_edits(body, &edits, Some(translation), None)
 }
 
 /// Replace a face's carrier surface and orientation (`sense`), recomputing neighbor
@@ -153,7 +172,7 @@ pub fn replace_face_journalled(
 
     let mut edits: BTreeMap<EntityId, (SurfaceDef, Sense)> = BTreeMap::new();
     edits.insert(face_id, (surface, sense));
-    let (out, journal) = apply_surface_edits(body, &edits, None)?;
+    let (out, journal) = apply_surface_edits(body, &edits, None, None)?;
     check_face_outward_orientation(body, &out, face_id)?;
     Ok((out, journal))
 }
@@ -322,10 +341,15 @@ fn apply_surface_edits(
     original: &Body,
     edits: &BTreeMap<EntityId, (SurfaceDef, Sense)>,
     rigid_translation: Option<Vector3>,
+    offset_distance: Option<f64>,
 ) -> Result<(Body, TopologyJournal), KernelError> {
     // All support changes need the same temporary sharp intersections.
     let faces: Vec<_> = edits.keys().copied().collect();
-    let (body, preserved) = prepare_fillet_preserving_edit(original, &faces, original.tolerance)?;
+    let policy = ChamferPolicy::FilletsAndChamfers {
+        inward_offset: offset_distance,
+    };
+    let (body, preserved) =
+        prepare_round_preserving_edit(original, &faces, policy, original.tolerance)?;
     let mut out = body.clone();
     out.sweep = None;
 
@@ -359,5 +383,5 @@ fn apply_surface_edits(
         None,
         body.tolerance,
     )?;
-    reapply_preserved_fillets(original, edited, &preserved, original.tolerance)
+    reapply_preserved_rounds(original, edited, &preserved, original.tolerance)
 }

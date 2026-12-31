@@ -1451,12 +1451,22 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         }
         journal.deleted(e);
     }
+    clearance::require_retained_cavities_for_ribbon(
+        body,
+        face_a.id,
+        body.curve(edge.curve),
+        &ribbon_nurbs,
+        &rail_a_curve,
+        &rail_b_curve,
+        law,
+        tolerance.linear(),
+    )?;
     let body_id = sink.builder.id();
     let mut out = Body {
         id: body_id,
         kind: BodyKind::Solid,
         sweep: None,
-        shells: rebuilt_shells(body, occupants)?,
+        shells: shells_after_clearance(body, occupants)?,
         edges: sink.edges,
         vertices: sink.vertices,
         surfaces: sink.surfaces,
@@ -1465,6 +1475,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     };
     wind_outward(&mut out);
     imported_fillet::sync_blend_pcurves(&mut out);
+    grade_blend_tolerance_order(&mut out, &journal);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;

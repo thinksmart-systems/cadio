@@ -764,13 +764,22 @@ pub(super) fn part_ribbon<'a>(
         {
             return Ok((kept, Some(sheet), [false, false]));
         }
-        if !is_seam
-            && !face_has_seam
-            && let Ok(res) =
-                ctx.relimit_face(&split_body, face.id, std::slice::from_ref(split), tolerance)
-            && let Some(kept) = pick_kept_subface(&res)
-        {
-            return Ok((kept, Some(res.sheet), [false, false]));
+        let mut last_relimit_err: Option<String> = None;
+        if !is_seam && !face_has_seam {
+            match ctx.relimit_face(&split_body, face.id, std::slice::from_ref(split), tolerance) {
+                Ok(res) => {
+                    if let Some(kept) = pick_kept_subface(&res) {
+                        return Ok((kept, Some(res.sheet), [false, false]));
+                    }
+                    last_relimit_err = Some(format!(
+                        "pick_kept_subface None (faces={})",
+                        res.face_ids.len()
+                    ));
+                }
+                Err(err) => {
+                    last_relimit_err = Some(format!("direct:{err:?}"));
+                }
+            }
         }
         if !is_seam {
             let mut need_leg = [false, false];
@@ -811,50 +820,39 @@ pub(super) fn part_ribbon<'a>(
                     if let Some(frame) = frame_of(body, face.id) {
                         return inside_face(body, face.id, frame, q, tolerance.linear() * 32.0);
                     }
-                    if point_inside_face_uv(
-                        body,
-                        face,
+                    point_inside_face_uv(body, face, surf, q, tolerance.linear() * 32.0, tolerance)
+                };
+                let make_leg = |k: usize, u_rail: f64| -> Result<Option<crate::face_split::SplitCurve>, KernelError> {
+                    let q_k = rail_curve.point_at(u_rail);
+                    let Some(v_k) = body.vertex(edge.vertices[k]) else {
+                        return Ok(None);
+                    };
+                    let p_vk = v_k.point;
+                    let v_tol = v_k.tolerance.union(face.tolerance).union(tolerance);
+                    let uv_vk = uv_ends[k].unwrap_or_else(|| {
+                        use crate::surface_eval::SurfaceEval;
+                        surf.closest_point(p_vk, dom, tolerance.linear())
+                            .map_or(Point2::new(0.0, 0.0), |pr| Point2::new(pr.u, pr.v))
+                    });
+                    build_setback_leg_split(
                         surf,
-                        q,
-                        tolerance.linear() * 32.0,
+                        dom,
+                        p_vk,
+                        q_k,
+                        uv_vk,
+                        pc.point_at(u_rail),
+                        v_tol,
                         tolerance,
-                    ) {
-                        return true;
-                    }
-                    if face.loops.len() == 1
-                        && let Some(d) = dom
-                        && let Some(pr) = surf.closest_point(q, Some(d), tolerance.linear() * 32.0)
-                        && pr.point.distance(q) <= tolerance.linear() * 64.0
-                    {
-                        let v_in =
-                            pr.v >= d.v0 - tolerance.linear() && pr.v <= d.v1 + tolerance.linear();
-                        let u_in =
-                            pr.u >= d.u0 - tolerance.linear() && pr.u <= d.u1 + tolerance.linear();
-                        return u_in && v_in;
-                    }
-                    false
+                    )
+                    .map(Some)
                 };
                 for (k, u_rail) in [(0usize, 0.0), (1usize, 1.0)] {
                     let q_k = rail_curve.point_at(u_rail);
-                    if dist_to_other_edges(q_k) > tolerance.linear() * 32.0
+                    if dist_to_other_edges(q_k) > tolerance.linear() * 4.0
                         && point_on_face(q_k)
-                        && let Some(p_vk) = body.vertex(edge.vertices[k]).map(|v| v.point)
+                        && let Some(leg) = make_leg(k, u_rail)?
                     {
                         need_leg[k] = true;
-                        let uv_vk = uv_ends[k].unwrap_or_else(|| {
-                            use crate::surface_eval::SurfaceEval;
-                            surf.closest_point(p_vk, dom, tolerance.linear())
-                                .map_or(Point2::new(0.0, 0.0), |pr| Point2::new(pr.u, pr.v))
-                        });
-                        let leg = build_setback_leg_split(
-                            surf,
-                            dom,
-                            p_vk,
-                            q_k,
-                            uv_vk,
-                            pc.point_at(u_rail),
-                            tolerance,
-                        )?;
                         leg_splits.push(leg);
                     }
                 }
@@ -862,8 +860,8 @@ pub(super) fn part_ribbon<'a>(
                     let dist_curve_to_other_edges = |cv: &CurveDef, skip_start: bool| -> f64 {
                         let mut best = f64::INFINITY;
                         let start_i = if skip_start { 2 } else { 0 };
-                        for i in start_i..=16 {
-                            let pt = cv.point_at(i as f64 / 16.0);
+                        for i in start_i..=32 {
+                            let pt = cv.point_at(i as f64 / 32.0);
                             best = best.min(dist_to_other_edges(pt));
                         }
                         best
@@ -872,9 +870,12 @@ pub(super) fn part_ribbon<'a>(
                         > tolerance.linear() * 8.0;
                     let rail_clear =
                         dist_curve_to_other_edges(rail_curve, false) > tolerance.linear() * 8.0;
+                    let rail_inside = [0.1, 0.25, 0.5, 0.75, 0.9]
+                        .into_iter()
+                        .all(|t| point_on_face(rail_curve.point_at(t)));
                     let leg1_clear = dist_curve_to_other_edges(&leg_splits[1].curve_3d, true)
                         > tolerance.linear() * 8.0;
-                    if leg0_clear && rail_clear && leg1_clear {
+                    if leg0_clear && rail_clear && rail_inside && leg1_clear {
                         let mut sheet = split_body.clone();
                         let next_base = first_free_id(&sheet) + 2000;
                         let q0_pt = rail_curve.point_at(0.0);
@@ -983,26 +984,70 @@ pub(super) fn part_ribbon<'a>(
                     {
                         ordered_splits.push(l1);
                     }
-                    if let Ok(res) =
-                        ctx.relimit_face(&split_body, face.id, &ordered_splits, tolerance)
-                        && let Some(kept) = pick_kept_subface(&res)
-                    {
-                        return Ok((kept, Some(res.sheet), need_leg));
+                    match ctx.relimit_face(&split_body, face.id, &ordered_splits, tolerance) {
+                        Ok(res) => {
+                            if let Some(kept) = pick_kept_subface(&res) {
+                                return Ok((kept, Some(res.sheet), need_leg));
+                            }
+                            last_relimit_err = Some(format!(
+                                "legs({need_leg:?}):pick_none(faces={})",
+                                res.face_ids.len()
+                            ));
+                        }
+                        Err(err) => {
+                            if matches!(err, crate::face_split::FaceSplitError::NoOpSplit)
+                                && !(need_leg[0] && need_leg[1])
+                            {
+                                let missing_k = if !need_leg[0] { 0usize } else { 1usize };
+                                let missing_u = if missing_k == 0 { 0.0 } else { 1.0 };
+                                let q_m = rail_curve.point_at(missing_u);
+                                if point_on_face(q_m)
+                                    && let Ok(Some(extra_leg)) = make_leg(missing_k, missing_u)
+                                {
+                                    let mut both_splits = Vec::with_capacity(3);
+                                    if missing_k == 0 {
+                                        both_splits.push(extra_leg);
+                                        both_splits.extend(ordered_splits.iter().cloned());
+                                    } else {
+                                        both_splits.extend(ordered_splits.iter().cloned());
+                                        both_splits.push(extra_leg);
+                                    }
+                                    if let Ok(res2) = ctx.relimit_face(
+                                        &split_body,
+                                        face.id,
+                                        &both_splits,
+                                        tolerance,
+                                    ) && let Some(kept2) = pick_kept_subface(&res2)
+                                    {
+                                        return Ok((kept2, Some(res2.sheet), [true, true]));
+                                    }
+                                }
+                            }
+                            last_relimit_err = Some(format!("legs({need_leg:?}):{err:?}"));
+                        }
                     }
                 }
             }
-            if !need_leg[0]
-                && !need_leg[1]
-                && let Ok(res) =
-                    ctx.relimit_face(&split_body, face.id, std::slice::from_ref(split), tolerance)
-                && let Some(kept) = pick_kept_subface(&res)
-            {
-                return Ok((kept, Some(res.sheet), [false, false]));
+            if !need_leg[0] && !need_leg[1] {
+                match ctx.relimit_face(&split_body, face.id, std::slice::from_ref(split), tolerance)
+                {
+                    Ok(res) => {
+                        if let Some(kept) = pick_kept_subface(&res) {
+                            return Ok((kept, Some(res.sheet), [false, false]));
+                        }
+                        last_relimit_err =
+                            Some(format!("noleg:pick_none(faces={})", res.face_ids.len()));
+                    }
+                    Err(err) => {
+                        last_relimit_err = Some(format!("noleg:{err:?}"));
+                    }
+                }
             }
         }
         if !closed {
+            let detail = last_relimit_err.unwrap_or_else(|| "seam_face".to_owned());
             return Err(refuse(format!(
-                "parting relimit failed on open Face({}) along Edge({})",
+                "parting relimit failed on open Face({}) along Edge({}) [{detail}]",
                 face.id.value(),
                 edge_id.value()
             )));

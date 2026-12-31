@@ -19,13 +19,28 @@ pub(super) fn curved_shell_faces(
         Ok(result) => result,
         Err(open_err) => {
             if !opens_split_carrier(body, open_set) {
+                if let Ok(trimmed) =
+                    trim_offset::shell_with_local_trimming(body, open_set, wall, tolerance)
+                {
+                    return Ok(trimmed);
+                }
                 return Err(open_err);
             }
             // A carrier split into multiple faces (e.g. two sphere or torus patches) cannot keep
             // an open patch on the unoffset carrier while its kept neighbour offsets away:
             // their shared boundary no longer lies on the open carrier. Offset every face by
             // the wall so the kept and open patches still meet along one rim.
-            offset_solid_mapped_with_open(body, -wall, None, tolerance).map_err(|_| open_err)?
+            match offset_solid_mapped_with_open(body, -wall, None, tolerance) {
+                Ok(res) => res,
+                Err(_) => {
+                    if let Ok(trimmed) =
+                        trim_offset::shell_with_local_trimming(body, open_set, wall, tolerance)
+                    {
+                        return Ok(trimmed);
+                    }
+                    return Err(open_err);
+                }
+            }
         }
     };
     let inner_open_set: BTreeSet<EntityId> = open_set
@@ -35,7 +50,19 @@ pub(super) fn curved_shell_faces(
 
     let sewn = match assemble_curved_shell(body, &inner, &map, open_set, &inner_open_set, tolerance)
     {
-        Ok(sewn) => return Ok(sewn),
+        Ok(sewn) => {
+            if crate::tessellate::tessellate(&sewn, tolerance)
+                .is_ok_and(|tris| crate::tessellate::is_closed(&tris))
+            {
+                return Ok(sewn);
+            }
+            if let Ok(trimmed) =
+                trim_offset::shell_with_local_trimming(body, open_set, wall, tolerance)
+            {
+                return Ok(trimmed);
+            }
+            return Ok(sewn);
+        }
         Err(err) => err,
     };
 
@@ -47,6 +74,10 @@ pub(super) fn curved_shell_faces(
             crate::fuse::general_fuse(body, &trim_inner, BooleanOperation::Removal, tolerance)
     {
         return Ok(res.body);
+    }
+
+    if let Ok(trimmed) = trim_offset::shell_with_local_trimming(body, open_set, wall, tolerance) {
+        return Ok(trimmed);
     }
 
     Err(sewn)

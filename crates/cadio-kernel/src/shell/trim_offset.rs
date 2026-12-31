@@ -1,0 +1,1178 @@
+//! Local self-intersection recovery and offset trimming for 2D prism profiles and 3D solids.
+//!
+//! When a solid with thin steps, narrow ribs, shallow ledges, or concave corners is shelled or
+//! offset, adjacent offset faces can intersect locally before the solid collapses globally. This
+//! module provides exact local trimming in two layers:
+//!
+//! 1. [`erode_profile_trimmed`]: exact 2D offset arrangement for concave prism profiles, computing
+//!    the boundary of `{ q in P : dist(q, dP) >= wall }` from shifted edges and reflex corner arcs.
+//! 2. [`shell_with_local_trimming`] and [`outward_offset_with_local_trimming`]: exact 3D wall-slab
+//!    boolean trimming for planar and planar-cylindrical stepped/ribbed solids while continuing to
+//!    refuse curvature collapse and macroscopic wall-through-wall collapse honestly.
+
+use std::collections::BTreeSet;
+
+use cadio_model::{
+    Body, CurveDef, EntityId, Face, Loop, Plane, Point2, Point3, Profile, Segment, Sense,
+    SurfaceDef, Tolerance, Turn, Vector3,
+};
+
+use crate::capability::{BooleanOperation, Capability, Limit};
+use crate::error::KernelError;
+use crate::extrude::extrude_on;
+use crate::fuse::{FuseOptions, Selection, fuse_region, general_fuse};
+use crate::solid_boolean::combine_bodies;
+use crate::tessellate::{is_closed, tessellate};
+use crate::validate::validate;
+
+pub(super) use super::trim_offset_2d::erode_profile_trimmed;
+use super::trim_offset_2d::{
+    clean_ring_2d, dilate_polygon_2d, intersect_lines_2d, ring_self_intersects, signed_area_2d,
+    unit_2d,
+};
+use super::{Adjacency, SolidAssembler, find_face, is_pure_planar};
+
+// -------------------------------------------------------------------------------------------------
+// 1. Exact 3D wall-slab local offset trimming for stepped brackets & ribbed pockets
+// -------------------------------------------------------------------------------------------------
+
+const MAX_LOCAL_TRIM_3D_FACES: usize = 32;
+
+/// Hollow a planar or planar-cylindrical 3D solid by building exact mitered inward wall slabs for
+/// every kept face and subtracting them from an open-extended copy of `body`, cleanly trimming
+/// local offset self-intersections on thin steps, narrow ribs, and concave corners while refusing
+/// curvature collapse and macroscopic wall-through-wall collapse.
+pub(super) fn shell_with_local_trimming(
+    body: &Body,
+    open_set: &BTreeSet<EntityId>,
+    wall: f64,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    validate_trim_candidates(body, open_set, -wall, tolerance)?;
+    let orig_vol = crate::mass::volume(body);
+    let min_vol = tolerance.linear().powi(3).max(1e-9);
+    if !(orig_vol.is_finite() && orig_vol > min_vol) {
+        return Err(KernelError::Degenerate {
+            what: "solid body has non-positive volume",
+        });
+    }
+
+    let adj = Adjacency::build(body);
+    let faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
+    let open_ext = wall;
+
+    // 1. Build the starting cavity solid: `body` extended outward across every open face so open
+    //    pockets punch cleanly through the open boundary without coplanar grazing.
+    let initial_cavity = build_open_extended_stock(body, open_set, open_ext, tolerance)?;
+    let mut cavity_shells: Vec<Body> = split_into_single_shell_bodies(&initial_cavity);
+
+    // 2. Build each kept face's exact inward mitered wall slab(s), merging overlapping slabs that
+    //    lie on the same carrier plane (e.g., split decks on either side of a narrow rib) so they
+    //    carve cleanly in one cut without coplanar grazing, and subtract each slab per shell.
+    let mut planar_groups: Vec<(Point3, Vector3, bool, Vec<Body>)> = Vec::new();
+    let mut other_slabs: Vec<(bool, Body)> = Vec::new();
+    for face in &faces {
+        if open_set.contains(&face.id) {
+            continue;
+        }
+        let Some(surf) = body.surface(face.surface) else {
+            return Err(KernelError::InvalidTopology {
+                check: "missing face surface",
+            });
+        };
+        match surf {
+            SurfaceDef::Plane { origin, normal } => {
+                let (has_concave_ext, slabs) = build_planar_wall_slabs(
+                    body, face, *origin, *normal, open_set, &adj, wall, open_ext, true, tolerance,
+                )?;
+                let outward = normal.normalized().unwrap_or(*normal) * face.sense.sign();
+                let plane_tol = tolerance.linear().max(1e-5) * 10.0;
+                if let Some((_, _, group_ext, group_slabs)) =
+                    planar_groups.iter_mut().find(|(po, pn, _, _)| {
+                        pn.dot(outward) >= 1.0 - 1e-6 && (*origin - *po).dot(*pn).abs() <= plane_tol
+                    })
+                {
+                    *group_ext |= has_concave_ext;
+                    group_slabs.extend(slabs);
+                } else {
+                    planar_groups.push((*origin, outward, has_concave_ext, slabs));
+                }
+            }
+            SurfaceDef::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
+                let slab = build_cylinder_wall_slab(
+                    body, face, *origin, *axis, *radius, open_set, &adj, wall, open_ext, tolerance,
+                )?;
+                other_slabs.push((false, slab));
+            }
+            _ => {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    "3D local offset trimming supports planar and cylindrical faces",
+                ));
+            }
+        }
+    }
+
+    let mut deferred_slabs: Vec<(bool, Body)> = Vec::new();
+    for (_, _, has_ext, group_slabs) in planar_groups {
+        for merged in merge_overlapping_slabs(group_slabs, tolerance) {
+            deferred_slabs.push((has_ext, merged));
+        }
+    }
+    deferred_slabs.extend(other_slabs);
+    // Process concave-extended merged deck slabs first so narrow ribs are severed cleanly into
+    // isolated shells that their own side slabs then delete without touching the base cavity.
+    deferred_slabs.sort_by_key(|(has_ext, _)| !*has_ext);
+
+    for (_, slab) in deferred_slabs {
+        let mut next_shells: Vec<Body> = Vec::new();
+        for shell_body in &cavity_shells {
+            if let Some(updated) = subtract_body_allowing_disjoint(shell_body, &slab, tolerance)? {
+                next_shells.extend(split_into_single_shell_bodies(&updated));
+            }
+        }
+        if next_shells.is_empty() {
+            return Err(KernelError::Degenerate {
+                what: "wall is thicker than the body: local trimming left no cavity",
+            });
+        }
+        cavity_shells = next_shells;
+    }
+
+    let cav_vol: f64 = cavity_shells.iter().map(crate::mass::volume).sum();
+    if !cav_vol.is_finite() || cav_vol <= min_vol {
+        return Err(KernelError::Degenerate {
+            what: "wall is thicker than the body: no cavity remains",
+        });
+    }
+
+    // 3. Assemble closed hollow (`Outer + Void(s)`) when `open_set` is empty and all cavities sit
+    //    strictly inside `body`, otherwise subtract each cavity shell from `body`.
+    let shelled = if open_set.is_empty()
+        && cavity_shells
+            .iter()
+            .all(|cav| super::inner_stays_inside_body(body, cav, &BTreeSet::new(), tolerance))
+    {
+        let mut b = SolidAssembler::new(tolerance);
+        let owner = b.builder.id();
+        b.append_body_shell(body, Some(cadio_model::SolidBoundary::Outer(owner)))?;
+        for cav in &cavity_shells {
+            b.append_body_shell(cav, Some(cadio_model::SolidBoundary::Void(owner)))?;
+        }
+        let mut assembled = b.finish(cadio_model::BodyKind::Solid);
+        crate::pcurve::fill_pcurves(&mut assembled);
+        if validate(&assembled).is_ok()
+            && tessellate(&assembled, tolerance).is_ok_and(|tris| is_closed(&tris))
+        {
+            assembled
+        } else {
+            let mut cur = body.clone();
+            for cav in &cavity_shells {
+                cur = general_fuse(&cur, cav, BooleanOperation::Removal, tolerance)?.body;
+            }
+            cur
+        }
+    } else {
+        let mut cur = body.clone();
+        for cav in &cavity_shells {
+            cur = if is_pure_planar(&cur) && is_pure_planar(cav) {
+                combine_bodies(&cur, cav, BooleanOperation::Removal, tolerance).or_else(|_| {
+                    general_fuse(&cur, cav, BooleanOperation::Removal, tolerance).map(|r| r.body)
+                })?
+            } else {
+                general_fuse(&cur, cav, BooleanOperation::Removal, tolerance)?.body
+            };
+        }
+        cur
+    };
+
+    validate(&shelled).map_err(|e| KernelError::InvalidTopology { check: e.check() })?;
+    let tris = tessellate(&shelled, tolerance)?;
+    if !is_closed(&tris) {
+        return Err(KernelError::InvalidTopology {
+            check: "trimmed shell mesh is not watertight",
+        });
+    }
+    let shell_vol = crate::mass::volume(&shelled);
+    if !shell_vol.is_finite() || shell_vol <= min_vol || shell_vol >= orig_vol - min_vol {
+        return Err(KernelError::Degenerate {
+            what: "wall is thicker than the body: cavity removed no valid material",
+        });
+    }
+    Ok(shelled)
+}
+
+/// Outwardly offset a concave planar 3D solid by `distance > 0`, trimming local groove/slot
+/// self-intersections cleanly via exact complement erosion:
+/// `offset_outward(B, +d) = EnvBox \ ((EnvBox \ B) \ U_i outward_slab(F_i))`.
+pub(super) fn outward_offset_with_local_trimming(
+    body: &Body,
+    distance: f64,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    if !is_pure_planar(body)
+        || !(distance.is_finite() && distance > 0.0)
+        || body.face_count() > MAX_LOCAL_TRIM_3D_FACES
+    {
+        return Err(KernelError::unsupported(
+            Capability::Boolean(BooleanOperation::Removal),
+            "outward local offset trimming requires a bounded planar solid and positive distance",
+        ));
+    }
+    let orig_vol = crate::mass::volume(body);
+    let Some((lo, hi)) = body_aabb(body) else {
+        return Err(KernelError::Degenerate {
+            what: "solid body has no vertices",
+        });
+    };
+    let env_lo = [lo[0] - distance, lo[1] - distance, lo[2] - distance];
+    let env_hi = [hi[0] + distance, hi[1] + distance, hi[2] + distance];
+    let env_plane = Plane::new(
+        Point3::new(
+            0.5 * (env_lo[0] + env_hi[0]),
+            0.5 * (env_lo[1] + env_hi[1]),
+            0.5 * (env_lo[2] + env_hi[2]),
+        ),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let outer_box = extrude_on(
+        &Profile::rectangle(env_hi[0] - env_lo[0], env_hi[1] - env_lo[1]),
+        env_plane,
+        Limit::offset(0.5 * (env_hi[2] - env_lo[2])),
+        Limit::offset(0.5 * (env_hi[2] - env_lo[2])),
+        tolerance,
+    )?;
+
+    // Start with `outer_box` and carve away every face's exact outward mitered wall slab first
+    // (peeling the outer skin down to `body`), then carve away `body` itself. By De Morgan's law
+    // this yields the exact exterior air `outer_box \ (body U U_i slab_i)` without creating a
+    // hollow void shell or doing coplanar slab-to-slab unions.
+    let mut air_shells = vec![outer_box.clone()];
+
+    let adj = Adjacency::build(body);
+    let empty_open = BTreeSet::new();
+    let mut planar_groups: Vec<(Point3, Vector3, Vec<Body>)> = Vec::new();
+    let plane_tol = tolerance.linear().max(1e-5) * 10.0;
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        let Some(SurfaceDef::Plane { origin, normal }) = body.surface(face.surface) else {
+            return Err(KernelError::Degenerate {
+                what: "expected planar face",
+            });
+        };
+        let outward = normal.normalized().unwrap_or(*normal) * face.sense.sign();
+        let (_, slabs) = build_planar_wall_slabs(
+            body,
+            face,
+            *origin,
+            *normal,
+            &empty_open,
+            &adj,
+            distance,
+            0.0,
+            false,
+            tolerance,
+        )?;
+        if let Some((_, _, group_slabs)) = planar_groups.iter_mut().find(|(po, pn, _)| {
+            pn.dot(outward) >= 1.0 - 1e-6 && (*origin - *po).dot(*pn).abs() <= plane_tol
+        }) {
+            group_slabs.extend(slabs);
+        } else {
+            planar_groups.push((*origin, outward, slabs));
+        }
+    }
+
+    let mut slabs: Vec<Body> = Vec::new();
+    let env_pad = (distance * 0.25).max(tolerance.linear() * 100.0);
+    for (_, _, group_slabs) in planar_groups {
+        for slab in merge_overlapping_slabs(group_slabs, tolerance) {
+            slabs.push(expand_slab_on_env_boundary(
+                &slab, env_lo, env_hi, env_pad, tolerance,
+            ));
+        }
+    }
+    // Subtract largest slabs first so outer bounding slabs open the air shell immediately.
+    slabs.sort_by(|a, b| crate::mass::volume(b).total_cmp(&crate::mass::volume(a)));
+
+    for slab in slabs {
+        let mut next_air = Vec::new();
+        for air_shell in &air_shells {
+            if let Some(rem) = subtract_body_allowing_disjoint(air_shell, &slab, tolerance)? {
+                next_air.extend(split_into_single_shell_bodies(&rem));
+            }
+        }
+        air_shells = next_air;
+        if air_shells.is_empty() {
+            break;
+        }
+    }
+    if !air_shells.is_empty() {
+        let mut next_air = Vec::new();
+        for air_shell in &air_shells {
+            if let Some(rem) = subtract_body_allowing_disjoint(air_shell, body, tolerance)? {
+                next_air.extend(split_into_single_shell_bodies(&rem));
+            }
+        }
+        air_shells = next_air;
+    }
+
+    let mut out = outer_box;
+    for rem_air in &air_shells {
+        out =
+            combine_bodies(&out, rem_air, BooleanOperation::Removal, tolerance).or_else(|_| {
+                general_fuse(&out, rem_air, BooleanOperation::Removal, tolerance).map(|r| r.body)
+            })?;
+    }
+
+    validate(&out).map_err(|e| KernelError::InvalidTopology { check: e.check() })?;
+    let tris = tessellate(&out, tolerance)?;
+    if !is_closed(&tris) {
+        return Err(KernelError::InvalidTopology {
+            check: "outward trimmed offset mesh is not watertight",
+        });
+    }
+    let new_vol = crate::mass::volume(&out);
+    if !new_vol.is_finite() || new_vol <= orig_vol + tolerance.linear().powi(3) {
+        return Err(KernelError::Degenerate {
+            what: "outward offset failed to expand solid volume",
+        });
+    }
+    Ok(out)
+}
+
+fn validate_trim_candidates(
+    body: &Body,
+    open_set: &BTreeSet<EntityId>,
+    signed_offset: f64,
+    tolerance: Tolerance,
+) -> Result<(), KernelError> {
+    if body.face_count() > MAX_LOCAL_TRIM_3D_FACES {
+        return Err(KernelError::unsupported(
+            Capability::Boolean(BooleanOperation::Removal),
+            "3D local offset trimming exceeds face complexity budget",
+        ));
+    }
+    let min_r = tolerance.linear().max(1e-6);
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        if open_set.contains(&face.id) {
+            if !matches!(body.surface(face.surface), Some(SurfaceDef::Plane { .. })) {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    "local offset trimming requires planar open faces",
+                ));
+            }
+            continue;
+        }
+        match body.surface(face.surface) {
+            Some(SurfaceDef::Plane { normal, .. }) => {
+                if normal.normalized().is_none() {
+                    return Err(KernelError::Degenerate {
+                        what: "plane normal is zero",
+                    });
+                }
+            }
+            Some(SurfaceDef::Cylinder { radius, .. }) => {
+                let new_r = *radius + face.sense.sign() * signed_offset;
+                if !new_r.is_finite() || new_r <= min_r {
+                    return Err(KernelError::Degenerate {
+                        what: "cylinder offset collapses radius to zero or negative",
+                    });
+                }
+            }
+            _ => {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    "3D local offset trimming supports planar and cylindrical faces",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_open_extended_stock(
+    body: &Body,
+    open_set: &BTreeSet<EntityId>,
+    open_ext: f64,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    if open_set.is_empty() {
+        return Ok(body.clone());
+    }
+    let open_vec: Vec<EntityId> = open_set.iter().copied().collect();
+    if let Ok(shifted) = crate::direct::offset_faces(body, &open_vec, open_ext)
+        && validate(&shifted).is_ok()
+    {
+        return Ok(shifted);
+    }
+    let mut stock = body.clone();
+    let adj = Adjacency::build(body);
+    let empty = BTreeSet::new();
+    for &fid in open_set {
+        let Some(face) = find_face(body, fid) else {
+            continue;
+        };
+        let Some(SurfaceDef::Plane { origin, normal }) = body.surface(face.surface) else {
+            continue;
+        };
+        let (_, cap_slabs) = build_planar_wall_slabs(
+            body, face, *origin, *normal, &empty, &adj, open_ext, 0.0, false, tolerance,
+        )?;
+        for cap_slab in cap_slabs {
+            stock = combine_bodies(&stock, &cap_slab, BooleanOperation::Union, tolerance).or_else(
+                |_| {
+                    general_fuse(&stock, &cap_slab, BooleanOperation::Union, tolerance)
+                        .map(|r| r.body)
+                },
+            )?;
+        }
+    }
+    Ok(stock)
+}
+
+fn expand_slab_on_env_boundary(
+    slab: &Body,
+    env_lo: [f64; 3],
+    env_hi: [f64; 3],
+    pad: f64,
+    tol: Tolerance,
+) -> Body {
+    let eps = tol.linear().max(1e-5) * 20.0;
+    let mut to_push = Vec::new();
+    for face in slab.shells.iter().flat_map(|s| &s.faces) {
+        let Some(SurfaceDef::Plane { origin, normal }) = slab.surface(face.surface) else {
+            continue;
+        };
+        let out = normal.normalized().unwrap_or(*normal) * face.sense.sign();
+        let on_env = (out.x < -0.99 && (origin.x - env_lo[0]).abs() <= eps)
+            || (out.x > 0.99 && (origin.x - env_hi[0]).abs() <= eps)
+            || (out.y < -0.99 && (origin.y - env_lo[1]).abs() <= eps)
+            || (out.y > 0.99 && (origin.y - env_hi[1]).abs() <= eps)
+            || (out.z < -0.99 && (origin.z - env_lo[2]).abs() <= eps)
+            || (out.z > 0.99 && (origin.z - env_hi[2]).abs() <= eps);
+        if on_env {
+            to_push.push(face.id);
+        }
+    }
+    if to_push.is_empty() {
+        return slab.clone();
+    }
+    crate::direct::offset_faces(slab, &to_push, pad).unwrap_or_else(|_| slab.clone())
+}
+
+fn split_into_single_shell_bodies(body: &Body) -> Vec<Body> {
+    let has_void = body
+        .shells
+        .iter()
+        .any(|s| matches!(s.boundary, Some(cadio_model::SolidBoundary::Void(_))));
+    if has_void {
+        return vec![body.clone()];
+    }
+    let non_empty: Vec<&cadio_model::Shell> =
+        body.shells.iter().filter(|s| !s.faces.is_empty()).collect();
+    if non_empty.len() <= 1 {
+        return vec![body.clone()];
+    }
+    non_empty
+        .into_iter()
+        .map(|s| super::extract_shell_subbody(body, s))
+        .collect()
+}
+
+fn merge_overlapping_slabs(slabs: Vec<Body>, tolerance: Tolerance) -> Vec<Body> {
+    if slabs.len() <= 1 {
+        return slabs;
+    }
+    let pad = tolerance.linear() * 4.0;
+    let mut active = slabs;
+    loop {
+        let mut merged_any = false;
+        'outer: for i in 0..active.len() {
+            let Some((a_lo, a_hi)) = body_aabb(&active[i]) else {
+                continue;
+            };
+            for j in (i + 1)..active.len() {
+                let Some((b_lo, b_hi)) = body_aabb(&active[j]) else {
+                    continue;
+                };
+                let disjoint = a_hi[0] + pad < b_lo[0]
+                    || b_hi[0] + pad < a_lo[0]
+                    || a_hi[1] + pad < b_lo[1]
+                    || b_hi[1] + pad < a_lo[1]
+                    || a_hi[2] + pad < b_lo[2]
+                    || b_hi[2] + pad < a_lo[2];
+                if disjoint {
+                    continue;
+                }
+                if let Ok(united) =
+                    combine_bodies(&active[i], &active[j], BooleanOperation::Union, tolerance)
+                        .or_else(|_| {
+                            general_fuse(&active[i], &active[j], BooleanOperation::Union, tolerance)
+                                .map(|r| r.body)
+                        })
+                    && validate(&united).is_ok()
+                {
+                    active.remove(j);
+                    active[i] = united;
+                    merged_any = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !merged_any {
+            break;
+        }
+    }
+    active
+}
+
+fn body_aabb(body: &Body) -> Option<([f64; 3], [f64; 3])> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in &body.vertices {
+        lo[0] = lo[0].min(v.point.x);
+        lo[1] = lo[1].min(v.point.y);
+        lo[2] = lo[2].min(v.point.z);
+        hi[0] = hi[0].max(v.point.x);
+        hi[1] = hi[1].max(v.point.y);
+        hi[2] = hi[2].max(v.point.z);
+    }
+    lo[0].is_finite().then_some((lo, hi))
+}
+
+fn subtract_body_allowing_disjoint(
+    stock: &Body,
+    tool: &Body,
+    tolerance: Tolerance,
+) -> Result<Option<Body>, KernelError> {
+    let pad = tolerance.linear() * 4.0;
+    if let (Some((a_lo, a_hi)), Some((b_lo, b_hi))) = (body_aabb(stock), body_aabb(tool))
+        && (a_hi[0] + pad < b_lo[0]
+            || b_hi[0] + pad < a_lo[0]
+            || a_hi[1] + pad < b_lo[1]
+            || b_hi[1] + pad < a_lo[1]
+            || a_hi[2] + pad < b_lo[2]
+            || b_hi[2] + pad < a_lo[2])
+    {
+        return Ok(Some(stock.clone()));
+    }
+    if is_pure_planar(stock)
+        && is_pure_planar(tool)
+        && let Ok(res) = combine_bodies(stock, tool, BooleanOperation::Removal, tolerance)
+    {
+        return if res.face_count() == 0 || crate::mass::volume(&res) <= tolerance.linear().powi(3) {
+            Ok(None)
+        } else {
+            Ok(Some(res))
+        };
+    }
+    match fuse_region(
+        stock,
+        tool,
+        Selection::Set(BooleanOperation::Removal),
+        FuseOptions::default(),
+        tolerance,
+    )? {
+        Some(res) => {
+            if res.body.face_count() == 0
+                || crate::mass::volume(&res.body) <= tolerance.linear().powi(3)
+            {
+                Ok(None)
+            } else {
+                Ok(Some(res.body))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+/// Build the exact extruded wall slab(s) for a planar face `face`:
+/// - When `inward == true`: extrudes from the face plane inward by `thickness`, extending
+///   in-plane edges across concave neighbors by the exact miter offset `wall * tan(alpha / 2)`
+///   and across open neighbors by `open_ext`.
+/// - When `inward == false`: extrudes outward by `thickness`, extending across convex neighbors
+///   by `thickness * tan(alpha / 2)`.
+#[allow(clippy::too_many_arguments)]
+fn build_planar_wall_slabs(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    normal: Vector3,
+    open_set: &BTreeSet<EntityId>,
+    adj: &Adjacency,
+    thickness: f64,
+    open_ext: f64,
+    inward: bool,
+    tolerance: Tolerance,
+) -> Result<(bool, Vec<Body>), KernelError> {
+    let unit_n = normal.normalized().ok_or(KernelError::Degenerate {
+        what: "plane normal is zero",
+    })?;
+    let outward = unit_n * face.sense.sign();
+    let (right, mut up) = CurveDef::basis(outward);
+    if right.cross(up).dot(outward) < 0.0 {
+        up = up * -1.0;
+    }
+    let outer_loop = face.outer_loop().ok_or(KernelError::Degenerate {
+        what: "planar face has no outer loop",
+    })?;
+
+    // Collect outer-loop edges in guaranteed CCW order (material on the left) with exact per-edge extensions.
+    let (outer_poly, outer_exts, has_concave_ext) = extract_loop_with_extensions(
+        body, face, outer_loop, origin, outward, right, up, open_set, adj, thickness, open_ext,
+        inward, tolerance,
+    )?;
+
+    // Preserve any internal boss loop (concave rim where material protrudes above `face`) eroded
+    // inward by `thickness` so cavities still enter wide bosses while narrow bosses seal cleanly.
+    let mut holes: Vec<Vec<Segment>> = Vec::new();
+    if inward {
+        for (li, loop_) in face.loops.iter().enumerate() {
+            let is_hole = if face.states_holes() {
+                loop_.internal
+            } else {
+                li > 0
+            };
+            if !is_hole {
+                continue;
+            }
+            if let Some(boss_hole) = eroded_internal_boss_hole(
+                body, face, loop_, origin, outward, right, up, adj, thickness, tolerance,
+            ) {
+                holes.push(boss_hole);
+            }
+        }
+    }
+
+    // For outward slabs, overlap `body` inward by a small `eps` so every sequential `Union` has
+    // genuine 3D volumetric overlap instead of zero-thickness coplanar grazing.
+    let overlap = if inward {
+        0.0
+    } else {
+        (thickness * 0.02).min(0.05)
+    };
+    let total_h = thickness + overlap;
+    let half = 0.5 * total_h;
+    let mid_origin = if inward {
+        origin + outward * (-half)
+    } else {
+        origin + outward * (0.5 * (thickness - overlap))
+    };
+    let plane = Plane::new(mid_origin, outward, right);
+    let below = Limit::offset(half);
+    let above = Limit::offset(half);
+
+    if let Ok(expanded_outer) = expand_polygon_per_edge(&outer_poly, &outer_exts, thickness)
+        && let Ok(mut profile) = Profile::polyline(&expanded_outer)
+    {
+        if !holes.is_empty() {
+            profile = profile.with_holes(holes.clone());
+        }
+        if let Ok(body_slab) = extrude_on(&profile, plane, below, above, tolerance) {
+            return Ok((has_concave_ext, vec![body_slab]));
+        }
+    }
+
+    // Exact 2D trimmed outward dilation when asymmetric/notch extensions locally cross (e.g., a
+    // narrow concave groove on a C-shaped side wall).
+    if let Some(dilated) = dilate_polygon_2d(&outer_poly, &outer_exts)
+        && let Ok(mut profile) = Profile::polyline(&dilated)
+    {
+        if !holes.is_empty() {
+            profile = profile.with_holes(holes.clone());
+        }
+        if let Ok(body_slab) = extrude_on(&profile, plane, below, above, tolerance) {
+            return Ok((has_concave_ext, vec![body_slab]));
+        }
+    }
+
+    // Fallback: emit base face prism plus one clean rectangular extension prism per extended edge.
+    let mut slabs = Vec::new();
+    let mut base_profile = Profile::polyline(&outer_poly).map_err(|_| KernelError::Degenerate {
+        what: "base wall slab profile is invalid",
+    })?;
+    if !holes.is_empty() {
+        base_profile = base_profile.with_holes(holes);
+    }
+    slabs.push(extrude_on(&base_profile, plane, below, above, tolerance)?);
+
+    let n = outer_poly.len();
+    for i in 0..n {
+        let ext = outer_exts[i];
+        if ext <= 1e-9 {
+            continue;
+        }
+        let a = outer_poly[i];
+        let b = outer_poly[(i + 1) % n];
+        let Some(dir) = unit_2d(a, b) else {
+            continue;
+        };
+        let out_n = Point2::new(dir.y, -dir.x);
+        let pad_a = outer_exts[(i + n - 1) % n];
+        let pad_b = outer_exts[(i + 1) % n];
+        let a_ext = Point2::new(a.x - dir.x * pad_a, a.y - dir.y * pad_a);
+        let b_ext = Point2::new(b.x + dir.x * pad_b, b.y + dir.y * pad_b);
+        let strip = [
+            a_ext,
+            Point2::new(a_ext.x + out_n.x * ext, a_ext.y + out_n.y * ext),
+            Point2::new(b_ext.x + out_n.x * ext, b_ext.y + out_n.y * ext),
+            b_ext,
+        ];
+        if let Ok(strip_profile) = Profile::polyline(&strip)
+            && let Ok(strip_body) = extrude_on(&strip_profile, plane, below, above, tolerance)
+        {
+            slabs.push(strip_body);
+        }
+    }
+    Ok((has_concave_ext, slabs))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_loop_with_extensions(
+    body: &Body,
+    face: &Face,
+    loop_: &Loop,
+    origin: Point3,
+    outward: Vector3,
+    right: Vector3,
+    up: Vector3,
+    open_set: &BTreeSet<EntityId>,
+    adj: &Adjacency,
+    thickness: f64,
+    open_ext: f64,
+    inward: bool,
+    tolerance: Tolerance,
+) -> Result<(Vec<Point2>, Vec<f64>, bool), KernelError> {
+    let project = |p: Point3| {
+        let d = p - origin;
+        Point2::new(d.dot(right), d.dot(up))
+    };
+    let mut raw_segs: Vec<(Point2, Point2, Point3, Point3, Option<EntityId>)> = Vec::new();
+    for coedge in &loop_.coedges {
+        let edge = body.edge(coedge.edge).ok_or(KernelError::InvalidTopology {
+            check: "missing edge in planar loop",
+        })?;
+        let curve = body.curve(edge.curve).ok_or(KernelError::InvalidTopology {
+            check: "missing curve in planar loop",
+        })?;
+        let neighbor_id = adj
+            .edge_faces
+            .get(&coedge.edge)
+            .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
+            .copied();
+        let forward = coedge.sense == Sense::Forward;
+        match curve {
+            CurveDef::Line { .. } => {
+                let p0 = curve.point_at(if forward { 0.0 } else { 1.0 });
+                let p1 = curve.point_at(if forward { 1.0 } else { 0.0 });
+                let a = project(p0);
+                let b = project(p1);
+                if a.distance(b) > 1e-10 {
+                    raw_segs.push((a, b, p0, p1, neighbor_id));
+                }
+            }
+            CurveDef::Circle { span, .. } => {
+                let steps = ((span.abs() / 0.15).ceil() as usize).clamp(8, 64);
+                for s in 0..steps {
+                    let t0 = s as f64 / steps as f64;
+                    let t1 = (s + 1) as f64 / steps as f64;
+                    let (u0, u1) = if forward {
+                        (t0, t1)
+                    } else {
+                        (1.0 - t0, 1.0 - t1)
+                    };
+                    let p0 = curve.point_at(u0);
+                    let p1 = curve.point_at(u1);
+                    let a = project(p0);
+                    let b = project(p1);
+                    if a.distance(b) > 1e-10 {
+                        raw_segs.push((a, b, p0, p1, neighbor_id));
+                    }
+                }
+            }
+            _ => {
+                return Err(KernelError::unsupported(
+                    Capability::Boolean(BooleanOperation::Removal),
+                    "planar slab trimming requires line or arc edges",
+                ));
+            }
+        }
+    }
+    if raw_segs.len() < 3 {
+        return Err(KernelError::Degenerate {
+            what: "planar loop has fewer than 3 edges",
+        });
+    }
+    let raw_poly: Vec<Point2> = raw_segs.iter().map(|s| s.0).collect();
+    if signed_area_2d(&raw_poly) < 0.0 {
+        raw_segs.reverse();
+        for seg in &mut raw_segs {
+            std::mem::swap(&mut seg.0, &mut seg.1);
+            std::mem::swap(&mut seg.2, &mut seg.3);
+        }
+    }
+    let _ = tolerance;
+    let poly: Vec<Point2> = raw_segs.iter().map(|s| s.0).collect();
+    let mut has_concave_ext = false;
+    let exts: Vec<f64> = raw_segs
+        .iter()
+        .map(|s| {
+            let (ext, is_concave) = edge_extension_distance(
+                body, face.id, s.4, outward, s.2, s.3, open_set, thickness, open_ext, inward,
+            );
+            has_concave_ext |= is_concave;
+            ext
+        })
+        .collect();
+    Ok((poly, exts, has_concave_ext))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_extension_distance(
+    body: &Body,
+    face_id: EntityId,
+    neighbor_id: Option<EntityId>,
+    face_outward: Vector3,
+    p0: Point3,
+    p1: Point3,
+    open_set: &BTreeSet<EntityId>,
+    thickness: f64,
+    open_ext: f64,
+    inward: bool,
+) -> (f64, bool) {
+    let Some(nid) = neighbor_id else {
+        return (0.0, false);
+    };
+    if inward && open_set.contains(&nid) {
+        return (open_ext, false);
+    }
+    let Some(nface) = find_face(body, nid) else {
+        return (0.0, false);
+    };
+    let Some(nsurf) = body.surface(nface.surface) else {
+        return (0.0, false);
+    };
+    let mid = p0.midpoint(p1);
+    let n_other = super::surface_normal_at(nsurf, nface.sense, mid);
+    let Some(n_other) = n_other.normalized() else {
+        return (0.0, false);
+    };
+    let Some(edge_dir) = (p1 - p0).normalized() else {
+        return (0.0, false);
+    };
+    // Outward-from-face vector lying in `face`'s plane (for CCW winding around `face_outward`).
+    let out_in_plane = edge_dir.cross(face_outward);
+    let side = out_in_plane.dot(n_other);
+    let want_miter = if inward { side < -1e-6 } else { side > 1e-6 };
+    if !want_miter {
+        if !inward && side < -1e-6 {
+            // Extend outward slab slightly across concave edges into the interior of `body`
+            // so complement subtraction never grazes coplanar concave floor/wall faces.
+            return ((thickness * 0.02).min(0.05), false);
+        }
+        return (0.0, false);
+    }
+    let cos_a = face_outward.dot(n_other).clamp(-1.0, 1.0);
+    // At a 90° inward concave corner, both incident faces cover the exact same miter square
+    // (`wall x wall`). Assigning the miter square to only one face (`face_id < nid`) eliminates
+    // redundant coplanar-grazing subtractions while covering the exact same corner volume.
+    if inward && cos_a.abs() <= 1e-4 && face_id > nid {
+        return (0.0, false);
+    }
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    if sin_a <= 1e-6 {
+        return (thickness, inward);
+    }
+    let ext = (thickness * (1.0 - cos_a) / sin_a).clamp(0.0, thickness * 4.0);
+    (ext, inward)
+}
+
+fn expand_polygon_per_edge(
+    poly: &[Point2],
+    exts: &[f64],
+    thickness: f64,
+) -> Result<Vec<Point2>, KernelError> {
+    let n = poly.len();
+    if n < 3 || exts.len() != n {
+        return Err(KernelError::Degenerate {
+            what: "mismatched polygon and extension counts",
+        });
+    }
+    if exts.iter().all(|&e| e.abs() <= 1e-12) {
+        return Ok(poly.to_vec());
+    }
+    let mut lines: Vec<(Point2, Point2)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let dir = unit_2d(a, b).ok_or(KernelError::Degenerate {
+            what: "zero-length edge in planar slab",
+        })?;
+        // Outward normal for CCW polygon is `(dir.y, -dir.x)`.
+        let out_n = Point2::new(dir.y, -dir.x);
+        let d = exts[i];
+        lines.push((Point2::new(a.x + out_n.x * d, a.y + out_n.y * d), dir));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let p = intersect_lines_2d(lines[prev].0, lines[prev].1, lines[i].0, lines[i].1)
+            .unwrap_or(lines[i].0);
+        if out
+            .last()
+            .is_none_or(|last: &Point2| last.distance(p) > 1e-9)
+        {
+            out.push(p);
+        }
+    }
+    let cleaned = clean_ring_2d(&out);
+    if cleaned.len() >= 3 && signed_area_2d(&cleaned) > 1e-12 && !ring_self_intersects(&cleaned) {
+        return Ok(cleaned);
+    }
+    // If asymmetric extensions locally folded a concave step inside `face`, fall back to uniform
+    // conservative expansion of `face`'s outer bbox on concave directions via simple clipping.
+    let _ = thickness;
+    Err(KernelError::Degenerate {
+        what: "expanded wall slab self-intersected",
+    })
+}
+
+/// If `loop_` is an internal boss loop (concave edges protruding outward from `face`), return
+/// an inward-eroded hole loop (CW in `face`'s basis) so the slab leaves an opening into the boss.
+#[allow(clippy::too_many_arguments)]
+fn eroded_internal_boss_hole(
+    body: &Body,
+    face: &Face,
+    loop_: &Loop,
+    origin: Point3,
+    outward: Vector3,
+    right: Vector3,
+    up: Vector3,
+    adj: &Adjacency,
+    wall: f64,
+    tolerance: Tolerance,
+) -> Option<Vec<Segment>> {
+    // Check whether all neighbors across `loop_` protrude outward (boss, not hole/pocket).
+    let mut is_boss = false;
+    let mut single_cyl: Option<(Point3, Vector3, f64)> = None;
+    for coedge in &loop_.coedges {
+        let nid = adj
+            .edge_faces
+            .get(&coedge.edge)
+            .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
+            .copied()?;
+        let nface = find_face(body, nid)?;
+        let nsurf = body.surface(nface.surface)?;
+        let edge = body.edge(coedge.edge)?;
+        let curve = body.curve(edge.curve)?;
+        // Check a point slightly inside the neighbor face: for a boss it lies above `face` (+outward).
+        let mid = curve.point_at(0.5);
+        let has_above = nface.loops.iter().flat_map(|l| &l.coedges).any(|c| {
+            body.edge(c.edge).is_some_and(|e| {
+                e.vertices.iter().any(|&v| {
+                    body.vertex(v).is_some_and(|vp| {
+                        (vp.point - origin).dot(outward) > tolerance.linear() * 10.0
+                    })
+                })
+            })
+        });
+        if !has_above {
+            return None;
+        }
+        is_boss = true;
+        if let SurfaceDef::Cylinder {
+            origin: co,
+            axis,
+            radius,
+        } = *nsurf
+            && nface.sense == Sense::Forward
+            && loop_.coedges.len() == 1
+        {
+            let _ = mid;
+            single_cyl = Some((co, axis, radius));
+        }
+    }
+    if !is_boss {
+        return None;
+    }
+    if let Some((co, _axis, radius)) = single_cyl {
+        let inner_r = radius - wall;
+        if inner_r <= tolerance.linear() * 10.0 {
+            return None;
+        }
+        let d = co - origin;
+        let cx = d.dot(right);
+        let cy = d.dot(up);
+        let start = Point2::new(cx + inner_r, cy);
+        return Some(vec![Segment::Arc {
+            centre: Point2::new(cx, cy),
+            radius: inner_r,
+            from: start,
+            to: start,
+            turn: Turn::Cw,
+        }]);
+    }
+    // General planar boss loop: collect 2D polygon and erode inward by `wall`.
+    let project = |p: Point3| {
+        let d = p - origin;
+        Point2::new(d.dot(right), d.dot(up))
+    };
+    let mut pts = Vec::new();
+    for coedge in &loop_.coedges {
+        let edge = body.edge(coedge.edge)?;
+        let curve = body.curve(edge.curve)?;
+        let p = curve.point_at(if coedge.sense == Sense::Forward {
+            0.0
+        } else {
+            1.0
+        });
+        pts.push(project(p));
+    }
+    let sagitta = (wall * 1e-3).max(tolerance.linear());
+    let mut eroded = erode_profile_trimmed(&pts, wall, sagitta)?
+        .into_iter()
+        .next()?;
+    // Hole loops in `Profile::with_holes` run CW (negative signed area).
+    if signed_area_2d(&eroded) > 0.0 {
+        eroded.reverse();
+    }
+    let segs: Vec<Segment> = (0..eroded.len())
+        .map(|i| Segment::Line {
+            from: eroded[i],
+            to: eroded[(i + 1) % eroded.len()],
+        })
+        .collect();
+    Some(segs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cylinder_wall_slab(
+    body: &Body,
+    face: &Face,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+    open_set: &BTreeSet<EntityId>,
+    adj: &Adjacency,
+    wall: f64,
+    open_ext: f64,
+    tolerance: Tolerance,
+) -> Result<Body, KernelError> {
+    let ax = axis.normalized().ok_or(KernelError::Degenerate {
+        what: "zero cylinder axis",
+    })?;
+    let mut z_min = f64::INFINITY;
+    let mut z_max = f64::NEG_INFINITY;
+    let mut ext_lo = 0.0_f64;
+    let mut ext_hi = 0.0_f64;
+
+    for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
+        let Some(edge) = body.edge(coedge.edge) else {
+            continue;
+        };
+        let Some(curve) = body.curve(edge.curve) else {
+            continue;
+        };
+        for step in 0..=4 {
+            let z = (curve.point_at(step as f64 / 4.0) - origin).dot(ax);
+            z_min = z_min.min(z);
+            z_max = z_max.max(z);
+        }
+    }
+    if !(z_min.is_finite() && z_max.is_finite()) || z_max - z_min <= tolerance.linear() {
+        return Err(KernelError::Degenerate {
+            what: "cylindrical face has zero axial span",
+        });
+    }
+    for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
+        let Some(edge) = body.edge(coedge.edge) else {
+            continue;
+        };
+        let Some(curve) = body.curve(edge.curve) else {
+            continue;
+        };
+        let z_mid = (curve.point_at(0.5) - origin).dot(ax);
+        let at_lo = (z_mid - z_min).abs() <= tolerance.linear() * 16.0;
+        let at_hi = (z_mid - z_max).abs() <= tolerance.linear() * 16.0;
+        if !at_lo && !at_hi {
+            continue;
+        }
+        let neighbor = adj
+            .edge_faces
+            .get(&coedge.edge)
+            .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
+            .copied();
+        if let Some(nid) = neighbor {
+            let extra = if open_set.contains(&nid) {
+                open_ext
+            } else {
+                // Extend slightly at concave rims where material continues axially.
+                let is_concave = find_face(body, nid)
+                    .and_then(|nf| body.surface(nf.surface).map(|ns| (nf, ns)))
+                    .is_some_and(|(nf, ns)| {
+                        let nn = super::surface_normal_at(ns, nf.sense, curve.point_at(0.5));
+                        if at_lo {
+                            nn.dot(ax) > 0.5
+                        } else {
+                            nn.dot(ax) < -0.5
+                        }
+                    });
+                if is_concave { wall } else { 0.0 }
+            };
+            if at_lo {
+                ext_lo = ext_lo.max(extra);
+            }
+            if at_hi {
+                ext_hi = ext_hi.max(extra);
+            }
+        }
+    }
+
+    let z0 = z_min - ext_lo;
+    let z1 = z_max + ext_hi;
+    let z_mid = 0.5 * (z0 + z1);
+    let half = 0.5 * (z1 - z0);
+    let (right, _) = CurveDef::basis(ax);
+    let plane = Plane::new(origin + ax * z_mid, ax, right);
+
+    if face.sense == Sense::Reversed {
+        // Internal bore: solid cylinder of radius `radius + wall`.
+        let profile = Profile::circle(radius + wall);
+        extrude_on(
+            &profile,
+            plane,
+            Limit::offset(half),
+            Limit::offset(half),
+            tolerance,
+        )
+    } else {
+        // External cylindrical boss: hollow tube `[radius - wall, radius]`.
+        let inner_r = radius - wall;
+        if inner_r <= tolerance.linear() * 10.0 {
+            return Err(KernelError::Degenerate {
+                what: "cylinder offset collapses radius to zero or negative",
+            });
+        }
+        let outer_r = radius + (wall * 0.1).min(0.1);
+        let start = Point2::new(inner_r, 0.0);
+        let hole = vec![Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            radius: inner_r,
+            from: start,
+            to: start,
+            turn: Turn::Cw,
+        }];
+        let profile = Profile::circle(outer_r).with_holes(vec![hole]);
+        extrude_on(
+            &profile,
+            plane,
+            Limit::offset(half),
+            Limit::offset(half),
+            tolerance,
+        )
+    }
+}

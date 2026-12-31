@@ -804,29 +804,14 @@ fn blend(
     ruled(body, &index, &plans, shape, stated)
 }
 
-/// A tolerance every new entity may state: the caller's, widened to every tolerance the body
-/// already states so the order `tol(vertex) >= tol(edge) >= tol(face)` holds against the faces a
-/// blend keeps.
+/// A tolerance every new entity may state: the caller's and the body's own modeling tolerance,
+/// without letting an unrelated coarse face elsewhere in an imported solid loosen the whole
+/// operation. Local `tol(vertex) >= tol(edge) >= tol(face)` ordering on touched entities is
+/// enforced separately by [`grade_blend_tolerance_order`].
 fn stated(body: &Body, tolerance: Tolerance) -> Tolerance {
     let mut linear = tolerance.linear().max(body.tolerance.linear());
     let mut angular = tolerance.angular().max(body.tolerance.angular());
     let mut resolution = tolerance.resolution().max(body.tolerance.resolution());
-    let mut take = |other: Tolerance| {
-        linear = linear.max(other.linear());
-        angular = angular.max(other.angular());
-        resolution = resolution.max(other.resolution());
-    };
-    for vertex in &body.vertices {
-        take(vertex.tolerance);
-    }
-    for edge in &body.edges {
-        take(edge.tolerance);
-    }
-    for shell in &body.shells {
-        for face in &shell.faces {
-            take(face.tolerance);
-        }
-    }
     if !linear.is_finite() || linear <= 0.0 {
         linear = 1e-7;
     }
@@ -837,6 +822,74 @@ fn stated(body: &Body, tolerance: Tolerance) -> Tolerance {
         resolution = 1e-4;
     }
     Tolerance::stated(linear, angular, resolution).unwrap_or(tolerance)
+}
+
+/// Locally enforce `tol(vertex) >= tol(edge) >= tol(face)` on entities created or reconnected by
+/// a blend without altering `Body::tolerance` or untouched faces elsewhere in the solid.
+pub(super) fn grade_blend_tolerance_order(body: &mut Body, journal: &TopologyJournal) {
+    let created: BTreeSet<u64> = journal
+        .changes()
+        .iter()
+        .filter_map(|change| match change {
+            TopologyChange::Created { id } => Some(id.value()),
+            _ => None,
+        })
+        .collect();
+    if created.is_empty() {
+        return;
+    }
+    let touched_edges: BTreeSet<u64> = body
+        .edges
+        .iter()
+        .filter(|edge| {
+            created.contains(&edge.id.value())
+                || edge.vertices.iter().any(|v| created.contains(&v.value()))
+        })
+        .map(|edge| edge.id.value())
+        .collect();
+    let mut edge_min: BTreeMap<u64, f64> = BTreeMap::new();
+    for shell in &body.shells {
+        for face in &shell.faces {
+            let face_created = created.contains(&face.id.value());
+            let f_lin = face.tolerance.linear();
+            for coedge in face.loops.iter().flat_map(|l| &l.coedges) {
+                let eid = coedge.edge.value();
+                if face_created || touched_edges.contains(&eid) {
+                    edge_min
+                        .entry(eid)
+                        .and_modify(|cur| *cur = cur.max(f_lin))
+                        .or_insert(f_lin);
+                }
+            }
+        }
+    }
+    let mut vert_min: BTreeMap<u64, f64> = BTreeMap::new();
+    for edge in &mut body.edges {
+        let eid = edge.id.value();
+        let mut raised = false;
+        if let Some(&need) = edge_min.get(&eid)
+            && need > edge.tolerance.linear()
+        {
+            edge.tolerance.widen_linear(need);
+            raised = true;
+        }
+        let e_lin = edge.tolerance.linear();
+        if raised || touched_edges.contains(&eid) {
+            for vid in edge.vertices {
+                vert_min
+                    .entry(vid.value())
+                    .and_modify(|cur| *cur = cur.max(e_lin))
+                    .or_insert(e_lin);
+            }
+        }
+    }
+    for vertex in &mut body.vertices {
+        if let Some(&need) = vert_min.get(&vertex.id.value())
+            && need > vertex.tolerance.linear()
+        {
+            vertex.tolerance.widen_linear(need);
+        }
+    }
 }
 
 fn refuse(reason: impl Into<std::borrow::Cow<'static, str>>) -> KernelError {

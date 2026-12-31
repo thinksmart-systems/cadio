@@ -131,3 +131,129 @@ pub(super) fn require_retained_cavities(
     }
     Ok(())
 }
+
+/// Certify that every secondary shell (such as an internal `SolidBoundary::Void` cavity) lies
+/// strictly outside the expanded bounding box of a single-edge rolling-ball blend ribbon on an
+/// outer shell.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn require_retained_cavities_for_ribbon(
+    body: &Body,
+    support_face: EntityId,
+    spine_curve: Option<&CurveDef>,
+    ribbon_nurbs: &NurbsSurface,
+    rail_a: &CurveDef,
+    rail_b: &CurveDef,
+    law: &RadiusLaw,
+    tol: f64,
+) -> Result<(), KernelError> {
+    if !needs_proof(body) {
+        return Ok(());
+    }
+    let on_support = |s: &Shell| s.faces.iter().any(|f| f.id == support_face);
+    let Some(support) = body.shells.iter().find(|s| on_support(s)) else {
+        return Err(refuse("missing blend shell"));
+    };
+    if matches!(support.boundary, Some(SolidBoundary::Void(_))) {
+        return Err(refuse("cannot certify a cavity-side blend"));
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut include_pt = |p: Point3| {
+        lo[0] = lo[0].min(p.x);
+        lo[1] = lo[1].min(p.y);
+        lo[2] = lo[2].min(p.z);
+        hi[0] = hi[0].max(p.x);
+        hi[1] = hi[1].max(p.y);
+        hi[2] = hi[2].max(p.z);
+    };
+    for row in &ribbon_nurbs.control {
+        for &pt in row {
+            include_pt(pt);
+        }
+    }
+    let mut include_curve = |cv: &CurveDef| match cv {
+        CurveDef::Line { .. } => {
+            include_pt(cv.point_at(0.0));
+            include_pt(cv.point_at(1.0));
+        }
+        CurveDef::Nurbs(nc) => {
+            for &pt in &nc.control {
+                include_pt(pt);
+            }
+        }
+        CurveDef::Circle { centre, radius, .. } => {
+            include_pt(Point3::new(
+                centre.x - radius,
+                centre.y - radius,
+                centre.z - radius,
+            ));
+            include_pt(Point3::new(
+                centre.x + radius,
+                centre.y + radius,
+                centre.z + radius,
+            ));
+        }
+        CurveDef::Ellipse {
+            centre,
+            major,
+            minor,
+            ..
+        } => {
+            let r = major.max(*minor);
+            include_pt(Point3::new(centre.x - r, centre.y - r, centre.z - r));
+            include_pt(Point3::new(centre.x + r, centre.y + r, centre.z + r));
+        }
+        _ => {
+            for step in 0..=32 {
+                include_pt(cv.point_at(step as f64 / 32.0));
+            }
+        }
+    };
+    if let Some(cv) = spine_curve {
+        include_curve(cv);
+    }
+    include_curve(rail_a);
+    include_curve(rail_b);
+    if !lo.iter().all(|v| v.is_finite()) || !hi.iter().all(|v| v.is_finite()) {
+        return Err(refuse("cannot certify cavity clearance for this blend"));
+    }
+    let max_radius = (0..=16)
+        .map(|k| law.eval(k as f64 / 16.0))
+        .fold(law.representative(), f64::max);
+    let margin = max_radius.abs() + tol * 16.0;
+    for a in 0..3 {
+        lo[a] -= margin;
+        hi[a] += margin;
+    }
+    let axes = [
+        (0usize, Vector3::new(1.0, 0.0, 0.0)),
+        (1usize, Vector3::new(0.0, 1.0, 0.0)),
+        (2usize, Vector3::new(0.0, 0.0, 1.0)),
+    ];
+    let coord = |p: Point3, a: usize| match a {
+        0 => p.x,
+        1 => p.y,
+        _ => p.z,
+    };
+    for shell in body.shells.iter().filter(|s| !on_support(s)) {
+        let separated = axes.iter().any(|&(a, dir)| {
+            shell_clears(
+                body,
+                shell,
+                dir,
+                |_| false,
+                |pts, _, axial_pad| pts.iter().all(|&pt| coord(pt, a) + axial_pad < lo[a] - tol),
+            ) || shell_clears(
+                body,
+                shell,
+                dir,
+                |_| false,
+                |pts, _, axial_pad| pts.iter().all(|&pt| coord(pt, a) - axial_pad > hi[a] + tol),
+            )
+        });
+        if !separated {
+            return Err(refuse("cannot certify cavity clearance for this blend"));
+        }
+    }
+    Ok(())
+}

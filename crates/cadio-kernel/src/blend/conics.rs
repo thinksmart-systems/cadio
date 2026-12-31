@@ -605,6 +605,7 @@ pub(super) fn sphere_plane_rim(
     };
     wind_outward(&mut out);
     crate::pcurve::fill_pcurves(&mut out);
+    grade_blend_tolerance_order(&mut out, &journal);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;
@@ -1098,6 +1099,7 @@ pub(super) fn ellipse_rim(
     };
     wind_outward(&mut out);
     crate::pcurve::fill_pcurves(&mut out);
+    grade_blend_tolerance_order(&mut out, &journal);
     crate::validate::validate(&out).map_err(|error| KernelError::InvalidTopology {
         check: error.check(),
     })?;

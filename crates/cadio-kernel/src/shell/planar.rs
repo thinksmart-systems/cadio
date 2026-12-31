@@ -79,8 +79,14 @@ pub(super) fn shell_planar_faces(
         return Ok(sewn);
     }
 
-    // General 3D concave planar solid: offset all faces (closed by -wall, open by +wall) and subtract.
-    concave_planar_shell(body, open_set, wall, tolerance)
+    // General 3D concave planar solid: offset all faces (closed by -wall, open by +wall) and subtract,
+    // recovering from local offset self-intersections on thin steps, narrow ribs, and concave corners.
+    match concave_planar_shell(body, open_set, wall, tolerance) {
+        Ok(shelled) => Ok(shelled),
+        Err(err) => {
+            trim_offset::shell_with_local_trimming(body, open_set, wall, tolerance).map_err(|_| err)
+        }
+    }
 }
 
 /// Concave 3D planar solid shelling by offsetting closed faces inward and open faces outward,
@@ -449,22 +455,11 @@ fn profile_hollow_any_plane(
         Err(reason) => return Some(Err(refuse(reason))),
     };
     let sagitta = (wall * 1e-3).max(tolerance.linear());
-    let Some(eroded) = erode_profile(&points, wall, sagitta) else {
-        return Some(Err(refuse(
-            "the wall is thicker than the body somewhere: the profile moved in by the wall crosses \
-             itself, so no hollow is left"
-                .to_owned(),
-        )));
-    };
-    let profile = match Profile::polyline(&eroded) {
-        Ok(profile) => profile,
-        Err(error) => {
-            return Some(Err(refuse(format!(
-                "the wall is thicker than the body somewhere: the profile moved in by the wall \
-                 does not bound a region ({error:?})"
-            ))));
-        }
-    };
+    let raw_profile = erode_profile(&points, wall, sagitta).and_then(|eroded| {
+        Profile::polyline(&eroded)
+            .ok()
+            .filter(|_| !profile_has_local_collapse(&points, &eroded, wall, sagitta))
+    });
     let low = if open_set.contains(&caps[0].2) {
         bottom - wall
     } else {
@@ -486,22 +481,97 @@ fn profile_hollow_any_plane(
     let plane_origin = Point3::new(ax_mid.x, ax_mid.y, ax_mid.z);
     let plane = cadio_model::Plane::new(plane_origin, ax, right);
     let half = (high - low) * 0.5;
-    let inner = match crate::extrude::extrude_on(
-        &profile,
-        plane,
-        crate::Limit::offset(half),
-        crate::Limit::offset(half),
-        tolerance,
-    ) {
-        Ok(inner) => inner,
-        Err(error) => return Some(Err(error)),
+    if let Some(profile) = raw_profile {
+        let inner = match crate::extrude::extrude_on(
+            &profile,
+            plane,
+            crate::Limit::offset(half),
+            crate::Limit::offset(half),
+            tolerance,
+        ) {
+            Ok(inner) => inner,
+            Err(error) => return Some(Err(error)),
+        };
+        return Some(combine_bodies(
+            body,
+            &inner,
+            BooleanOperation::Removal,
+            tolerance,
+        ));
+    }
+    let Some(trimmed_loops) = trim_offset::erode_profile_trimmed(&points, wall, sagitta) else {
+        return Some(Err(refuse(
+            "the wall is thicker than the body somewhere: the profile moved in by the wall crosses \
+             itself, so no hollow is left"
+                .to_owned(),
+        )));
     };
-    Some(combine_bodies(
-        body,
-        &inner,
-        BooleanOperation::Removal,
-        tolerance,
-    ))
+    let mut current = body.clone();
+    for loop_pts in trimmed_loops {
+        let profile = match Profile::polyline(&loop_pts) {
+            Ok(profile) => profile,
+            Err(error) => {
+                return Some(Err(refuse(format!(
+                    "the wall is thicker than the body somewhere: the profile moved in by the \
+                     wall does not bound a region ({error:?})"
+                ))));
+            }
+        };
+        let inner = match crate::extrude::extrude_on(
+            &profile,
+            plane,
+            crate::Limit::offset(half),
+            crate::Limit::offset(half),
+            tolerance,
+        ) {
+            Ok(inner) => inner,
+            Err(error) => return Some(Err(error)),
+        };
+        current = match combine_bodies(&current, &inner, BooleanOperation::Removal, tolerance) {
+            Ok(next) => next,
+            Err(error) => return Some(Err(error)),
+        };
+    }
+    Some(Ok(current))
+}
+
+fn profile_has_local_collapse(
+    original: &[Point2],
+    eroded: &[Point2],
+    wall: f64,
+    sagitta: f64,
+) -> bool {
+    if signed_area(eroded) <= 1e-6 * wall * wall {
+        return true;
+    }
+    let tol = (sagitta * 2.5).max(1e-6);
+    let n = eroded.len();
+    for i in 0..n {
+        let a = eroded[i];
+        let b = eroded[(i + 1) % n];
+        let mid = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        // Any offset chord midpoint closer than `wall` to the original boundary signals local
+        // self-intersection (thin rib / narrow step) that must be trimmed by `erode_profile_trimmed`.
+        let mut best = f64::INFINITY;
+        for j in 0..original.len() {
+            let p0 = original[j];
+            let p1 = original[(j + 1) % original.len()];
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let len2 = dx * dx + dy * dy;
+            let d = if len2 <= 1e-24 {
+                mid.distance(p0)
+            } else {
+                let t = (((mid.x - p0.x) * dx + (mid.y - p0.y) * dy) / len2).clamp(0.0, 1.0);
+                mid.distance(Point2::new(p0.x + dx * t, p0.y + dy * t))
+            };
+            best = best.min(d);
+        }
+        if best + tol < wall {
+            return true;
+        }
+    }
+    false
 }
 
 /// The cap's loop as a 2D polygon in `(right, up)`, arcs walked in chords.

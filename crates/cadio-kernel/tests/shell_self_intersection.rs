@@ -1,0 +1,346 @@
+//! Local offset-face self-intersection trimming & recovery for 3D `shell()` and `offset_solid()`.
+//!
+//! Verifies that thin steps, narrow ribs, concave corners, ribbed pockets, and planar-cylindrical
+//! stepped brackets trim local offset self-intersections cleanly to exact analytical volumes and
+//! watertight meshes, while honestly refusing curvature collapse and macroscopic wall-through-wall
+//! collapse.
+
+#![allow(clippy::expect_used, reason = "integration test assertions")]
+
+use std::f64::consts::PI;
+
+use cadio_kernel::blend::fillet_edges;
+use cadio_kernel::capability::{BooleanOperation, Limit};
+use cadio_kernel::extrude::{extrude, extrude_on};
+use cadio_kernel::shell::{offset_solid, shell, shell_faces};
+use cadio_kernel::solid_boolean::combine_bodies;
+use cadio_kernel::validate::validate;
+use cadio_kernel::{is_closed, mass, tessellate};
+use cadio_model::commands::ShellParams;
+use cadio_model::{
+    Body, EntityId, Plane, Point2, Point3, Profile, Sense, SurfaceDef, Tolerance, Vector3,
+};
+
+fn box_from_bounds(x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) -> Body {
+    let plane = Plane::new(
+        Point3::new(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    extrude_on(
+        &Profile::rectangle(x1 - x0, y1 - y0),
+        plane,
+        Limit::offset(0.5 * (z1 - z0)),
+        Limit::offset(0.5 * (z1 - z0)),
+        Tolerance::default(),
+    )
+    .expect("box")
+}
+
+fn find_plane_face_at(body: &Body, normal: Vector3, point: Point3) -> EntityId {
+    let target = normal.normalized().expect("unit normal");
+    for shell in &body.shells {
+        for face in &shell.faces {
+            if let Some(SurfaceDef::Plane { origin, normal: n }) = body.surface(face.surface) {
+                let n = n.normalized().expect("unit plane normal");
+                let outward = if face.sense == Sense::Forward {
+                    n
+                } else {
+                    n * -1.0
+                };
+                if outward.dot(target) > 0.99 && (point - *origin).dot(outward).abs() < 1e-3 {
+                    return face.id;
+                }
+            }
+        }
+    }
+    panic!("no plane face matching normal {normal:?} at {point:?}");
+}
+
+fn assert_watertight_and_volume(body: &Body, expected_vol: f64, tol: f64, label: &str) {
+    assert_eq!(validate(body), Ok(()), "{label}: validate failed");
+    let vol = mass::volume(body);
+    assert!(
+        (vol - expected_vol).abs() <= tol,
+        "{label}: expected volume {expected_vol:.6}, got {vol:.6} (diff {:.6})",
+        (vol - expected_vol).abs()
+    );
+    let mesh = tessellate(body, Tolerance::default()).expect("tessellate");
+    assert!(is_closed(&mesh), "{label}: mesh is not watertight");
+}
+
+#[test]
+fn shell_stepped_bracket_with_thin_step_absorbs_sliver_and_matches_analytical_volume() {
+    // Stepped bracket: base [0, 40] x [0, 20] x [0, 20] union thin upper step [0, 15] x [0, 20] x [20, 22].
+    // The upper step height is 2 mm < wall = 3 mm, so the upper step's offset roof lies at z = 19
+    // (inside the base's cavity z in [3, 17] / below z = 20): the thin 2 mm step stays solid while
+    // the base hollows cleanly under z = 17!
+    let base = box_from_bounds(0.0, 40.0, 0.0, 20.0, 0.0, 20.0);
+    let step = box_from_bounds(0.0, 15.0, 0.0, 20.0, 20.0, 22.0);
+    let bracket = combine_bodies(&base, &step, BooleanOperation::Union, Tolerance::default())
+        .expect("union stepped bracket");
+    let orig_vol = 40.0 * 20.0 * 20.0 + 15.0 * 20.0 * 2.0; // 16_600
+    assert!((mass::volume(&bracket) - orig_vol).abs() < 1e-4);
+
+    // 1. Open bottom face (z = 0), wall = 3.0 mm:
+    // Cavity region is x in [3, 37], y in [3, 17], z in [0, 17] under the low roof (z=20 -> 17)
+    // and z in [0, 19] under the step (x in [3, 12], y in [3, 17], z in [17, 19])!
+    // Wait: let's compute the exact offset intersection cavity:
+    // Every non-open face keeps wall = 3 mm:
+    // - x >= 3, x <= 37, y >= 3, y <= 17
+    // - For x <= 12: roof is z = 22 -> cavity reaches z = 19!
+    // - For x >= 12 (within 3 mm of x = 15 step wall, x in [12, 37]): roof is z = 20 -> cavity reaches z = 17!
+    // Total cavity = (34 * 14 * 17) + (9 * 14 * 2) = 8092 + 252 = 8344.
+    let bottom = find_plane_face_at(
+        &bracket,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 10.0, 0.0),
+    );
+    let shelled_open = shell_faces(&bracket, &[bottom], 3.0, Tolerance::default())
+        .expect("shell stepped bracket with thin step (open bottom)");
+    let expected_open_vol = orig_vol - (34.0 * 14.0 * 17.0 + 9.0 * 14.0 * 2.0);
+    assert_watertight_and_volume(
+        &shelled_open,
+        expected_open_vol,
+        1e-2,
+        "stepped bracket open bottom",
+    );
+
+    // 2. Closed hollow (no open face), wall = 3.0 mm:
+    // Cavity z starts at z = 3 instead of z = 0:
+    // Cavity = (34 * 14 * 14) + (9 * 14 * 2) = 6664 + 252 = 6916.
+    let shelled_closed = shell_faces(&bracket, &[], 3.0, Tolerance::default())
+        .expect("shell stepped bracket with thin step (closed)");
+    let expected_closed_vol = orig_vol - (34.0 * 14.0 * 14.0 + 9.0 * 14.0 * 2.0);
+    assert_watertight_and_volume(
+        &shelled_closed,
+        expected_closed_vol,
+        1e-2,
+        "stepped bracket closed",
+    );
+}
+
+#[test]
+fn shell_block_with_narrow_rib_absorbs_rib_cleanly_while_hollowing_base() {
+    // Base block [0, 40] x [0, 30] x [0, 16] union narrow central rib [18, 22] x [0, 30] x [16, 24].
+    // Rib width = 4 mm < 2 * wall (wall = 3 mm -> 2*wall = 6 mm), so the rib's two opposing side
+    // offset planes cross each other locally and the rib is cleanly absorbed solid, while the base
+    // hollows cleanly underneath!
+    let base = box_from_bounds(0.0, 40.0, 0.0, 30.0, 0.0, 16.0);
+    let rib = box_from_bounds(18.0, 22.0, 0.0, 30.0, 16.0, 24.0);
+    let ribbed = combine_bodies(&base, &rib, BooleanOperation::Union, Tolerance::default())
+        .expect("union narrow rib");
+    let orig_vol = 40.0 * 30.0 * 16.0 + 4.0 * 30.0 * 8.0; // 20_160
+
+    // Open bottom face (z = 0), wall = 3.0 mm:
+    // Because the rib is only 4 mm wide (x in [18, 22]), its walls at x = 18 and x = 22 are within
+    // 3 mm of every point inside the rib, so the cavity stays strictly inside the base:
+    // x in [3, 37], y in [3, 27], z in [0, 13].
+    // Cavity volume = 34 * 24 * 13 = 10_608.
+    let bottom = find_plane_face_at(
+        &ribbed,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 15.0, 0.0),
+    );
+    let shelled = shell_faces(&ribbed, &[bottom], 3.0, Tolerance::default())
+        .expect("shell block with narrow rib");
+    let expected_vol = orig_vol - (34.0 * 24.0 * 13.0);
+    assert_watertight_and_volume(&shelled, expected_vol, 1e-2, "narrow rib absorbed");
+}
+
+#[test]
+fn shell_ribbed_pocket_2d_extrusion_trims_narrow_protruding_tab() {
+    // 2D L/T-shaped ribbed pocket profile extruded in Z:
+    // Main body [0, 40] x [0, 30] with a narrow protruding rib [18, 22] x [30, 38] (width 4 mm)
+    // and wall = 3.0 mm (> half of 4 mm rib width!).
+    let poly = Profile::polyline(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(40.0, 0.0),
+        Point2::new(40.0, 30.0),
+        Point2::new(22.0, 30.0),
+        Point2::new(22.0, 38.0),
+        Point2::new(18.0, 38.0),
+        Point2::new(18.0, 30.0),
+        Point2::new(0.0, 30.0),
+    ])
+    .expect("ribbed profile");
+    let body = extrude(
+        &poly,
+        Limit::offset(8.0),
+        Limit::offset(8.0),
+        Tolerance::default(),
+    )
+    .expect("extrude ribbed pocket");
+    let orig_vol = (40.0 * 30.0 + 4.0 * 8.0) * 16.0;
+
+    // Open top face, wall = 3.0 mm:
+    // The 4 mm tab has zero eroded interior (`4 < 2*3`); the eroded cavity is the inset of the
+    // 40x30 main rectangle ([3, 37] x [3, 27]) PLUS the exact Euclidean mouth arch between the
+    // two r=3 reflex-corner arcs at (18, 30) and (22, 30), whose area is:
+    //   2 * (6 - (sqrt(5) + 4.5 * asin(2/3))) ≈ 0.960315 mm² (depth 13 -> 12.4841 mm³).
+    let shelled = shell(
+        &body,
+        &ShellParams {
+            id: String::new(),
+            wall: 3.0,
+            open: Some("top".to_owned()),
+            face_ids: None,
+            selector: None,
+        },
+        Tolerance::default(),
+    )
+    .expect("shell ribbed 2D prism");
+    let mouth_arch_area = 2.0 * (6.0 - (5.0_f64.sqrt() + 4.5 * (2.0_f64 / 3.0).asin()));
+    let expected_vol = orig_vol - (34.0 * 24.0 + mouth_arch_area) * 13.0;
+    assert_watertight_and_volume(&shelled, expected_vol, 0.25, "ribbed 2D prism open top");
+}
+
+#[test]
+fn shell_stepped_bracket_with_through_bore_keeps_wall_around_bore() {
+    // Stepped bracket with a through bore in the wide deck (x=28, y=10, r=3.0) and a narrow upper
+    // step [0, 12] x [0, 20] x [16, 18] (height 2 mm < wall = 2.5 mm).
+    let base = box_from_bounds(0.0, 40.0, 0.0, 20.0, 0.0, 16.0);
+    let step = box_from_bounds(0.0, 12.0, 0.0, 20.0, 16.0, 18.0);
+    let bracket = combine_bodies(&base, &step, BooleanOperation::Union, Tolerance::default())
+        .expect("union stepped");
+    let bore_plane = Plane::new(
+        Point3::new(28.0, 10.0, 8.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let bore_tool = extrude_on(
+        &Profile::circle(3.0),
+        bore_plane,
+        Limit::offset(12.0),
+        Limit::offset(12.0),
+        Tolerance::default(),
+    )
+    .expect("bore tool");
+    let bored = combine_bodies(
+        &bracket,
+        &bore_tool,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut bore");
+
+    let wall = 2.5;
+    let bottom = find_plane_face_at(
+        &bored,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(10.0, 10.0, 0.0),
+    );
+    let shelled = shell_faces(&bored, &[bottom], wall, Tolerance::default())
+        .expect("shell stepped bored bracket");
+
+    // Analytical volume:
+    // Orig = 40*20*16 + 12*20*2 - pi*3^2*16
+    // Cavity = base inset ([2.5, 37.5] x [2.5, 17.5] x [0, 13.5])
+    //        + step extra ([2.5, 9.5] x [2.5, 17.5] x [13.5, 15.5])
+    //        - bore outer sleeve (cylinder at (28, 10), r = 3.0 + 2.5 = 5.5, z in [0, 13.5])
+    // Notice (28 +/- 5.5 = [22.5, 33.5] inside [2.5, 37.5], 10 +/- 5.5 = [4.5, 15.5] inside [2.5, 17.5])!
+    let orig_vol = 40.0 * 20.0 * 16.0 + 12.0 * 20.0 * 2.0 - PI * 9.0 * 16.0;
+    let cavity_vol = 35.0 * 15.0 * 13.5 + 7.0 * 15.0 * 2.0 - PI * 5.5 * 5.5 * 13.5;
+    let expected_vol = orig_vol - cavity_vol;
+    assert_watertight_and_volume(
+        &shelled,
+        expected_vol,
+        0.5,
+        "stepped bored bracket open bottom",
+    );
+}
+
+#[test]
+fn outward_offset_solid_trims_narrow_concave_groove_cleanly() {
+    // Block [0, 30] x [0, 20] x [0, 12] with a narrow 3 mm groove cut in top: [13.5, 16.5] x [0, 20] x [8, 12].
+    // Outward offset by +2.0 mm (> half of 3 mm groove width) fills the groove cleanly without
+    // self-intersection!
+    let block = box_from_bounds(0.0, 30.0, 0.0, 20.0, 0.0, 12.0);
+    let groove = box_from_bounds(13.5, 16.5, -1.0, 21.0, 8.0, 14.0);
+    let grooved = combine_bodies(
+        &block,
+        &groove,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut groove");
+    assert!((mass::volume(&grooved) - (30.0 * 20.0 * 12.0 - 3.0 * 20.0 * 4.0)).abs() < 1e-3);
+
+    // Outward offset by +2.0 mm: the opposing groove walls at x=13.5 and x=16.5 move outward into
+    // the groove by 2 mm each (meeting/overlapping at x=15), filling the groove flush to z=14!
+    // Outer envelope becomes [-2, 32] x [-2, 22] x [-2, 14] = 34 * 24 * 16 = 13_056!
+    let expanded = offset_solid(&grooved, 2.0, Tolerance::default())
+        .expect("outward offset trims narrow groove");
+    let expected_vol = 34.0 * 24.0 * 16.0;
+    assert_watertight_and_volume(
+        &expanded,
+        expected_vol,
+        1e-2,
+        "outward offset narrow groove",
+    );
+}
+
+#[test]
+fn shell_honestly_refuses_macroscopic_wall_collapse_and_curvature_collapse() {
+    // 1. Macroscopic wall-through-wall collapse: 10x10x10 box with wall = 6.0 mm (> 5.0 mm half-width).
+    let small_box = box_from_bounds(0.0, 10.0, 0.0, 10.0, 0.0, 10.0);
+    assert!(
+        shell_faces(&small_box, &[], 6.0, Tolerance::default()).is_err(),
+        "macroscopic wall-through-wall collapse must be refused"
+    );
+
+    // 2. Stepped bracket where BOTH base and step are thinner than 2 * wall -> macroscopic collapse!
+    let thin_base = box_from_bounds(0.0, 30.0, 0.0, 4.0, 0.0, 10.0);
+    let thin_step = box_from_bounds(0.0, 10.0, 0.0, 4.0, 10.0, 12.0);
+    let thin_bracket = combine_bodies(
+        &thin_base,
+        &thin_step,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("thin bracket");
+    assert!(
+        shell_faces(&thin_bracket, &[], 2.5, Tolerance::default()).is_err(),
+        "macroscopic collapse of entire thin bracket must be refused"
+    );
+
+    // 3. Curvature collapse: convex fillet of radius 2.0 shelled with wall = 2.5 >= 2.0 MUST refuse!
+    let bx = box_from_bounds(0.0, 30.0, 0.0, 30.0, 0.0, 20.0);
+    let top = find_plane_face_at(
+        &bx,
+        Vector3::new(0.0, 0.0, 1.0),
+        Point3::new(15.0, 15.0, 20.0),
+    );
+    let right = find_plane_face_at(
+        &bx,
+        Vector3::new(1.0, 0.0, 0.0),
+        Point3::new(30.0, 15.0, 10.0),
+    );
+    let edge = bx
+        .edges
+        .iter()
+        .find(|e| {
+            let fs = bx.faces_of_edge(e.id);
+            fs.contains(&top) && fs.contains(&right)
+        })
+        .expect("shared edge")
+        .id;
+    let filleted = fillet_edges(&bx, &[edge], 2.0, Tolerance::default())
+        .expect("fillet box")
+        .body;
+    assert!(
+        shell(
+            &filleted,
+            &ShellParams {
+                id: String::new(),
+                wall: 2.5,
+                open: Some("bottom".to_owned()),
+                face_ids: None,
+                selector: None,
+            },
+            Tolerance::default(),
+        )
+        .is_err(),
+        "curvature collapse on r=2.0 fillet with wall=2.5 must be refused"
+    );
+}
