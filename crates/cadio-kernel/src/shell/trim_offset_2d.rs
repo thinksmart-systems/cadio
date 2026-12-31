@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use cadio_model::Point2;
+use cadio_model::{Body, CurveDef, Point2, Point3, Vector3};
 
 use crate::error::KernelError;
 use crate::spatial::orient2d;
@@ -539,4 +539,63 @@ pub(super) fn expand_polygon_per_edge(
     Err(KernelError::Degenerate {
         what: "expanded wall slab self-intersected",
     })
+}
+
+pub(super) fn body_aabb(body: &Body) -> Option<([f64; 3], [f64; 3])> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut include = |p: Point3| {
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            lo[0] = lo[0].min(p.x);
+            lo[1] = lo[1].min(p.y);
+            lo[2] = lo[2].min(p.z);
+            hi[0] = hi[0].max(p.x);
+            hi[1] = hi[1].max(p.y);
+            hi[2] = hi[2].max(p.z);
+        }
+    };
+    for v in &body.vertices {
+        include(v.point);
+    }
+    // Include curved edge extrema so full-circle cylinders (whose only vertices lie on one seam)
+    // and curved arcs produce conservative bounds rather than collapsing to their seam endpoints.
+    for curve in &body.curves {
+        match curve {
+            CurveDef::Line { .. } => {}
+            CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                ..
+            } => {
+                let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+                let ex = *radius * (1.0 - n.x * n.x).max(0.0).sqrt();
+                let ey = *radius * (1.0 - n.y * n.y).max(0.0).sqrt();
+                let ez = *radius * (1.0 - n.z * n.z).max(0.0).sqrt();
+                include(Point3::new(centre.x - ex, centre.y - ey, centre.z - ez));
+                include(Point3::new(centre.x + ex, centre.y + ey, centre.z + ez));
+            }
+            CurveDef::Ellipse {
+                centre,
+                major,
+                minor,
+                ..
+            } => {
+                let r = major.abs().max(minor.abs());
+                include(Point3::new(centre.x - r, centre.y - r, centre.z - r));
+                include(Point3::new(centre.x + r, centre.y + r, centre.z + r));
+            }
+            CurveDef::Nurbs(nurbs) => {
+                for &cp in &nurbs.control {
+                    include(cp);
+                }
+            }
+            CurveDef::CylinderSeam { .. } => {
+                for s in 0..=16 {
+                    include(curve.point_at(s as f64 / 16.0));
+                }
+            }
+        }
+    }
+    lo[0].is_finite().then_some((lo, hi))
 }

@@ -679,3 +679,58 @@ fn shell_honestly_refuses_macroscopic_wall_collapse_and_curvature_collapse() {
         "curvature collapse on r=2.0 fillet with wall=2.5 must be refused"
     );
 }
+
+#[test]
+fn shell_refuses_tapered_boss_internal_opening_instead_of_uniform_erosion() {
+    // Regression (Codex P2): planar block with a narrow 4 mm rib (< 2 * wall = 6 mm, forcing the
+    // 3D local-trimming fallback) AND a tapered planar boss (`x +/- 0.5*(z - 14) = const`) sitting
+    // strictly inside the top deck as an internal opening loop. Uniformly eroding that opening by
+    // `wall` would leave a thickened ledge; local trimming must explicitly refuse non-perpendicular
+    // internal opening walls instead of returning altered geometry.
+    let base = box_from_bounds(0.0, 40.0, 0.0, 24.0, 0.0, 14.0);
+    let narrow_rib = box_from_bounds(4.0, 8.0, 0.0, 24.0, 14.0, 20.0);
+    let ribbed = combine_bodies(
+        &base,
+        &narrow_rib,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("ribbed base");
+
+    let xz_plane = Plane::new(
+        Point3::new(0.0, 12.0, 0.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let trap = [
+        Point2::new(16.0, 14.0),
+        Point2::new(32.0, 14.0),
+        Point2::new(29.0, 20.0),
+        Point2::new(19.0, 20.0),
+    ];
+    let tapered_boss = extrude_on(
+        &Profile::polyline(&trap).expect("trapezoid profile"),
+        xz_plane,
+        Limit::offset(8.0),
+        Limit::offset(8.0),
+        Tolerance::default(),
+    )
+    .expect("tapered boss");
+    let solid = combine_bodies(
+        &ribbed,
+        &tapered_boss,
+        BooleanOperation::Union,
+        Tolerance::default(),
+    )
+    .expect("ribbed base with tapered boss");
+
+    let bottom = find_plane_face_at(
+        &solid,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 12.0, 0.0),
+    );
+    assert!(
+        shell_faces(&solid, &[bottom], 3.0, Tolerance::default()).is_err(),
+        "non-perpendicular tapered boss internal opening must be refused rather than uniformly eroded"
+    );
+}

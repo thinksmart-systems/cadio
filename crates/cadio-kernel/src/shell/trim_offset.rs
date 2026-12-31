@@ -26,7 +26,9 @@ use crate::tessellate::{is_closed, tessellate};
 use crate::validate::validate;
 
 pub(super) use super::trim_offset_2d::erode_profile_trimmed;
-use super::trim_offset_2d::{dilate_polygon_2d, expand_polygon_per_edge, signed_area_2d, unit_2d};
+use super::trim_offset_2d::{
+    body_aabb, dilate_polygon_2d, expand_polygon_per_edge, signed_area_2d, unit_2d,
+};
 use super::{Adjacency, SolidAssembler, find_face, is_pure_planar};
 
 // -------------------------------------------------------------------------------------------------
@@ -573,65 +575,6 @@ fn merge_overlapping_slabs(slabs: Vec<Body>, tolerance: Tolerance) -> Vec<Body> 
     active
 }
 
-fn body_aabb(body: &Body) -> Option<([f64; 3], [f64; 3])> {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    let mut include = |p: Point3| {
-        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
-            lo[0] = lo[0].min(p.x);
-            lo[1] = lo[1].min(p.y);
-            lo[2] = lo[2].min(p.z);
-            hi[0] = hi[0].max(p.x);
-            hi[1] = hi[1].max(p.y);
-            hi[2] = hi[2].max(p.z);
-        }
-    };
-    for v in &body.vertices {
-        include(v.point);
-    }
-    // Include curved edge extrema so full-circle cylinders (whose only vertices lie on one seam)
-    // and curved arcs produce conservative bounds rather than collapsing to their seam endpoints.
-    for curve in &body.curves {
-        match curve {
-            CurveDef::Line { .. } => {}
-            CurveDef::Circle {
-                centre,
-                normal,
-                radius,
-                ..
-            } => {
-                let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
-                let ex = *radius * (1.0 - n.x * n.x).max(0.0).sqrt();
-                let ey = *radius * (1.0 - n.y * n.y).max(0.0).sqrt();
-                let ez = *radius * (1.0 - n.z * n.z).max(0.0).sqrt();
-                include(Point3::new(centre.x - ex, centre.y - ey, centre.z - ez));
-                include(Point3::new(centre.x + ex, centre.y + ey, centre.z + ez));
-            }
-            CurveDef::Ellipse {
-                centre,
-                major,
-                minor,
-                ..
-            } => {
-                let r = major.abs().max(minor.abs());
-                include(Point3::new(centre.x - r, centre.y - r, centre.z - r));
-                include(Point3::new(centre.x + r, centre.y + r, centre.z + r));
-            }
-            CurveDef::Nurbs(nurbs) => {
-                for &cp in &nurbs.control {
-                    include(cp);
-                }
-            }
-            CurveDef::CylinderSeam { .. } => {
-                for s in 0..=16 {
-                    include(curve.point_at(s as f64 / 16.0));
-                }
-            }
-        }
-    }
-    lo[0].is_finite().then_some((lo, hi))
-}
-
 fn subtract_body_allowing_disjoint(
     stock: &Body,
     tool: &Body,
@@ -720,11 +663,13 @@ fn build_planar_wall_slabs(
             continue;
         }
         holes.extend(eroded_internal_opening_holes(
-            body, face, loop_, origin, outward, right, up, adj, thickness, inward, tolerance,
+            body, face, loop_, origin, outward, right, up, open_set, adj, thickness, inward,
+            tolerance,
         )?);
     }
 
-    // Exact circular cap slab (single or split-arc rim) avoids polygon chord slivers around bosses.
+    // Exact circular cap slab (single or split-arc rim) avoids polygon chord slivers around
+    // convex perpendicular bosses (never fires when bordering open or concave walls).
     if inward && holes.is_empty() && !outer_loop.coedges.is_empty() {
         let c_tol = tolerance.linear().max(1e-5) * 16.0;
         let mut cap_circ: Option<(Point3, f64)> = None;
@@ -742,6 +687,30 @@ fn build_planar_wall_slabs(
             else {
                 return false;
             };
+            let Some(nid) = adj
+                .edge_faces
+                .get(&c.edge)
+                .and_then(|fs| fs.iter().find(|&&fid| fid != face.id))
+                .copied()
+            else {
+                return false;
+            };
+            if open_set.contains(&nid) {
+                return false;
+            }
+            let Some(nface) = find_face(body, nid) else {
+                return false;
+            };
+            let Some(SurfaceDef::Cylinder { axis, .. }) = body.surface(nface.surface) else {
+                return false;
+            };
+            if nface.sense != Sense::Forward
+                || axis
+                    .normalized()
+                    .is_none_or(|ax| ax.dot(outward).abs() < 1.0 - 1e-5)
+            {
+                return false;
+            }
             match cap_circ {
                 Some((c0, r0))
                     if c0.distance(*centre) <= c_tol && (r0 - *radius).abs() <= c_tol =>
@@ -1045,12 +1014,14 @@ fn eroded_internal_opening_holes(
     outward: Vector3,
     right: Vector3,
     up: Vector3,
+    open_set: &BTreeSet<EntityId>,
     adj: &Adjacency,
     wall: f64,
     inward: bool,
     tolerance: Tolerance,
 ) -> Result<Vec<Vec<Segment>>, KernelError> {
-    let mut matches_kind = false;
+    let mut expected_count = 0usize;
+    let mut opposite_count = 0usize;
     let mut common_cyl: Option<(Point3, Vector3, f64)> = None;
     let mut all_cyl = !loop_.coedges.is_empty();
     let mut cyl_span_sum = 0.0_f64;
@@ -1087,9 +1058,32 @@ fn eroded_internal_opening_holes(
             })
         });
         if !has_expected_side {
-            return Ok(Vec::new());
+            opposite_count += 1;
+            continue;
         }
-        matches_kind = true;
+        expected_count += 1;
+        if inward && open_set.contains(&nid) {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                "open face on internal boss loop is outside local slab trimming closure",
+            ));
+        }
+        // Uniform erosion by `wall` is exact only when every opening wall meets `face`
+        // perpendicularly (`n_other · outward == 0`). Refuse sloped/tapered opening walls
+        // explicitly rather than cutting an altered opening into the deck slab.
+        let mid = curve.point_at(0.5);
+        let Some(n_other) = super::surface_normal_at(nsurf, nface.sense, mid).normalized() else {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                "degenerate internal opening wall normal is outside local slab trimming closure",
+            ));
+        };
+        if n_other.dot(outward).abs() > 1e-4 {
+            return Err(KernelError::unsupported(
+                Capability::Boolean(BooleanOperation::Removal),
+                "non-perpendicular internal opening wall is outside local slab trimming closure",
+            ));
+        }
         if let (
             SurfaceDef::Cylinder {
                 origin: co,
@@ -1101,6 +1095,7 @@ fn eroded_internal_opening_holes(
             && ((inward && nface.sense == Sense::Forward)
                 || (!inward && nface.sense == Sense::Reversed))
             && let Some(ax) = axis.normalized()
+            && ax.dot(outward).abs() >= 1.0 - 1e-5
         {
             if let Some((co0, ax0, r0)) = common_cyl {
                 let d_orig = *co - co0;
@@ -1121,8 +1116,14 @@ fn eroded_internal_opening_holes(
             all_cyl = false;
         }
     }
-    if !matches_kind {
+    if expected_count == 0 {
         return Ok(Vec::new());
+    }
+    if opposite_count > 0 {
+        return Err(KernelError::unsupported(
+            Capability::Boolean(BooleanOperation::Removal),
+            "mixed-direction internal opening loop is outside local slab trimming closure",
+        ));
     }
     if all_cyl
         && let Some((co, _axis, radius)) = common_cyl
