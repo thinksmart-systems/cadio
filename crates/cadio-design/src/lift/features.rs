@@ -281,11 +281,14 @@ pub(super) fn emit_part_feature(
                 serde_json::from_value(record.params.clone())
                     .map_err(|e| format!("invalid {CREATE_COIL_SPRING} params: {e}"))?;
             let start_line = w.current_line();
+            let has_travel_binding = bindings.get(&record.id, "travel").is_some();
+            let has_compressed_binding = bindings.get(&record.id, "compressed_length").is_some();
             let simple_defaults = p.compressed_length.is_none()
+                && !has_compressed_binding
                 && p.right_handed
                 && p.end_style == cadio_model::commands::CoilSpringEndStyle::ClosedAndGround
                 && p.name.is_none();
-            if simple_defaults && p.travel.abs() <= 1e-12 {
+            if simple_defaults && p.travel.abs() <= 1e-12 && !has_travel_binding {
                 w.push_str(&format!("        .coil_spring({}, ", rust_str(feature_id)));
                 w.push_field(
                     p.wire_diameter,
@@ -407,20 +410,20 @@ pub(super) fn emit_part_feature(
                     bindings,
                 );
                 w.push_str(", ");
-                match p.compressed_length {
-                    Some(cl) => {
-                        w.push_str("Some(");
-                        w.push_field(
-                            cl,
-                            record,
-                            record_index,
-                            "compressed_length",
-                            "compressed_length",
-                            bindings,
-                        );
-                        w.push_str(")");
-                    }
-                    None => w.push_str("None"),
+                if p.compressed_length.is_some() || has_compressed_binding {
+                    let cl = p.compressed_length.unwrap_or(p.free_length);
+                    w.push_str("Some(");
+                    w.push_field(
+                        cl,
+                        record,
+                        record_index,
+                        "compressed_length",
+                        "compressed_length",
+                        bindings,
+                    );
+                    w.push_str(")");
+                } else {
+                    w.push_str("None");
                 }
                 w.push_str(", ");
                 w.push_field(p.travel, record, record_index, "travel", "travel", bindings);

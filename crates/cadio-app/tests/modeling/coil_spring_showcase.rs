@@ -784,3 +784,253 @@ fn coilover_joint_drag_edit_group_commits_one_atomic_undo_and_syncs_rust_source(
     assert!(session.redo());
     assert_eq!(session.evaluated_parameters().get("travel_mm"), Some(&31.0));
 }
+
+#[test]
+fn dirty_body_auto_arranged_second_box_updates_own_placement_matching_cold_replay() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("box 1");
+    let box2_id = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("box 2")
+        .result["id"]
+        .as_str()
+        .expect("box2 id")
+        .to_owned();
+    let box2_rec_id = session.program().last().expect("box2 rec").id.clone();
+
+    session.set_parameter(&registry, "w2", "20").expect("param");
+    session
+        .bind_parameter(&registry, &format!("{box2_rec_id}.width"), Some("w2"))
+        .expect("bind w2");
+
+    // Widening the second auto-arranged box shifts its own adjacent_x placement (`x`).
+    session
+        .set_parameter(&registry, "w2", "60")
+        .expect("widen box 2");
+    assert_session_matches_cold_replay(&registry, &session, "auto_arranged_box2_w60");
+
+    let live_x = session
+        .document_feature(&box2_id)
+        .expect("box2")
+        .placement
+        .x;
+    let cold = program::replay(&registry, &program::save(&session)).expect("cold replay");
+    let cold_x = cold
+        .document_feature(&box2_id)
+        .expect("cold box2")
+        .placement
+        .x;
+    assert!(
+        (live_x - cold_x).abs() < 1e-9,
+        "auto-arranged box2 x={live_x} must match cold replay x={cold_x}"
+    );
+}
+
+#[test]
+fn dirty_body_occurrence_referenced_by_projected_profile_updates_downstream_solid() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let def_id = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("def box")
+        .result["id"]
+        .as_str()
+        .expect("def_id")
+        .to_owned();
+    let def_rec_id = session.program().last().expect("def rec").id.clone();
+
+    let occ_id = registry
+        .call(
+            cadio_model::commands::OCCURRENCE,
+            json!({ "definition": def_id, "x": 0.0, "y": 0.0, "z": 0.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("occurrence")
+        .result["id"]
+        .as_str()
+        .expect("occ_id")
+        .to_owned();
+
+    // Project a 20 mm edge on the occurrence onto a downstream sketch profile.
+    let occ_edge_count = session
+        .document_feature(&occ_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("occ body")
+        .edges
+        .len();
+    let (link, [a, b]) = (0..occ_edge_count)
+        .find_map(|edge| {
+            let res = registry
+                .call(
+                    "sketch.project_edge",
+                    json!({ "entity": occ_id, "edge": edge, "plane": "xy" }),
+                    &mut session,
+                    &ui,
+                )
+                .ok()?
+                .result;
+            let pts: [cadio_model::Point2; 2] =
+                serde_json::from_value(res["link"]["points"].clone()).ok()?;
+            ((pts[0].distance(pts[1]) - 20.0).abs() < 1e-6).then(|| (res["link"].clone(), pts))
+        })
+        .expect("20 mm projected edge on occurrence");
+    let normal = [(a.y - b.y) / 20.0, (b.x - a.x) / 20.0];
+    let tip = [a.x + normal[0] * 5.0, a.y + normal[1] * 5.0];
+
+    let proj_id = registry
+        .call(
+            cadio_model::commands::CREATE_PROFILE,
+            json!({
+                "plane": "xy",
+                "points": [[a.x, a.y], [b.x, b.y], tip],
+                "projections": [{
+                    "entity": occ_id,
+                    "edge": link["edge"],
+                    "vertices": [0, 1]
+                }],
+                "below": 1.0,
+                "above": 1.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("projected profile on occurrence")
+        .result["id"]
+        .as_str()
+        .expect("proj_id")
+        .to_owned();
+
+    session
+        .set_parameter(&registry, "box_w", "20")
+        .expect("param");
+    session
+        .bind_parameter(&registry, &format!("{def_rec_id}.width"), Some("box_w"))
+        .expect("bind width");
+
+    let vol_before = mass::volume(
+        session
+            .document_feature(&proj_id)
+            .and_then(|f| f.body.as_deref())
+            .expect("proj body before"),
+    );
+
+    // Widening `def` must propagate through `occ` into the projected profile (not leave it stale).
+    session
+        .set_parameter(&registry, "box_w", "40")
+        .expect("widen def");
+    let vol_after = mass::volume(
+        session
+            .document_feature(&proj_id)
+            .and_then(|f| f.body.as_deref())
+            .expect("proj body after"),
+    );
+    assert!(
+        vol_after > vol_before + 50.0,
+        "projected profile on occurrence must rebuild when definition widens: before={vol_before}, after={vol_after}"
+    );
+    assert_session_matches_cold_replay(&registry, &session, "projected_profile_on_occ_w40");
+}
+
+#[test]
+fn lifting_uncompressed_coil_spring_preserves_zero_valued_travel_binding() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    registry
+        .call(
+            cadio_model::commands::CREATE_COIL_SPRING,
+            json!({
+                "wire_diameter": 6.0,
+                "mean_diameter": 46.0,
+                "active_coils": 8.0,
+                "free_length": 128.0,
+                "travel": 0.0
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("create coil spring");
+    let spring_rec_id = session.program().last().expect("spring rec").id.clone();
+
+    session
+        .set_parameter(&registry, "stroke", "0")
+        .expect("declare stroke=0");
+    session
+        .bind_parameter(
+            &registry,
+            &format!("{spring_rec_id}.travel"),
+            Some("stroke"),
+        )
+        .expect("bind travel to stroke");
+
+    let saved = program::save(&session);
+    let lifted = cadio_design::lift_document(&saved);
+    assert!(
+        lifted.source.contains(".coil_spring_compressed("),
+        "lifted source must keep travel argument when travel=0 is bound, got:\n{}",
+        lifted.source
+    );
+    assert!(
+        lifted.source.contains("stroke"),
+        "lifted source must reference bound `stroke` parameter"
+    );
+
+    // Re-evaluating the lifted source must retain the `.travel -> stroke` binding, and updating
+    // `stroke` to 20.0 must compress the spring from 128.0 mm down to 108.0 mm.
+    let evaluated = cadio_design::eval_rust_dsl(&lifted.source).expect("eval lifted source");
+    assert!(
+        evaluated
+            .document
+            .bindings
+            .iter()
+            .any(|(k, v)| k.ends_with(".travel") && v.trim() == "stroke"),
+        "re-evaluated lifted document must retain `.travel -> stroke` binding, got: {:?}",
+        evaluated.document.bindings
+    );
+    let mut replayed = Session::new();
+    registry
+        .call(
+            "doc.apply_rust_dsl",
+            json!({ "source": lifted.source }),
+            &mut replayed,
+            &ui,
+        )
+        .expect("apply lifted source");
+    replayed
+        .set_parameter(&registry, "stroke", "20")
+        .expect("set stroke=20 on lifted session");
+    let spring_body = replayed
+        .features()
+        .iter()
+        .find_map(|f| f.body.as_deref())
+        .expect("replayed spring body");
+    let (_, z_max) = body_z_bounds(spring_body);
+    assert!(
+        (z_max - 108.0).abs() < 1e-4,
+        "re-evaluated lifted spring with stroke=20 must have working length 108.0 mm, got {z_max}"
+    );
+}

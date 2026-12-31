@@ -277,7 +277,7 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    if later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                    if self.later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
                         return Ok(false);
                     }
                     let mut next_params = new.params.clone();
@@ -288,8 +288,8 @@ impl Session {
                         params: next_params,
                         ..existing_recipe.clone()
                     };
-                    let check_extent_invariant = old.at.is_none()
-                        && has_later_auto_arranged_record(&self.program[idx + 1..]);
+                    let check_extent_invariant =
+                        dirty_record_needs_extent_invariant(&self.program, idx, &feat_id);
                     let prev_extent = feature
                         .body
                         .as_deref()
@@ -342,7 +342,7 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    if later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                    if self.later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
                         return Ok(false);
                     }
                     let Some(patch) = new.params.get("params") else {
@@ -363,7 +363,7 @@ impl Session {
                         ..existing_recipe.clone()
                     };
                     let check_extent_invariant =
-                        has_later_auto_arranged_record(&self.program[idx + 1..]);
+                        dirty_record_needs_extent_invariant(&self.program, idx, &feat_id);
                     let prev_extent = feature
                         .body
                         .as_deref()
@@ -627,6 +627,17 @@ fn later_record_mutates_occurrence(later: &[Record], feat_id: &str) -> bool {
     })
 }
 
+fn has_prior_feature_record(earlier: &[Record]) -> bool {
+    earlier.iter().any(|rec| {
+        rec.resolved
+            .get("created")
+            .is_some_and(|ids| !ids.is_empty())
+            || (rec.at.is_some()
+                && rec.may_create_feature()
+                && !rec.resolved.contains_key("target"))
+    })
+}
+
 fn has_later_auto_arranged_record(later: &[Record]) -> bool {
     later.iter().any(|rec| {
         rec.at.is_none()
@@ -635,44 +646,123 @@ fn has_later_auto_arranged_record(later: &[Record]) -> bool {
     })
 }
 
-/// Returns `true` when any later record depends on `feat_id`'s geometry (boolean, fillet, shell,
-/// mirror, draft, delete, suppress, later `set_params`, projection, or `beside` auto-arrangement).
-/// Passive consumers (`doc.occurrence`, `doc.mate`, `doc.place`, visibility, materials) are safe.
-fn later_record_blocks_dirty_body(later: &[Record], feat_id: &str) -> bool {
-    for rec in later {
-        if rec
-            .resolved
-            .get("beside")
-            .is_some_and(|ids| ids.iter().any(|id| id == feat_id))
-        {
-            return true;
-        }
-        let cmd = rec.command.as_str();
-        if cmd.starts_with("doc.export_")
-            || matches!(
-                cmd,
-                OCCURRENCE
-                    | MATE
-                    | SET_MATE_VALUE
-                    | REMOVE_MATE
-                    | "doc.place"
-                    | "doc.show"
-                    | "doc.hide"
-                    | "doc.set_material"
-            )
-        {
-            continue;
-        }
-        if record_references_id(rec, feat_id) {
-            return true;
-        }
+/// Returns `true` when changing the dirty body's `layout_width()` would alter either its own
+/// auto-arranged `next_placement` (`adjacent_x` after a prior body or explicit `beside`) or any
+/// later auto-arranged primitive's placement.
+fn dirty_record_needs_extent_invariant(
+    program: &[Record],
+    record_idx: usize,
+    feat_id: &str,
+) -> bool {
+    let create_idx = if is_dirty_body_creation_command(&program[record_idx].command) {
+        Some(record_idx)
+    } else {
+        program[..record_idx]
+            .iter()
+            .position(|rec| record_single_created_id(rec).as_deref() == Some(feat_id))
+    };
+    let Some(c_idx) = create_idx else {
+        return true;
+    };
+    let create_rec = &program[c_idx];
+    if create_rec.resolved.contains_key("beside") {
+        return true;
     }
-    false
+    create_rec.at.is_none()
+        && (has_prior_feature_record(&program[..c_idx])
+            || has_later_auto_arranged_record(&program[c_idx + 1..]))
 }
 
-fn record_references_id(record: &Record, feat_id: &str) -> bool {
+fn record_created_ids(record: &Record) -> Vec<String> {
+    if let Some(created) = record.resolved.get("created")
+        && !created.is_empty()
+    {
+        return created.clone();
+    }
+    if record.at.is_some() && record.may_create_feature() && !record.resolved.contains_key("target")
+    {
+        return vec![record.id.clone()];
+    }
+    Vec::new()
+}
+
+impl Session {
+    /// Returns `true` when any later record depends on `feat_id` OR transitively on any
+    /// occurrence/pattern of `feat_id` (booleans, fillets, shells, projections, mirrors, drafts,
+    /// deletes, suppressions, later `set_params`, or `beside` auto-arrangement).
+    /// Passive consumers (`doc.occurrence`, `doc.mate`, `doc.place`, visibility, materials,
+    /// exports) are safe.
+    fn later_record_blocks_dirty_body(&self, later: &[Record], feat_id: &str) -> bool {
+        let mut affected: BTreeSet<String> = BTreeSet::new();
+        affected.insert(feat_id.to_owned());
+
+        for rec in later {
+            if rec.resolved.get("beside").is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| affected.contains(self.resolve_feature_alias(id)))
+            }) {
+                return true;
+            }
+            let cmd = rec.command.as_str();
+            if matches!(cmd, OCCURRENCE | PATTERN_LINEAR | PATTERN_CIRCULAR) {
+                if let Some(def_raw) = rec
+                    .params
+                    .get("definition")
+                    .and_then(serde_json::Value::as_str)
+                    && affected.contains(self.resolve_feature_alias(def_raw))
+                {
+                    for created_id in record_created_ids(rec) {
+                        affected.insert(created_id);
+                    }
+                }
+                continue;
+            }
+            if cmd.starts_with("doc.export_")
+                || matches!(
+                    cmd,
+                    MATE | SET_MATE_VALUE
+                        | REMOVE_MATE
+                        | "doc.place"
+                        | "doc.show"
+                        | "doc.hide"
+                        | "doc.set_material"
+                )
+            {
+                continue;
+            }
+            if record_references_any_id(rec, &affected, |raw| self.resolve_feature_alias(raw)) {
+                return true;
+            }
+        }
+        // Also guard against any active feature whose recipe carries live edge projections
+        // referencing `feat_id` or any of its occurrences (even if added via an edit).
+        self.document.features.iter().any(|f| {
+            !f.suppressed
+                && f.recipe.as_ref().is_some_and(|recipe| {
+                    super::projection::has_projections(recipe)
+                        && value_projections_reference_any(&recipe.params, &affected, |raw| {
+                            self.resolve_feature_alias(raw)
+                        })
+                })
+        })
+    }
+}
+
+fn id_matches<'a>(
+    raw: &'a str,
+    targets: &BTreeSet<String>,
+    resolve: &impl Fn(&'a str) -> &'a str,
+) -> bool {
+    targets.contains(raw) || targets.contains(resolve(raw))
+}
+
+fn record_references_any_id<'a>(
+    record: &'a Record,
+    targets: &BTreeSet<String>,
+    resolve: impl Fn(&'a str) -> &'a str,
+) -> bool {
     for ids in record.resolved.values() {
-        if ids.iter().any(|id| id == feat_id) {
+        if ids.iter().any(|id| id_matches(id, targets, &resolve)) {
             return true;
         }
     }
@@ -691,7 +781,12 @@ fn record_references_id(record: &Record, feat_id: &str) -> bool {
         "body",
         "entity",
     ] {
-        if record.params.get(key).and_then(serde_json::Value::as_str) == Some(feat_id) {
+        if record
+            .params
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|raw| id_matches(raw, targets, &resolve))
+        {
             return true;
         }
     }
@@ -699,17 +794,27 @@ fn record_references_id(record: &Record, feat_id: &str) -> bool {
         .params
         .get("tools")
         .and_then(serde_json::Value::as_array)
-        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(feat_id)))
+        .is_some_and(|arr| {
+            arr.iter().any(|v| {
+                v.as_str()
+                    .is_some_and(|raw| id_matches(raw, targets, &resolve))
+            })
+        })
     {
         return true;
     }
+    value_projections_reference_any(&record.params, targets, resolve)
+}
+
+fn value_projections_reference_any<'a>(
+    params: &'a serde_json::Value,
+    targets: &BTreeSet<String>,
+    resolve: impl Fn(&'a str) -> &'a str,
+) -> bool {
     for nested_arr in [
-        record.params.get("projections"),
-        record.params.get("sections"),
-        record
-            .params
-            .get("params")
-            .and_then(|p| p.get("projections")),
+        params.get("projections"),
+        params.get("sections"),
+        params.get("params").and_then(|p| p.get("projections")),
     ]
     .into_iter()
     .flatten()
@@ -717,7 +822,11 @@ fn record_references_id(record: &Record, feat_id: &str) -> bool {
     {
         for item in nested_arr {
             for key in ["entity", "feature", "source", "body", "target"] {
-                if item.get(key).and_then(serde_json::Value::as_str) == Some(feat_id) {
+                if item
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|raw| id_matches(raw, targets, &resolve))
+                {
                     return true;
                 }
             }
