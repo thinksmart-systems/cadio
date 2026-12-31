@@ -8,6 +8,118 @@ pub(super) fn whole_torus(domain: cadio_model::Domain) -> bool {
     whole(domain.u0, domain.u1) && whole(domain.v0, domain.v1)
 }
 
+/// Exact `[v_min, v_max]` and `(v_start, v_end)` in the pcurve's continuous parameter chart
+/// for an analytic `Line2`, `Circle2`, or `Ellipse2` trim, including all interior stationary
+/// points (`dv/dtheta = 0`) so cusp crossings between fixed samples are never missed.
+fn analytic_pcurve_v_bounds(
+    pc: &cadio_model::PCurve,
+    forward: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    use cadio_model::PCurve;
+    let tau = std::f64::consts::TAU;
+    let pi = std::f64::consts::PI;
+    match *pc {
+        PCurve::Line2 { from, to } => {
+            if !from.y.is_finite() || !to.y.is_finite() {
+                return None;
+            }
+            let (v_start, v_end) = if forward {
+                (from.y, to.y)
+            } else {
+                (to.y, from.y)
+            };
+            Some((v_start.min(v_end), v_start.max(v_end), v_start, v_end))
+        }
+        PCurve::Circle2 {
+            centre,
+            radius,
+            start,
+            span,
+        } => {
+            if !centre.y.is_finite()
+                || !radius.is_finite()
+                || !start.is_finite()
+                || !span.is_finite()
+            {
+                return None;
+            }
+            let end = start + span;
+            let eval_v = |theta: f64| centre.y + radius * theta.sin();
+            let (v_start, v_end) = if forward {
+                (eval_v(start), eval_v(end))
+            } else {
+                (eval_v(end), eval_v(start))
+            };
+            let (lo, hi) = (start.min(end), start.max(end));
+            if hi - lo >= tau {
+                let amp = radius.abs();
+                return Some((centre.y - amp, centre.y + amp, v_start, v_end));
+            }
+            let mut v_min = v_start.min(v_end);
+            let mut v_max = v_start.max(v_end);
+            // Stationary points of `sin(theta)` occur at `theta = pi/2 + k * pi`.
+            let k_start = (lo / pi - 0.5).ceil() as i64;
+            let k_end = (hi / pi - 0.5).floor() as i64;
+            for k in k_start..=k_end {
+                let v = eval_v((k as f64 + 0.5) * pi);
+                v_min = v_min.min(v);
+                v_max = v_max.max(v);
+            }
+            Some((v_min, v_max, v_start, v_end))
+        }
+        PCurve::Ellipse2 {
+            centre,
+            x_axis,
+            major,
+            minor,
+            start,
+            span,
+        } => {
+            if !centre.y.is_finite()
+                || !x_axis.x.is_finite()
+                || !x_axis.y.is_finite()
+                || !major.is_finite()
+                || !minor.is_finite()
+                || !start.is_finite()
+                || !span.is_finite()
+            {
+                return None;
+            }
+            // `PCurve::Ellipse2` defines `y_axis = (-x_axis.y, x_axis.x)`, so
+            // `v(theta) = centre.y + (x_axis.y * major) cos(theta) + (x_axis.x * minor) sin(theta)`.
+            let a = x_axis.y * major;
+            let b = x_axis.x * minor;
+            let end = start + span;
+            let eval_v = |theta: f64| centre.y + a * theta.cos() + b * theta.sin();
+            let (v_start, v_end) = if forward {
+                (eval_v(start), eval_v(end))
+            } else {
+                (eval_v(end), eval_v(start))
+            };
+            let (lo, hi) = (start.min(end), start.max(end));
+            if hi - lo >= tau {
+                let amp = a.hypot(b);
+                return Some((centre.y - amp, centre.y + amp, v_start, v_end));
+            }
+            let mut v_min = v_start.min(v_end);
+            let mut v_max = v_start.max(v_end);
+            if a != 0.0 || b != 0.0 {
+                // `dv/dtheta = -a sin(theta) + b cos(theta) = 0` at `theta = atan2(b, a) + k * pi`.
+                let base = b.atan2(a);
+                let k_start = ((lo - base) / pi).ceil() as i64;
+                let k_end = ((hi - base) / pi).floor() as i64;
+                for k in k_start..=k_end {
+                    let v = eval_v(base + (k as f64) * pi);
+                    v_min = v_min.min(v);
+                    v_max = v_max.max(v);
+                }
+            }
+            Some((v_min, v_max, v_start, v_end))
+        }
+        PCurve::Nurbs2(_) => None,
+    }
+}
+
 /// Minimum axial radius `R + r cos(v)` reached on a closed parameter interval `[v_min, v_max]`.
 fn min_outer_radius_on_interval(
     major_radius: f64,
@@ -104,17 +216,21 @@ pub(super) fn spindle_stays_on_outer_lobe(
             ) = &coedge.pcurve
             {
                 let forward = coedge.sense == Sense::Forward;
-                for step in 0..=16 {
-                    let frac = step as f64 / 16.0;
-                    let t = if forward { frac } else { 1.0 - frac };
-                    let v = unwrap(pc.point_at(t).y, prev_v);
-                    prev_v = Some(v);
-                    v_min = v_min.min(v);
-                    v_max = v_max.max(v);
-                    face_v_min = face_v_min.min(v);
-                    face_v_max = face_v_max.max(v);
-                    saw_sample = true;
-                }
+                let Some((raw_min, raw_max, raw_start, raw_end)) =
+                    analytic_pcurve_v_bounds(pc, forward)
+                else {
+                    return false;
+                };
+                let shifted_start = unwrap(raw_start, prev_v);
+                let shift = shifted_start - raw_start;
+                let seg_min = raw_min + shift;
+                let seg_max = raw_max + shift;
+                prev_v = Some(raw_end + shift);
+                v_min = v_min.min(seg_min);
+                v_max = v_max.max(seg_max);
+                face_v_min = face_v_min.min(seg_min);
+                face_v_max = face_v_max.max(seg_max);
+                saw_sample = true;
                 continue;
             }
             let Some(edge) = body.edge(coedge.edge) else {
@@ -125,7 +241,7 @@ pub(super) fn spindle_stays_on_outer_lobe(
             };
             let forward =
                 (coedge.sense == Sense::Forward) == (body.edge_curve_sense(edge) == Sense::Forward);
-            let samples = 16usize;
+            let samples = 64usize;
             for step in 0..=samples {
                 let frac = step as f64 / samples as f64;
                 let t = if forward { frac } else { 1.0 - frac };
@@ -618,6 +734,82 @@ mod tests {
             radius: 0.4,
             start: 0.0,
             span: TAU,
+        });
+        assert!(!spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // Exact conic extrema guard: a full Circle2 of radius 2.0 rotated by pi/16 crosses the
+        // cusp at v_cusp = acos(-2/5) ~= 1.98231 between fixed 16-station samples (which only
+        // reach +-1.96157), and must be strictly refused.
+        face.loops[0].internal = false;
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Circle2 {
+            centre: Point2::new(PI, 0.0),
+            radius: 2.0,
+            start: PI / 16.0,
+            span: TAU,
+        });
+        assert!(!spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // Same for a rotated Ellipse2 whose true v-extremum exceeds v_cusp between sample stations.
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Ellipse2 {
+            centre: Point2::new(PI, 0.0),
+            x_axis: Vector2::new(0.0, 1.0),
+            major: 2.0,
+            minor: 0.5,
+            start: PI / 16.0,
+            span: TAU,
+        });
+        assert!(!spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // A partial Circle2 arc of radius 2.0 whose span stays strictly inside (-v_cusp, +v_cusp)
+        // is legitimately outer-lobe and must be admitted.
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Circle2 {
+            centre: Point2::new(PI, 0.0),
+            radius: 2.0,
+            start: -0.5,
+            span: 1.0,
+        });
+        assert!(spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // A partial Circle2 arc whose endpoints both stay below v_cusp (`2 * sin(pi/2 - 0.2) ~=
+        // 1.9601 < 1.9823`) but passes through its interior stationary point `theta = pi/2`
+        // (`v = 2.0 > v_cusp`) must be refused.
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Circle2 {
+            centre: Point2::new(PI, 0.0),
+            radius: 2.0,
+            start: PI * 0.5 - 0.2,
+            span: 0.4,
+        });
+        assert!(!spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // Same for a partial rotated Ellipse2 arc crossing its stationary point `theta = 0`
+        // (`v = 2.0 > v_cusp`) while both endpoints stay below v_cusp.
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Ellipse2 {
+            centre: Point2::new(PI, 0.0),
+            x_axis: Vector2::new(0.0, 1.0),
+            major: 2.0,
+            minor: 0.5,
+            start: -0.2,
+            span: 0.4,
+        });
+        assert!(!spindle_stays_on_outer_lobe(
+            &body, &face, centre, axis, major, minor
+        ));
+
+        // A Line2 whose endpoints both sit on the outer lobe (v = 0.5 and v = 5.5) but crosses
+        // v = PI continuously in the UV chart must be refused.
+        face.loops[0].coedges[0].pcurve = Some(PCurve::Line2 {
+            from: Point2::new(0.0, 0.5),
+            to: Point2::new(1.0, 5.5),
         });
         assert!(!spindle_stays_on_outer_lobe(
             &body, &face, centre, axis, major, minor
