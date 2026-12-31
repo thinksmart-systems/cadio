@@ -892,6 +892,15 @@ impl SolidAssembler {
         role: Option<SolidBoundary>,
     ) -> Result<(), KernelError> {
         let flip_faces = matches!(role, Some(SolidBoundary::Void(_)));
+        self.append_body_shell_oriented(body, role, flip_faces)
+    }
+
+    fn append_body_shell_oriented(
+        &mut self,
+        body: &Body,
+        role: Option<SolidBoundary>,
+        flip_faces: bool,
+    ) -> Result<(), KernelError> {
         let mut owners = BTreeMap::new();
         let mut v_map = BTreeMap::new();
         for v in &body.vertices {

@@ -207,8 +207,8 @@ pub(super) fn shell_with_local_trimming(
 }
 
 /// Outwardly offset a concave planar 3D solid by `distance > 0`, trimming local groove/slot
-/// self-intersections cleanly via exact complement erosion:
-/// `offset_outward(B, +d) = EnvBox \ ((EnvBox \ B) \ U_i outward_slab(F_i))`.
+/// self-intersections cleanly via exact complement erosion inside a conservatively padded stock:
+/// `offset_outward(B, +d) = Complement(EnvBox \ (B U U_i outward_slab(F_i)))`.
 pub(super) fn outward_offset_with_local_trimming(
     body: &Body,
     distance: f64,
@@ -224,36 +224,15 @@ pub(super) fn outward_offset_with_local_trimming(
         ));
     }
     let orig_vol = crate::mass::volume(body);
-    let Some((lo, hi)) = body_aabb(body) else {
+    let Some((mut env_lo, mut env_hi)) = body_aabb(body) else {
         return Err(KernelError::Degenerate {
             what: "solid body has no vertices",
         });
     };
-    let env_lo = [lo[0] - distance, lo[1] - distance, lo[2] - distance];
-    let env_hi = [hi[0] + distance, hi[1] + distance, hi[2] + distance];
-    let env_plane = Plane::new(
-        Point3::new(
-            0.5 * (env_lo[0] + env_hi[0]),
-            0.5 * (env_lo[1] + env_hi[1]),
-            0.5 * (env_lo[2] + env_hi[2]),
-        ),
-        Vector3::new(0.0, 0.0, 1.0),
-        Vector3::new(1.0, 0.0, 0.0),
-    );
-    let outer_box = extrude_on(
-        &Profile::rectangle(env_hi[0] - env_lo[0], env_hi[1] - env_lo[1]),
-        env_plane,
-        Limit::offset(0.5 * (env_hi[2] - env_lo[2])),
-        Limit::offset(0.5 * (env_hi[2] - env_lo[2])),
-        tolerance,
-    )?;
 
-    // Start with `outer_box` and carve away every face's exact outward mitered wall slab first
-    // (peeling the outer skin down to `body`), then carve away `body` itself. By De Morgan's law
-    // this yields the exact exterior air `outer_box \ (body U U_i slab_i)` without creating a
-    // hollow void shell or doing coplanar slab-to-slab unions.
-    let mut air_shells = vec![outer_box.clone()];
-
+    // Build all mitered outward wall slabs first so the enclosing complement stock is sized from
+    // the full conservative bounds of `body` and every mitered slab (orientation-independent, e.g.
+    // 45-degree rotated solids whose convex corners shift by `sqrt(2) * distance` along world axes).
     let adj = Adjacency::build(body);
     let empty_open = BTreeSet::new();
     let mut planar_groups: Vec<(Point3, Vector3, Vec<Body>)> = Vec::new();
@@ -287,46 +266,91 @@ pub(super) fn outward_offset_with_local_trimming(
     }
 
     let mut slabs: Vec<Body> = Vec::new();
-    let env_pad = (distance * 0.25).max(tolerance.linear() * 100.0);
     for (_, _, group_slabs) in planar_groups {
-        for slab in merge_overlapping_slabs(group_slabs, tolerance) {
-            slabs.push(expand_slab_on_env_boundary(
-                &slab, env_lo, env_hi, env_pad, tolerance,
-            ));
+        slabs.extend(merge_overlapping_slabs(group_slabs, tolerance));
+    }
+    for slab in &slabs {
+        if let Some((s_lo, s_hi)) = body_aabb(slab) {
+            for axis in 0..3 {
+                env_lo[axis] = env_lo[axis].min(s_lo[axis]);
+                env_hi[axis] = env_hi[axis].max(s_hi[axis]);
+            }
         }
     }
-    // Subtract largest slabs first so outer bounding slabs open the air shell immediately.
+    // Pad the complement stock strictly beyond all mitered slabs so no slab or body face is
+    // coplanar with the outer stock boundary at any 3D orientation.
+    let margin = distance.max(tolerance.linear() * 100.0);
+    let outer_lo = [env_lo[0] - margin, env_lo[1] - margin, env_lo[2] - margin];
+    let outer_hi = [env_hi[0] + margin, env_hi[1] + margin, env_hi[2] + margin];
+    let env_plane = Plane::new(
+        Point3::new(
+            0.5 * (outer_lo[0] + outer_hi[0]),
+            0.5 * (outer_lo[1] + outer_hi[1]),
+            0.5 * (outer_lo[2] + outer_hi[2]),
+        ),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let outer_box = extrude_on(
+        &Profile::rectangle(outer_hi[0] - outer_lo[0], outer_hi[1] - outer_lo[1]),
+        env_plane,
+        Limit::offset(0.5 * (outer_hi[2] - outer_lo[2])),
+        Limit::offset(0.5 * (outer_hi[2] - outer_lo[2])),
+        tolerance,
+    )?;
+
+    // Carve `body` and every outward mitered slab out of `outer_box`. The resulting void shell
+    // inside `air` is the exact inward-facing boundary of `body U U_i slab_i`.
     slabs.sort_by(|a, b| crate::mass::volume(b).total_cmp(&crate::mass::volume(a)));
-
-    for slab in slabs {
-        let mut next_air = Vec::new();
-        for air_shell in &air_shells {
-            if let Some(rem) = subtract_body_allowing_disjoint(air_shell, &slab, tolerance)? {
-                next_air.extend(split_into_single_shell_bodies(&rem));
-            }
-        }
-        air_shells = next_air;
-        if air_shells.is_empty() {
-            break;
-        }
-    }
-    if !air_shells.is_empty() {
-        let mut next_air = Vec::new();
-        for air_shell in &air_shells {
-            if let Some(rem) = subtract_body_allowing_disjoint(air_shell, body, tolerance)? {
-                next_air.extend(split_into_single_shell_bodies(&rem));
-            }
-        }
-        air_shells = next_air;
+    let mut air = subtract_body_allowing_disjoint(&outer_box, body, tolerance)?.ok_or(
+        KernelError::Degenerate {
+            what: "complement stock collapsed when carving base body",
+        },
+    )?;
+    for slab in &slabs {
+        air = subtract_body_allowing_disjoint(&air, slab, tolerance)?.ok_or(
+            KernelError::Degenerate {
+                what: "complement stock collapsed when carving outward slab",
+            },
+        )?;
     }
 
-    let mut out = outer_box;
-    for rem_air in &air_shells {
-        out =
-            combine_bodies(&out, rem_air, BooleanOperation::Removal, tolerance).or_else(|_| {
-                general_fuse(&out, rem_air, BooleanOperation::Removal, tolerance).map(|r| r.body)
-            })?;
+    // Invert every shell strictly inside `outer_box`: `Void` shells become `Outer` boundaries of
+    // the expanded solid, and any trapped interior `Outer` air pockets become `Void` cavities.
+    let env_eps = margin * 0.25;
+    let is_env_shell = |sub: &Body| -> bool {
+        body_aabb(sub).is_some_and(|(lo, hi)| {
+            (0..3).all(|a| {
+                (lo[a] - outer_lo[a]).abs() <= env_eps && (hi[a] - outer_hi[a]).abs() <= env_eps
+            })
+        })
+    };
+    let mut assembler = SolidAssembler::new(tolerance);
+    let owner = assembler.builder.id();
+    let mut added_outer = 0usize;
+    for shell in &air.shells {
+        if shell.faces.is_empty() {
+            continue;
+        }
+        let sub = super::extract_shell_subbody(&air, shell);
+        if is_env_shell(&sub) {
+            continue;
+        }
+        let role = if matches!(shell.boundary, Some(cadio_model::SolidBoundary::Void(_))) {
+            added_outer += 1;
+            Some(cadio_model::SolidBoundary::Outer(owner))
+        } else {
+            Some(cadio_model::SolidBoundary::Void(owner))
+        };
+        assembler.append_body_shell_oriented(&sub, role, true)?;
     }
+    if added_outer == 0 {
+        return Err(KernelError::Degenerate {
+            what: "outward offset complement produced no outer solid shell",
+        });
+    }
+    let mut out = assembler.finish(cadio_model::BodyKind::Solid);
+    crate::pcurve::fill_pcurves(&mut out);
 
     validate(&out).map_err(|e| KernelError::InvalidTopology { check: e.check() })?;
     let tris = tessellate(&out, tolerance)?;
@@ -434,36 +458,6 @@ fn build_open_extended_stock(
     Ok(stock)
 }
 
-fn expand_slab_on_env_boundary(
-    slab: &Body,
-    env_lo: [f64; 3],
-    env_hi: [f64; 3],
-    pad: f64,
-    tol: Tolerance,
-) -> Body {
-    let eps = tol.linear().max(1e-5) * 20.0;
-    let mut to_push = Vec::new();
-    for face in slab.shells.iter().flat_map(|s| &s.faces) {
-        let Some(SurfaceDef::Plane { origin, normal }) = slab.surface(face.surface) else {
-            continue;
-        };
-        let out = normal.normalized().unwrap_or(*normal) * face.sense.sign();
-        let on_env = (out.x < -0.99 && (origin.x - env_lo[0]).abs() <= eps)
-            || (out.x > 0.99 && (origin.x - env_hi[0]).abs() <= eps)
-            || (out.y < -0.99 && (origin.y - env_lo[1]).abs() <= eps)
-            || (out.y > 0.99 && (origin.y - env_hi[1]).abs() <= eps)
-            || (out.z < -0.99 && (origin.z - env_lo[2]).abs() <= eps)
-            || (out.z > 0.99 && (origin.z - env_hi[2]).abs() <= eps);
-        if on_env {
-            to_push.push(face.id);
-        }
-    }
-    if to_push.is_empty() {
-        return slab.clone();
-    }
-    crate::direct::offset_faces(slab, &to_push, pad).unwrap_or_else(|_| slab.clone())
-}
-
 fn split_into_single_shell_bodies(body: &Body) -> Vec<Body> {
     let has_void = body
         .shells
@@ -533,13 +527,58 @@ fn merge_overlapping_slabs(slabs: Vec<Body>, tolerance: Tolerance) -> Vec<Body> 
 fn body_aabb(body: &Body) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
+    let mut include = |p: Point3| {
+        if p.x.is_finite() && p.y.is_finite() && p.z.is_finite() {
+            lo[0] = lo[0].min(p.x);
+            lo[1] = lo[1].min(p.y);
+            lo[2] = lo[2].min(p.z);
+            hi[0] = hi[0].max(p.x);
+            hi[1] = hi[1].max(p.y);
+            hi[2] = hi[2].max(p.z);
+        }
+    };
     for v in &body.vertices {
-        lo[0] = lo[0].min(v.point.x);
-        lo[1] = lo[1].min(v.point.y);
-        lo[2] = lo[2].min(v.point.z);
-        hi[0] = hi[0].max(v.point.x);
-        hi[1] = hi[1].max(v.point.y);
-        hi[2] = hi[2].max(v.point.z);
+        include(v.point);
+    }
+    // Include curved edge extrema so full-circle cylinders (whose only vertices lie on one seam)
+    // and curved arcs produce conservative bounds rather than collapsing to their seam endpoints.
+    for curve in &body.curves {
+        match curve {
+            CurveDef::Line { .. } => {}
+            CurveDef::Circle {
+                centre,
+                normal,
+                radius,
+                ..
+            } => {
+                let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+                let ex = *radius * (1.0 - n.x * n.x).max(0.0).sqrt();
+                let ey = *radius * (1.0 - n.y * n.y).max(0.0).sqrt();
+                let ez = *radius * (1.0 - n.z * n.z).max(0.0).sqrt();
+                include(Point3::new(centre.x - ex, centre.y - ey, centre.z - ez));
+                include(Point3::new(centre.x + ex, centre.y + ey, centre.z + ez));
+            }
+            CurveDef::Ellipse {
+                centre,
+                major,
+                minor,
+                ..
+            } => {
+                let r = major.abs().max(minor.abs());
+                include(Point3::new(centre.x - r, centre.y - r, centre.z - r));
+                include(Point3::new(centre.x + r, centre.y + r, centre.z + r));
+            }
+            CurveDef::Nurbs(nurbs) => {
+                for &cp in &nurbs.control {
+                    include(cp);
+                }
+            }
+            CurveDef::CylinderSeam { .. } => {
+                for s in 0..=16 {
+                    include(curve.point_at(s as f64 / 16.0));
+                }
+            }
+        }
     }
     lo[0].is_finite().then_some((lo, hi))
 }

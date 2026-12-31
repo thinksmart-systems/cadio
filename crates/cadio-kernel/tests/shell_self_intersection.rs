@@ -278,6 +278,126 @@ fn outward_offset_solid_trims_narrow_concave_groove_cleanly() {
         1e-2,
         "outward offset narrow groove",
     );
+
+    // Regression (Codex P2): rotating the grooved solid 45 degrees about Z moves its outer convex
+    // corners by `sqrt(2) * d` along world axes. Outward offset must be orientation-independent
+    // and match the exact same analytical volume without clipping at `aabb + d`.
+    let rot_z45 = |x: f64, y: f64| -> Point2 {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        Point2::new(x * c - y * c, x * c + y * c)
+    };
+    let rot_block = extrude_on(
+        &Profile::polyline(&[
+            rot_z45(0.0, 0.0),
+            rot_z45(30.0, 0.0),
+            rot_z45(30.0, 20.0),
+            rot_z45(0.0, 20.0),
+        ])
+        .expect("rotated block profile"),
+        Plane::new(
+            Point3::new(0.0, 0.0, 6.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(6.0),
+        Limit::offset(6.0),
+        Tolerance::default(),
+    )
+    .expect("rotated block");
+    let rot_groove = extrude_on(
+        &Profile::polyline(&[
+            rot_z45(13.5, -1.0),
+            rot_z45(16.5, -1.0),
+            rot_z45(16.5, 21.0),
+            rot_z45(13.5, 21.0),
+        ])
+        .expect("rotated groove profile"),
+        Plane::new(
+            Point3::new(0.0, 0.0, 11.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ),
+        Limit::offset(3.0),
+        Limit::offset(3.0),
+        Tolerance::default(),
+    )
+    .expect("rotated groove");
+    let rot_grooved = combine_bodies(
+        &rot_block,
+        &rot_groove,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("cut rotated groove");
+    let rot_expanded = offset_solid(&rot_grooved, 2.0, Tolerance::default())
+        .expect("45-degree rotated outward offset trims narrow groove");
+    assert_watertight_and_volume(
+        &rot_expanded,
+        expected_vol,
+        1e-2,
+        "45-degree rotated outward offset narrow groove",
+    );
+}
+
+#[test]
+fn shell_stepped_bracket_with_offcenter_bore_seam_beyond_cavity() {
+    // Regression (Codex P2): place a through-bore (`r = 3.0`) near the +X wall (`cx = 32.0` inside
+    // `x in [0, 40]`, `wall = 3.0`). The expanded bore sleeve has radius `6.0` so its +X seam
+    // vertex sits at `x = 38.0`, strictly outside the inset cavity (`x in [3.0, 37.0]`), while the
+    // sleeve's -X arc penetrates deep into the cavity (`x = 26.0..37.0`). Conservative curved AABB
+    // bounds must keep the sleeve subtraction active so the wall around the bore is preserved.
+    let base = box_from_bounds(0.0, 40.0, 0.0, 20.0, 0.0, 20.0);
+    let step = box_from_bounds(0.0, 14.0, 0.0, 20.0, 20.0, 22.0);
+    let bracket = combine_bodies(&base, &step, BooleanOperation::Union, Tolerance::default())
+        .expect("stepped bracket");
+    let bore_plane = Plane::new(
+        Point3::new(32.0, 10.0, 10.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    );
+    let bore_tool = extrude_on(
+        &Profile::circle(3.0),
+        bore_plane,
+        Limit::offset(15.0),
+        Limit::offset(15.0),
+        Tolerance::default(),
+    )
+    .expect("off-center bore tool");
+    let bored = combine_bodies(
+        &bracket,
+        &bore_tool,
+        BooleanOperation::Removal,
+        Tolerance::default(),
+    )
+    .expect("off-center through bore");
+
+    let bottom = find_plane_face_at(
+        &bored,
+        Vector3::new(0.0, 0.0, -1.0),
+        Point3::new(20.0, 10.0, 0.0),
+    );
+    let wall = 3.0;
+    let shelled = shell_faces(&bored, &[bottom], wall, Tolerance::default())
+        .expect("shell stepped bracket with off-center bore");
+
+    // Analytical volume:
+    //   Outer bored volume = 40*20*20 + 14*20*2 - PI*3^2*20
+    //   Cavity = [3, 37] x [3, 17] x [0, 17] minus the portion of the `r=6` bore sleeve
+    //   (`cx=32, cy=10`) inside `[3, 37]`: circle of radius 6 centered at x=32 has a cap of width
+    //   `6 - 5 = 1` beyond `x=37`, area = PI*36 - (36*acos(5/6) - 5*sqrt(11)).
+    let r_sleeve = 6.0_f64;
+    let d_cut = 5.0_f64;
+    let cap_outside = r_sleeve * r_sleeve * (d_cut / r_sleeve).acos()
+        - d_cut * (r_sleeve * r_sleeve - d_cut * d_cut).sqrt();
+    let sleeve_inside_cavity = PI * r_sleeve * r_sleeve - cap_outside;
+    let expected_cavity = (34.0 * 14.0 - sleeve_inside_cavity) * 17.0 + (14.0 - 6.0) * 14.0 * 2.0;
+    let expected_vol = (40.0 * 20.0 * 20.0 + 14.0 * 20.0 * 2.0 - PI * 9.0 * 20.0) - expected_cavity;
+    assert_watertight_and_volume(
+        &shelled,
+        expected_vol,
+        0.5,
+        "stepped bored bracket with bore seam outside inset cavity",
+    );
 }
 
 #[test]
