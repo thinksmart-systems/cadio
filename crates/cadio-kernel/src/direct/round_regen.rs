@@ -124,7 +124,7 @@ pub(crate) fn reapply_preserved_rounds(
     // together if they now meet or stay independent cleanly.
     let mut edge_groups: Vec<(RoundKind, f64, Vec<[EntityId; 2]>)> = Vec::new();
     let mut rim_groups: Vec<(RoundKind, f64, EntityId, Vec<EntityId>)> = Vec::new();
-    let size_tol = tol.linear().max(1e-5);
+    let size_tol = tol.linear();
     for item in preserved {
         match item {
             PreservedRound::EdgeGroup {
@@ -134,7 +134,7 @@ pub(crate) fn reapply_preserved_rounds(
             } => {
                 if let Some((_, _, pairs)) = edge_groups
                     .iter_mut()
-                    .find(|(k, s, _)| *k == *kind && (*s - *size).abs() <= size_tol * (1.0 + *s))
+                    .find(|(k, s, _)| *k == *kind && (*s - *size).abs() <= size_tol)
                 {
                     for pair in support_pairs {
                         if !pairs.contains(pair) {
@@ -253,6 +253,9 @@ fn detect_edge_round_networks(
     let mut strip_map: BTreeMap<EntityId, StripCandidate> = BTreeMap::new();
     for fillet in &report.fillets {
         for &fid in &fillet.faces {
+            if edited_set.contains(&fid) {
+                continue;
+            }
             let Ok(face) = find_face(body, fid) else {
                 continue;
             };
@@ -285,12 +288,12 @@ fn detect_edge_round_networks(
     //    whose two adjacent chamfer faces have bevel angle 45°.
     if let ChamferPolicy::FilletsAndChamfers { inward_offset } = policy {
         let parallel_tol = tol.angular().max(1e-3);
-        let bisector_ang_tol = tol.angular().max(1e-4);
+        let bisector_ang_tol = tol.angular();
         let min_bevel = 5.0_f64.to_radians();
         let max_bevel = 85.0_f64.to_radians();
         for shell in &body.shells {
             for face in &shell.faces {
-                if strip_map.contains_key(&face.id) {
+                if edited_set.contains(&face.id) || strip_map.contains_key(&face.id) {
                     continue;
                 }
                 let Some(SurfaceDef::Plane { normal: fn0, .. }) = body.surface(face.surface) else {
@@ -389,6 +392,13 @@ fn detect_edge_round_networks(
             }
         }
     }
+
+    // Drop any face falsely matched as a chamfer between two opposite chamfer strips (e.g. a wall
+    // bordered by two parallel bevels whose own supports are both in `strip_map`).
+    let initial_strips: BTreeSet<EntityId> = strip_map.keys().copied().collect();
+    strip_map.retain(|_, s| {
+        !(initial_strips.contains(&s.supports[0]) && initial_strips.contains(&s.supports[1]))
+    });
 
     if strip_map.is_empty() {
         return Vec::new();
@@ -652,14 +662,14 @@ fn compute_planar_chamfer_size(
             d1 = Some(dist);
         }
     }
-    let lin_tol = tol.linear().max(1e-6);
+    let lin_tol = tol.linear();
     let (a, b) = (d0?, d1?);
     if a <= lin_tol || b <= lin_tol {
         return None;
     }
     // Equal-distance chamfer check within modeling tolerance (do not average genuinely
     // asymmetric chamfers with nearby setbacks such as 2.0 vs 2.01).
-    if (a - b).abs() > lin_tol * 5.0 {
+    if (a - b).abs() > lin_tol * 2.0 {
         return None;
     }
     Some(0.5 * (a + b))
@@ -1051,12 +1061,12 @@ pub(super) fn grade_tolerance_order(body: &mut Body) {
 }
 
 fn group_strips_into_preserved(strips: &[StripCandidate], tol: Tolerance) -> Vec<PreservedRound> {
-    let size_tol = tol.linear().max(1e-5);
+    let size_tol = tol.linear();
     let mut groups: Vec<(RoundKind, f64, Vec<[EntityId; 2]>)> = Vec::new();
     for strip in strips {
         if let Some((_, _, pairs)) = groups
             .iter_mut()
-            .find(|(k, s, _)| *k == strip.kind && (*s - strip.size).abs() <= size_tol * (1.0 + *s))
+            .find(|(k, s, _)| *k == strip.kind && (*s - strip.size).abs() <= size_tol)
         {
             if !pairs.contains(&strip.supports) {
                 pairs.push(strip.supports);

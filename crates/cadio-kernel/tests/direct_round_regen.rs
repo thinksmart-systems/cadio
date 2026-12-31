@@ -727,3 +727,67 @@ fn asymmetric_chamfer_with_nearby_setbacks_is_not_averaged_to_equal_distance() {
         "outward offset must preserve exact asymmetric cone slope (got {s_off}, orig {s_orig})"
     );
 }
+
+#[test]
+fn distinct_nearby_round_sizes_on_same_support_are_not_coalesced() {
+    // Regression (Codex P2): two opposite top-edge chamfers with nearby but distinct equal-distance
+    // setbacks (100.0 and 100.0005) on a fine-tolerance body (1e-7) must remain in separate
+    // regeneration groups so moving the top face preserves both exact dimensions instead of
+    // coalescing them to one size.
+    let tol = Tolerance::default().with_linear(1e-7).expect("1e-7 tol");
+    let bx = extrude(
+        &Profile::rectangle(400.0, 200.0),
+        Limit::offset(100.0),
+        Limit::offset(100.0),
+        tol,
+    )
+    .expect("large box");
+    let top = find_plane_by_normal(&bx, Vector3::new(0.0, 0.0, 1.0));
+    let left = find_plane_by_normal(&bx, Vector3::new(-1.0, 0.0, 0.0));
+    let e_left = shared_edge(&bx, top, left);
+    let c1 = chamfer_edges(&bx, &[e_left], 100.0, tol)
+        .expect("100.0 left chamfer")
+        .body;
+    let top1 = find_plane_by_normal(&c1, Vector3::new(0.0, 0.0, 1.0));
+    let right1 = find_plane_by_normal(&c1, Vector3::new(1.0, 0.0, 0.0));
+    let e_right = shared_edge(&c1, top1, right1);
+    let c2 = chamfer_edges(&c1, &[e_right], 100.0005, tol)
+        .expect("100.0005 right chamfer")
+        .body;
+    assert_valid_watertight(&c2, "initial dual-size chamfered box");
+
+    let top2 = find_plane_by_normal(&c2, Vector3::new(0.0, 0.0, 1.0));
+    let (moved, journal) = move_faces_journalled(&c2, &[top2], Vector3::new(0.0, 0.0, 20.0))
+        .expect("move top with 100.0 and 100.0005 chamfers");
+    assert!(
+        journal.is_empty(),
+        "dual-size chamfer lineage lost: {journal:?}"
+    );
+    assert_valid_watertight(&moved, "moved dual-size chamfered box");
+
+    let top_after = find_plane_by_normal(&moved, Vector3::new(0.0, 0.0, 1.0));
+    let top_face = moved
+        .shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| f.id == top_after)
+        .expect("top face after move");
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for coedge in top_face.loops.iter().flat_map(|l| &l.coedges) {
+        let edge = moved.edge(coedge.edge).expect("edge");
+        for vid in edge.vertices {
+            let x = moved.vertex(vid).expect("vertex").point.x;
+            x_min = x_min.min(x);
+            x_max = x_max.max(x);
+        }
+    }
+    assert!(
+        (x_min - (-100.0)).abs() < 1e-6,
+        "left 100.0 chamfer must stay exact: x_min={x_min}"
+    );
+    assert!(
+        (x_max - 99.9995).abs() < 1e-6,
+        "right 100.0005 chamfer must stay exact: x_max={x_max}"
+    );
+}
