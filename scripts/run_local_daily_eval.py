@@ -411,6 +411,43 @@ def detect_primary_account_preflight_fallback_reason(
     return inspect_alan_account_row_fallback_reason(rows_by_id[account], now_unix=now_unix)
 
 
+def _classify_failed_agent_bench_task_quota_reason(task: dict[str, Any]) -> str | None:
+    """Require EVERY failed benchmark case in a slice (not merely the aggregate) to be quota-only."""
+    failed_cases = task.get("failed_cases")
+    if failed_cases is not None:
+        if not isinstance(failed_cases, list) or not failed_cases:
+            return None
+        matched_reasons: list[str] = []
+        for case in failed_cases:
+            if not isinstance(case, dict):
+                return None
+            if case.get("has_non_error_failure") is True:
+                return None
+            bad_checks = case.get("bad_checks")
+            if isinstance(bad_checks, list) and len(bad_checks) > 0:
+                return None
+            errors = case.get("errors")
+            if not isinstance(errors, list) or not errors:
+                return None
+            for err in errors:
+                if not isinstance(err, str) or not err.strip():
+                    return None
+                reason_code = _match_quota_pattern(err)
+                if reason_code is None:
+                    return None
+                matched_reasons.append(reason_code)
+        return matched_reasons[0] if matched_reasons else None
+
+    # No structured per-case breakdown: fail closed on aggregated multi-case slice strings
+    # (which could mix a modeling failure and a 429), and only match top-level runtime errors.
+    fr = task.get("failure_reason")
+    if not isinstance(fr, str) or not fr.strip():
+        return None
+    if fr.strip().startswith("agent-bench failures in "):
+        return None
+    return _match_quota_pattern(fr)
+
+
 def classify_quota_fallback_reason(
     *,
     receipt: dict[str, Any] | None,
@@ -423,9 +460,10 @@ def classify_quota_fallback_reason(
     1. Zero product/deterministic hard redlines fired (geometry/STEP/confinement/hang/CI/SHA).
     2. Zero deterministic non-`agent_bench` substrates failed.
     3. The primary run did NOT exceed `--max-budget-usd`.
-    4. When a structured receipt with tasks exists, EVERY failed `agent_bench` task must
-       individually carry a quota / rate-limit / 429 / cooldown / credit / unavailable error
-       (so mixed genuine modeling regressions + 429 NEVER fall back).
+    4. When a structured receipt with tasks exists, EVERY failed `agent_bench` task AND every
+       failed benchmark case within each slice must individually carry a quota / rate-limit /
+       429 / cooldown / credit / unavailable error (so mixed genuine modeling regressions + 429
+       within or across slices NEVER fall back).
     5. Only when no structured task receipt was produced does stderr/stdout get inspected.
     """
     has_structured_tasks = False
@@ -465,10 +503,7 @@ def classify_quota_fallback_reason(
             return None
         matched_reasons: list[str] = []
         for task in failed_agent_bench:
-            fr = task.get("failure_reason")
-            if not isinstance(fr, str) or not fr.strip():
-                return None
-            reason_code = _match_quota_pattern(fr)
+            reason_code = _classify_failed_agent_bench_task_quota_reason(task)
             if reason_code is None:
                 return None
             matched_reasons.append(reason_code)

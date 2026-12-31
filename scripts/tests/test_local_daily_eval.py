@@ -286,6 +286,14 @@ if mode == "quota_then_pass" and account == BEHAVIOR.get("primary_account", "cha
                     "retries": 0,
                     "hard_redlines": ["process_crash"],
                     "failure_reason": f"agent-bench failures in {{t['id']}}: task_01 [errors: {{err_msg}}]",
+                    "failed_cases": [
+                        {{
+                            "id": "task_01",
+                            "bad_checks": [],
+                            "errors": [err_msg],
+                            "has_non_error_failure": False,
+                        }}
+                    ],
                     "cost_usd": BEHAVIOR.get("primary_cost_usd", 0.0),
                 }})
             else:
@@ -1258,7 +1266,7 @@ raise SystemExit(1)
                 stdout="",
             )
         )
-        # All failed agent_bench tasks hit no_access / usage_limit -> fallback allowed!
+        # All failed agent_bench tasks/cases hit no_access -> fallback allowed!
         self.assertEqual(
             lde.classify_quota_fallback_reason(
                 receipt={
@@ -1276,6 +1284,14 @@ raise SystemExit(1)
                             "status": "fail",
                             "hard_redlines": ["process_crash"],
                             "failure_reason": "agent-bench failures in c3: part_01 [errors: HTTP Error 502 (aP error: no_access)]",
+                            "failed_cases": [
+                                {
+                                    "id": "part_01",
+                                    "bad_checks": [],
+                                    "errors": ["HTTP Error 502: Bad Gateway (aP error: no_access)"],
+                                    "has_non_error_failure": False,
+                                }
+                            ],
                         },
                     ],
                 },
@@ -1283,6 +1299,45 @@ raise SystemExit(1)
                 stdout="",
             ),
             "account_unavailable",
+        )
+        # Aggregated slice string without structured failed_cases MUST fail closed (could mask mixed failure)!
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(
+                receipt={
+                    "hard_redline_violations": [],
+                    "tasks": [
+                        {
+                            "id": "c3-agent-bench-new-part",
+                            "substrate": "agent_bench",
+                            "status": "fail",
+                            "hard_redlines": ["process_crash"],
+                            "failure_reason": "agent-bench failures in c3: modeling_bad(volume), quota_bad [errors: HTTP Error 429]",
+                        },
+                    ],
+                },
+                stderr="",
+                stdout="",
+            )
+        )
+        # Top-level agent-bench preflight/subprocess failure (not an aggregated slice) still classifies cleanly.
+        self.assertEqual(
+            lde.classify_quota_fallback_reason(
+                receipt={
+                    "hard_redline_violations": [],
+                    "tasks": [
+                        {
+                            "id": "c3-agent-bench-new-part",
+                            "substrate": "agent_bench",
+                            "status": "fail",
+                            "hard_redlines": ["process_crash"],
+                            "failure_reason": "agent-bench exited with unexpected code 2: HTTP Error 429: Too Many Requests",
+                        },
+                    ],
+                },
+                stderr="",
+                stdout="",
+            ),
+            "http_429",
         )
         # Non-quota error -> NO fallback.
         self.assertIsNone(
@@ -1440,6 +1495,127 @@ raise SystemExit(1)
         self.assertEqual(
             lde.classify_quota_fallback_reason(receipt=receipt, stderr="", stdout=""),
             "http_429",
+        )
+
+        # Mixed single-slice failure: one case fails modeling check (volume=False), another hits HTTP 429
+        # -> MUST fail closed (NO fallback)!
+        mixed_slice_bench = {
+            "ok": True,
+            "cost_usd": 0.1,
+            "latency_ms": 200,
+            "budget_exhausted": False,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": "modeling_bad",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "failed",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": None,
+                                "checks": {"volume": False},
+                            }
+                        ],
+                    },
+                    {
+                        "id": "quota_bad",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "subprocess_error",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": err_text,
+                                "checks": {},
+                            }
+                        ],
+                    },
+                ],
+            },
+        }
+        mixed_sliced = runner._slice_agent_bench(task_def, mixed_slice_bench)
+        self.assertEqual(mixed_sliced["status"], "fail")
+        self.assertEqual(len(mixed_sliced["failed_cases"]), 2)
+        mixed_receipt = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=[
+                (
+                    {**t, **mixed_sliced}
+                    if t["id"] == "c3-agent-bench-new-part"
+                    else {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0}
+                )
+                for t in scorecard_mod.EVAL_CATALOG
+            ],
+            eval_mode="live",
+        )
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(receipt=mixed_receipt, stderr="", stdout=""),
+            "Mixed modeling failure + 429 inside one benchmark slice must NEVER trigger fallback",
+        )
+
+        # Mixed trials within ONE case (attempt 1 failed volume check, attempt 2 hit 429) -> MUST fail closed!
+        mixed_trial_bench = {
+            "ok": True,
+            "cost_usd": 0.1,
+            "latency_ms": 200,
+            "budget_exhausted": False,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": "mixed_case",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "failed",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": None,
+                                "checks": {"volume": False},
+                            },
+                            {
+                                "status": "subprocess_error",
+                                "passed": False,
+                                "timed_out": False,
+                                "error": err_text,
+                                "checks": {},
+                            },
+                        ],
+                    }
+                ],
+            },
+        }
+        mixed_trial_sliced = runner._slice_agent_bench(task_def, mixed_trial_bench)
+        mixed_trial_receipt = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=[
+                (
+                    {**t, **mixed_trial_sliced}
+                    if t["id"] == "c3-agent-bench-new-part"
+                    else {**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0}
+                )
+                for t in scorecard_mod.EVAL_CATALOG
+            ],
+            eval_mode="live",
+        )
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(receipt=mixed_trial_receipt, stderr="", stdout=""),
+            "Mixed modeling trial + 429 trial within one case must NEVER trigger fallback",
         )
 
 
