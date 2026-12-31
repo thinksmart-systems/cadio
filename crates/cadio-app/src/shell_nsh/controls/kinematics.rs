@@ -115,20 +115,30 @@ fn motion_playback_panel(w: Window) -> impl IntoElement {
         }
         let t = w.colors();
         let name_play = param.name.clone();
+        let param_play = param.clone();
         let play_parts = use_button_parts(ButtonPartsConfig::new(
             "cadio.inspector:motion:play",
-            if playing.get() {
-                format!("Pause {name_play}")
-            } else {
-                format!("Play {name_play}")
-            },
+            format!("Play or pause {name_play}"),
             move || {
                 let next = !playing.get_untracked();
                 if next {
-                    direction.set(1.0);
-                    live_value.set(param.value);
+                    let current = w
+                        .read(active_motion_param)
+                        .filter(|p| p.name == param_play.name)
+                        .map(|p| p.value)
+                        .unwrap_or_else(|| live_value.get_untracked());
+                    let start_dir = if !param_play.periodic && current >= param_play.max - 1e-6 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    direction.set(start_dir);
+                    live_value.set(current);
+                    playing.set(true);
+                } else {
+                    playing.set(false);
+                    w.notify();
                 }
-                playing.set(next);
                 Ok(())
             },
         ));
@@ -157,11 +167,7 @@ fn motion_playback_panel(w: Window) -> impl IntoElement {
                     .rounded(px(t.radius_control))
                     .child(
                         text(move || {
-                            let val = if playing.get() {
-                                live_value.get()
-                            } else {
-                                param.value
-                            };
+                            let val = live_value.get();
                             if param.unit.is_empty() {
                                 format!("{}  {val:.1}", param.name)
                             } else {
@@ -241,9 +247,11 @@ fn motion_playback_panel(w: Window) -> impl IntoElement {
                                 live_value.set(next);
                                 if !keep_playing {
                                     playing.set(false);
+                                    w.notify();
                                 }
                             } else {
                                 playing.set(false);
+                                w.notify();
                             }
                         },
                     );
