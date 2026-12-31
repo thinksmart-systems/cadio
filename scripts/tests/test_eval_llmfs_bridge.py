@@ -467,6 +467,92 @@ class EvalLlmFsBridgeTests(unittest.TestCase):
             self.assertEqual(fail_res["cost_usd"], 0.0)
             self.assertIn("preflight failed", fail_res["error"])
 
+    def test_sanitize_tool_parameters_schema_inlines_defs_and_breaks_recursive_cycles(self) -> None:
+        raw_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "ShellParams",
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "selector": {
+                    "description": "Face selector",
+                    "anyOf": [{"$ref": "#/$defs/FaceSelector"}, {"type": "null"}],
+                },
+                "axis": {"$ref": "#/$defs/Axis", "description": "World axis"},
+                "dangling": {"$ref": "#/$defs/DoesNotExist"},
+            },
+            "required": ["id"],
+            "$defs": {
+                "Axis": {"type": "string", "enum": ["x", "y", "z"]},
+                "FaceSelector": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "const": "bore"},
+                            },
+                            "required": ["kind"],
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "const": "and"},
+                                "selectors": {
+                                    "type": "array",
+                                    "items": {"$ref": "#/$defs/FaceSelector"},
+                                },
+                            },
+                            "required": ["kind", "selectors"],
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "const": "not"},
+                                "selector": {"$ref": "#/$defs/FaceSelector"},
+                            },
+                            "required": ["kind", "selector"],
+                        },
+                    ]
+                },
+            },
+        }
+        snapshot = json.dumps(raw_schema, sort_keys=True)
+        doc = bridge.build_llmfs_request_doc(
+            {
+                "model": "gemini-4-neon",
+                "messages": [{"role": "user", "content": "Shell body"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "doc__shell",
+                            "description": "Shell a body",
+                            "parameters": raw_schema,
+                        },
+                    }
+                ],
+            }
+        )
+        # Caller schema must not be mutated.
+        self.assertEqual(json.dumps(raw_schema, sort_keys=True), snapshot)
+
+        params = doc["tools"][0]["parameters"]
+        serialized = json.dumps(params)
+        self.assertNotIn("$ref", serialized)
+        self.assertNotIn("$defs", serialized)
+        self.assertNotIn("$schema", serialized)
+        # Non-recursive ref inlined with sibling description preserved.
+        self.assertEqual(params["properties"]["axis"]["enum"], ["x", "y", "z"])
+        self.assertEqual(params["properties"]["axis"]["description"], "World axis")
+        # Recursive self-ref expanded once and broken on cycle.
+        first_selector = params["properties"]["selector"]["anyOf"][0]
+        self.assertEqual(len(first_selector["oneOf"]), 3)
+        nested_and_item = first_selector["oneOf"][1]["properties"]["selectors"]["items"]
+        self.assertEqual(nested_and_item["type"], "object")
+        self.assertIn("FaceSelector", nested_and_item["description"])
+        # Unresolvable ref degrades safely to object.
+        self.assertEqual(params["properties"]["dangling"], {"type": "object"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -160,6 +160,9 @@ UNAVAILABLE_CREDENTIAL_VALUES: frozenset[str] = frozenset(
 EXHAUSTED_QUOTA_VALUES: frozenset[str] = frozenset(
     {"exhausted", "exceeded", "depleted", "rate_limited", "rate-limited", "cooldown", "blocked"}
 )
+QUOTA_COOLDOWN_KINDS: frozenset[str] = frozenset(
+    {"rate_limited", "quota_window_exhausted", "credit_exhausted"}
+)
 
 
 class LocalEvalError(RuntimeError):
@@ -324,8 +327,13 @@ def inspect_alan_account_row_fallback_reason(
     cooldown = row.get("cooldown")
     if isinstance(cooldown, dict):
         until_unix = cooldown.get("until_unix")
-        if _is_finite_number(until_unix) and float(until_unix) > now:
-            return f"preflight:cooldown:until_unix={int(until_unix)}"
+        kind = str(cooldown.get("kind") or "").strip().lower()
+        if (
+            _is_finite_number(until_unix)
+            and float(until_unix) > now
+            and kind in QUOTA_COOLDOWN_KINDS
+        ):
+            return f"preflight:cooldown:{kind}:until_unix={int(until_unix)}"
 
     quota = row.get("quota")
     if isinstance(quota, dict):

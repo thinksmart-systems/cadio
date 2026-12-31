@@ -885,7 +885,7 @@ raise SystemExit(1)
                     "id": "chatgpt-main",
                     "provider": "chatgpt",
                     "credential": "configured",
-                    "cooldown": {"until_unix": future_unix},
+                    "cooldown": {"kind": "rate_limited", "until_unix": future_unix},
                     "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
                 },
                 {
@@ -910,7 +910,7 @@ raise SystemExit(1)
 
         self.assertEqual(rc, 0)
         self.assertTrue(summary["fallback_used"])
-        self.assertEqual(summary["fallback_reason"], f"preflight:cooldown:until_unix={future_unix}")
+        self.assertEqual(summary["fallback_reason"], f"preflight:cooldown:rate_limited:until_unix={future_unix}")
         self.assertEqual(summary["account"], "vertex-main")
         self.assertEqual(summary["model"], "gemini-4-neon")
         self.assertEqual(summary["reasoning_effort"], "medium")
@@ -937,13 +937,34 @@ raise SystemExit(1)
             ),
             "preflight:account_unavailable:credential=unset",
         )
-        # 3. Expired cooldown does NOT trigger fallback.
+        # 3. Expired cooldown does NOT trigger fallback, and non-quota cooldown kinds
+        #    (auth_failed, upstream_unavailable, missing kind) MUST NOT trigger fallback!
         self.assertIsNone(
             lde.inspect_alan_account_row_fallback_reason(
-                {"id": "chatgpt-main", "credential": "configured", "cooldown": {"until_unix": past_unix}},
+                {"id": "chatgpt-main", "credential": "configured", "cooldown": {"kind": "rate_limited", "until_unix": past_unix}},
                 now_unix=2_000_000_000,
             )
         )
+        for non_quota_cooldown in (
+            {"kind": "auth_failed", "reason": "stream_error:authentication", "until_unix": future_unix},
+            {"kind": "upstream_unavailable", "until_unix": future_unix},
+            {"until_unix": future_unix},
+        ):
+            self.assertIsNone(
+                lde.inspect_alan_account_row_fallback_reason(
+                    {"id": "chatgpt-main", "credential": "configured", "cooldown": non_quota_cooldown},
+                    now_unix=2_000_000_000,
+                ),
+                msg=f"non-quota cooldown must fail closed: {non_quota_cooldown!r}",
+            )
+        for quota_kind in ("rate_limited", "quota_window_exhausted", "credit_exhausted"):
+            self.assertEqual(
+                lde.inspect_alan_account_row_fallback_reason(
+                    {"id": "chatgpt-main", "credential": "configured", "cooldown": {"kind": quota_kind, "until_unix": future_unix}},
+                    now_unix=2_000_000_000,
+                ),
+                f"preflight:cooldown:{quota_kind}:until_unix={future_unix}",
+            )
         # 4. Non-expired window with remaining <= 0 triggers fallback; expired window does not.
         self.assertEqual(
             lde.inspect_alan_account_row_fallback_reason(
