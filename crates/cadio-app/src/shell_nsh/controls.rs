@@ -1175,13 +1175,24 @@ pub(super) fn workbench_with_camera(
         .child(bindings)
         .child(dynamic(move || {
             w.changed.get();
-            if w.read(|s| s.refusal_card().is_some()) {
+            let (has_refusal, sketch_bar_visible) = w.read(|s| {
+                (
+                    s.refusal_card().is_some(),
+                    s.focus_mode() && s.sketch_open(),
+                )
+            });
+            if has_refusal {
+                // Status bar is 23px tall and Focus 2D Sketch toolbar is 30px tall at viewport
+                // bottom=58px (window bottom 81..111px). Lift the refusal toast cleanly above it
+                // with a 9px gap (window bottom=120px) whenever Focus Sketch mode is active.
+                let bottom_offset = if sketch_bar_visible { 120. } else { 74. };
                 view()
                     .absolute()
                     .left(px(0.))
                     .right(px(0.))
-                    .bottom(px(74.))
-                    .z_index(28)
+                    .bottom(px(bottom_offset))
+                    .px(px(12.))
+                    .z_index(29)
                     .flex()
                     .flex_row()
                     .justify_center()

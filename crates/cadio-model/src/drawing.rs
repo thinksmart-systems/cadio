@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::drawing_polish::validate_bom_balloon;
 pub use crate::drawing_polish::{
-    BreakInterval, BreakOrientation, BreakStyle, BreakViewSpec, insert_break_interval,
-    validate_break_intervals,
+    BreakInterval, BreakOrientation, BreakStyle, BreakViewSpec, DimensionBox2D,
+    annotation_label_box, insert_break_interval, resolve_diameter_leader_angle,
+    resolve_linear_dimension_offset, select_non_overlapping_view_origin, validate_break_intervals,
 };
 use crate::topology::EntityId;
 

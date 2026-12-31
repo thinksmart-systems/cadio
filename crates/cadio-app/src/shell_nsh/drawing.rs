@@ -2,7 +2,8 @@
 //! geometry and annotations as the exchange writer, including hidden lines and projected detail.
 use super::controls::{Window, named, pane};
 use super::drawing_actions::{
-    add_auto_dimension, add_view_popover, create_production_sheet, sheet_picker_popover,
+    add_auto_dimension, add_view_popover, create_production_sheet, export_path_for_sheet,
+    sheet_picker_popover,
 };
 use super::focus::focus_icon;
 use crate::{
@@ -67,8 +68,23 @@ impl DrawingWorkbench {
         } else {
             self.view
                 .sheet()
+                .filter(|name| session.drawing_sheets().contains_key(*name))
                 .map(str::to_owned)
                 .or_else(|| session.drawing_sheets().keys().next().cloned())
+        }
+    }
+    fn sync_active_sheet(&mut self, session: &Session) {
+        if self.prefer_quick {
+            return;
+        }
+        if let Some(current) = self.view.sheet()
+            && !session.drawing_sheets().contains_key(current)
+        {
+            let fallback = session.drawing_sheets().keys().next().cloned();
+            self.view.set_sheet(fallback);
+            self.source = None;
+            self.error = None;
+            self.last_export = None;
         }
     }
     fn update_quick(&mut self, session: &Session, params: &Value, result: &mut Value) {
@@ -150,6 +166,8 @@ impl DrawingWorkbench {
         if params.get("sheet").and_then(Value::as_str).is_some() {
             self.prefer_quick = false;
             self.last_export = None;
+        } else {
+            self.sync_active_sheet(session);
         }
         if self.prefer_quick {
             self.update_quick(session, params, result);
@@ -178,6 +196,7 @@ impl DrawingWorkbench {
         if !self.open {
             return None;
         }
+        self.sync_active_sheet(session);
         let key = self.key(session);
         if let Some((cached, src)) = &self.source
             && key == *cached
@@ -211,12 +230,6 @@ impl DrawingWorkbench {
         self.source = Some((self.key(session), source.clone()));
         source
     }
-}
-
-fn save_path(session: &Session) -> Option<String> {
-    let source = std::path::Path::new(session.path()?);
-    let name = format!("{}_sheet.pdf", source.file_stem()?.to_string_lossy());
-    Some(source.with_file_name(name).display().to_string())
 }
 
 fn zoom(w: Window, factor: f32) {
@@ -370,13 +383,17 @@ fn focus_drawing_bar(w: Window) -> View {
             let d = &s.drawing().view;
             let doc = s.session();
             let sheets: Vec<String> = doc.drawing_sheets().keys().cloned().collect();
+            let effective = s.drawing().effective_sheet(doc);
+            let export_path = effective
+                .as_deref()
+                .and_then(|name| export_path_for_sheet(doc, name, sheets.len() > 1));
             (
                 d.include_section,
                 d.section_axis,
                 d.section_offset,
-                s.drawing().effective_sheet(doc),
+                effective,
                 sheets,
-                save_path(doc),
+                export_path,
                 doc.unit().as_str(),
                 s.drawing().export_notice().map(str::to_owned),
             )

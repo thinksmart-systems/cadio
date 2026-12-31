@@ -317,25 +317,23 @@ impl Geometry {
                     .iter()
                     .map(|&(after, through)| ((after + n - shift) % n, through))
                     .collect();
-                match survivors.as_slice() {
-                    [(s0, s1)] if s0.distance(a) <= 1e-6 => {
-                        rotated_pts.push(*s1);
-                    }
-                    [(s0, s1)] if s1.distance(b) <= 1e-6 => {
-                        rotated_pts.insert(0, *s0);
+                let mut attached_tail = false;
+                let mut attached_head = false;
+                for &(s0, s1) in &survivors {
+                    if !attached_tail && s0.distance(a) <= 1e-6 {
+                        rotated_pts.push(s1);
+                        attached_tail = true;
+                    } else if !attached_head && s1.distance(b) <= 1e-6 {
+                        rotated_pts.insert(0, s0);
                         for (after, _) in &mut rotated_arcs {
                             *after += 1;
                         }
+                        attached_head = true;
+                    } else {
+                        sketch
+                            .construction_lines
+                            .push(ConstructionSegment { from: s0, to: s1 });
                     }
-                    [(s0, s1), (s2, s3)] => {
-                        let _ = (s0, s3);
-                        rotated_pts.push(*s1);
-                        rotated_pts.insert(0, *s2);
-                        for (after, _) in &mut rotated_arcs {
-                            *after += 1;
-                        }
-                    }
-                    _ => {}
                 }
                 sketch.points = rotated_pts;
                 sketch.arcs = rotated_arcs;
@@ -343,9 +341,10 @@ impl Geometry {
                 sketch.constraints.clear();
                 sketch.pending_constraint_bindings.clear();
             } else if n == 2 {
-                if let Some(&(s0, s1)) = survivors.first() {
-                    sketch.points = vec![s0, s1];
-                }
+                let Some(&(s0, s1)) = survivors.first() else {
+                    return Err("trim would remove the only remaining segment".to_owned());
+                };
+                sketch.points = vec![s0, s1];
                 for &(sa, sb) in survivors.iter().skip(1) {
                     sketch
                         .construction_lines
@@ -442,6 +441,11 @@ impl Geometry {
             }
             others.push((seg.from, seg.to));
         }
+        for proj in &sketch.projected_edges {
+            for w in proj.points.windows(2) {
+                others.push((w[0], w[1]));
+            }
+        }
 
         // Both ends are candidates; an explicit `end` names one, otherwise the nearer meeting wins.
         let mut best: Option<(f64, bool, cadio_model::Point2)> = None;
@@ -464,7 +468,8 @@ impl Geometry {
             }
         }
         let Some((distance, extend_end, meeting)) = best else {
-            let why = cadio_kernel::extend_to_first_intersection(a, b, true, &others)
+            let probe_end = parsed.end.unwrap_or(true);
+            let why = cadio_kernel::extend_to_first_intersection(a, b, probe_end, &others)
                 .err()
                 .map(|error| error.words().to_owned())
                 .unwrap_or_else(|| "nothing lies ahead of either end".to_owned());
@@ -491,6 +496,31 @@ impl Geometry {
             if vertex < sketch.points.len() {
                 sketch.points[vertex] = meeting;
             }
+            // Keep moved vertex aligned with any Fixed constraint and update incident Distance
+            // constraints so re-solving does not snap the extended segment back to its old length.
+            let mut next_constraints = Vec::with_capacity(sketch.constraints.len());
+            let mut next_bindings = std::collections::BTreeMap::new();
+            for (old_idx, mut constraint) in sketch.constraints.drain(..).enumerate() {
+                match &mut constraint.kind {
+                    ConstraintKind::Fixed { vertex: v, x, y } if *v == vertex => {
+                        *x = clean_sketch_zero(meeting.x);
+                        *y = clean_sketch_zero(meeting.y);
+                    }
+                    ConstraintKind::Distance { a: va, b: vb, .. }
+                        if *va == vertex || *vb == vertex =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+                let new_idx = next_constraints.len();
+                next_constraints.push(constraint);
+                if let Some(expr) = sketch.pending_constraint_bindings.get(&old_idx) {
+                    next_bindings.insert(new_idx, expr.clone());
+                }
+            }
+            sketch.constraints = next_constraints;
+            sketch.pending_constraint_bindings = next_bindings;
             sketch.re_solve(None);
         }
         Ok(json!({
@@ -765,6 +795,7 @@ impl Geometry {
                 for (after, _) in &mut mirrored_arcs {
                     *after = (n + n - 2 - *after) % n;
                 }
+                sketch.selected_segments.clear();
                 sketch.constraints.clear();
                 sketch.pending_constraint_bindings.clear();
             }

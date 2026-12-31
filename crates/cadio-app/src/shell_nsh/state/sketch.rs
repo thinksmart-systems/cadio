@@ -333,6 +333,7 @@ impl Draft {
         tool.clone_into(&mut self.tool);
         self.anchor = None;
         self.anchor_target = None;
+        self.cursor = None;
         self.snap = None;
         self.live_cues.clear();
         self.live_guides.clear();
@@ -1291,6 +1292,12 @@ impl Workbench {
                 .map_err(refusal)?;
                 draft.remember(draft.step());
                 (draft.points, draft.arcs) = next;
+                draft.freeform.closed = true;
+                draft.selected_segments.clear();
+                draft.freeform.editing = None;
+                draft.freeform.projection = None;
+                draft.constraints.clear();
+                draft.freeform.bindings.clear();
                 draft.freeform.typed.clear();
                 draft.status = Some(draft.measure_constraints());
             }
