@@ -274,6 +274,7 @@ impl Session {
                         || feature.four_edge.is_some()
                         || feature.fillet.is_some()
                         || old.params.get("name") != new.params.get("name")
+                        || old.params.get("plane") != new.params.get("plane")
                     {
                         return Ok(false);
                     }
@@ -281,10 +282,17 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    let Some(next_params) = normalize_dirty_creation_params(cmd, &new.params)
+                    let Some(mut next_params) = normalize_dirty_creation_params(cmd, &new.params)
                     else {
                         return Ok(false);
                     };
+                    // Preserve canonical datum plane IDs rewritten by `build_recipe` so a
+                    // datum rename or name reuse after creation cannot retarget this body.
+                    if let Some(canonical_plane) = existing_recipe.params.get("plane")
+                        && let Some(obj) = next_params.as_object_mut()
+                    {
+                        obj.insert("plane".to_owned(), canonical_plane.clone());
+                    }
                     let next_recipe = Recipe {
                         params: next_params,
                         ..existing_recipe.clone()
@@ -362,6 +370,9 @@ impl Session {
                     let Some(patch) = new.params.get("params") else {
                         return Ok(false);
                     };
+                    if patch.get("plane").is_some() {
+                        return Ok(false);
+                    }
                     let mut merged = existing_recipe.params.clone();
                     if cadio_model::commands::recipe::apply_recipe_edit(
                         SET_PARAMS,

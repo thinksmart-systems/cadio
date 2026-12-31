@@ -1289,3 +1289,98 @@ fn dirty_body_revolve_solid_cone_with_omitted_top_preserves_cone_matching_cold_r
         "solid cone volume must remain pi*r^2*h/3 ({expected_cone:.2}), not cylinder, got {cone_vol:.2}"
     );
 }
+
+#[test]
+fn dirty_body_box_on_renamed_datum_plane_preserves_canonical_datum_id() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // 1. Create a named offset datum plane at z = 30 mm.
+    let datum_id = registry
+        .call(
+            cadio_model::commands::DATUM_PLANE,
+            json!({ "name": "mount_plane", "plane": "xy", "offset": 30.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("create datum plane")
+        .result["id"]
+        .as_str()
+        .expect("datum id")
+        .to_owned();
+
+    // 2. Create a box on `mount_plane` and bind its Y-height (`height`) so `layout_width()`
+    // stays invariant and the dirty-body fast path executes directly.
+    let box_id = registry
+        .call(
+            "doc.create_body",
+            json!({
+                "width": 20.0,
+                "height": 10.0,
+                "above": 4.0,
+                "below": 4.0,
+                "plane": "mount_plane"
+            }),
+            &mut session,
+            &ui,
+        )
+        .expect("box on datum plane")
+        .result["id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+    let box_rec_id = session.program().last().expect("box rec").id.clone();
+
+    // 3. Rename `mount_plane` -> `renamed_mount` AND create a new plane reusing `mount_plane` at z = 90 mm.
+    registry
+        .call(
+            "doc.rename_feature",
+            json!({ "id": datum_id, "name": "renamed_mount" }),
+            &mut session,
+            &ui,
+        )
+        .expect("rename datum plane");
+    registry
+        .call(
+            cadio_model::commands::DATUM_PLANE,
+            json!({ "name": "mount_plane", "plane": "xy", "offset": 90.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("reuse datum plane name at z=90");
+
+    session.set_parameter(&registry, "bh", "10").expect("param");
+    session
+        .bind_parameter(&registry, &format!("{box_rec_id}.height"), Some("bh"))
+        .expect("bind height");
+
+    // 4. Changing `bh` must take the dirty-body fast path and rebuild the box on its original
+    // z=30 datum plane (canonical datum ID), NOT the reused `mount_plane` at z=90.
+    session
+        .set_parameter(&registry, "bh", "16")
+        .expect("resize box on renamed datum plane");
+    let report = session
+        .last_dirty_body_rebuild()
+        .expect("dirty-body incremental rebuild report");
+    assert_eq!(
+        report.rebuilt_definitions,
+        vec![box_id.clone()],
+        "box must rebuild via the dirty-body fast path"
+    );
+    let body = session
+        .document_feature(&box_id)
+        .and_then(|f| f.body.as_deref())
+        .expect("box body");
+    let (z_min, z_max) = body_z_bounds(body);
+    assert!(
+        (z_min - 26.0).abs() < 1e-4 && (z_max - 34.0).abs() < 1e-4,
+        "box must remain on original z=30 datum plane [26, 34], got [{z_min:.4}, {z_max:.4}]"
+    );
+    let volume = mass::volume(body);
+    assert!(
+        (volume - 2560.0).abs() < 1e-3,
+        "box volume must reflect height=16 (20*16*8 = 2560), got {volume:.4}"
+    );
+    assert_session_matches_cold_replay(&registry, &session, "renamed_datum_plane_bh16");
+}
