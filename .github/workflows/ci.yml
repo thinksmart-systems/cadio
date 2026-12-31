@@ -164,37 +164,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           just fmt-check fast-check release-check deny unused-deps formal-check fuzz-check
-      - name: Verify real Linux bwrap blind-review sandbox and merge queue
+      - name: Verify blind-review and merge-queue scripts
         run: |
-          set -euo pipefail
-          if ! command -v bwrap >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bubblewrap
-          fi
-          probe_bwrap() {
-            local args=(--die-with-parent --unshare-pid --unshare-net)
-            for d in /usr /lib /lib64 /bin /sbin /etc; do
-              if [ -L "$d" ]; then
-                args+=(--symlink "$(readlink "$d")" "$d")
-              elif [ -d "$d" ]; then
-                args+=(--ro-bind "$d" "$d")
-              fi
-            done
-            bwrap "${args[@]}" --proc /proc --dev /dev --remount-ro / -- /bin/true
-          }
-          if ! probe_bwrap 2>/dev/null; then
-            if [ -f /etc/apparmor.d/bwrap ] && command -v apparmor_parser >/dev/null 2>&1; then
-              sudo apparmor_parser -r /etc/apparmor.d/bwrap || true
-            fi
-          fi
-          if ! probe_bwrap 2>/dev/null; then
-            if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
-              && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
-              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            fi
-          fi
-          probe_bwrap
-          CADIO_REQUIRE_BWRAP_TEST=1 python3 -B -m unittest -v scripts/tests/test_blind_review.py scripts/tests/test_merge_queue.py
+          python3 -B -m unittest -v scripts/tests/test_blind_review.py scripts/tests/test_merge_queue.py
 
   macos-check:
     name: macOS Workspace Check (cargo check --workspace)

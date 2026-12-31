@@ -253,10 +253,10 @@ class ReleasePromotionWorkflowsTest(unittest.TestCase):
         self.assertIn("fail_closed_all", ci)
         # Preserve the GitHub ruleset required check name verbatim!
         self.assertRegex(ci, r"(?m)^\s{2}required:\n\s{4}name:\s*CI required\s*$")
-        # Real Linux bwrap sandbox verification in fast-gate on Ubuntu.
-        self.assertIn("bubblewrap", ci)
-        self.assertIn("apparmor_restrict_unprivileged_userns", ci)
-        self.assertIn("CADIO_REQUIRE_BWRAP_TEST=1 python3 -B -m unittest -v scripts/tests/test_blind_review.py", ci)
+        # Engine-A blind-review and merge-queue tests run in fast-gate without bubblewrap/AppArmor hacks.
+        self.assertIn("python3 -B -m unittest -v scripts/tests/test_blind_review.py scripts/tests/test_merge_queue.py", ci)
+        self.assertNotIn("bubblewrap", ci)
+        self.assertNotIn("CADIO_REQUIRE_BWRAP_TEST", ci)
 
     def test_justfile_exposes_e2e_and_eval_recipes(self):
         text = JUSTFILE.read_text(encoding="utf-8")

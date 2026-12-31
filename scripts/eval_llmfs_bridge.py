@@ -606,6 +606,104 @@ def invoke_llmfs_generation(
             pass
 
 
+def read_llmfs_account_json(
+    *,
+    socket_path: str,
+    account: str,
+    file_name: str,
+    timeout_seconds: float = 5.0,
+    max_bytes: int = 65536,
+) -> dict[str, Any]:
+    """Read one small non-secret JSON document from `/mnt/llm/accounts/<account>/<file_name>`."""
+    if not hasattr(socket, "AF_UNIX"):
+        raise RuntimeError("AF_UNIX sockets are unavailable on this platform")
+    safe_account = assert_safe_ap_walk_component("account", account)
+    safe_file = assert_safe_ap_walk_component("file", file_name)
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+
+    def remaining() -> float:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("llmfs account read timed out")
+        return max(0.05, rem)
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    rfile = None
+    open_fid: int | None = None
+    next_tag = 1
+
+    try:
+        sock.settimeout(min(2.0, remaining()))
+        sock.connect(socket_path)
+        rfile = sock.makefile("rb")
+
+        def rpc(request: dict[str, Any]) -> Any:
+            nonlocal next_tag
+            tag = next_tag
+            next_tag += 1
+            sock.settimeout(remaining())
+            wire = (json.dumps({"tag": tag, "request": request}, separators=(",", ":")) + "\n").encode("utf-8")
+            sock.sendall(wire)
+            while True:
+                raw_line = rfile.readline()
+                if not raw_line:
+                    raise ConnectionResetError("aP socket closed")
+                line = raw_line.decode("utf-8").strip()
+                if not line:
+                    continue
+                frame = json.loads(line)
+                if frame.get("tag") != tag:
+                    continue
+                if frame.get("status") == "ok":
+                    return frame.get("response")
+                raise ApRpcError(str(frame.get("code") or "unknown"))
+
+        hs_bytes = json.dumps({"op": "attach_client"}, separators=(",", ":")).encode("utf-8")
+        sock.settimeout(min(2.0, remaining()))
+        sock.sendall(struct.pack(">I", len(hs_bytes)) + hs_bytes)
+
+        fid = 1
+        rpc({"op": "walk", "fid": 0, "newfid": fid, "names": ["mnt", "llm", "accounts", safe_account, safe_file]})
+        open_fid = fid
+        rpc({"op": "open", "fid": fid, "mode": "read"})
+
+        chunks: list[bytes] = []
+        offset = 0
+        while offset < max_bytes:
+            res = rpc({"op": "read", "fid": fid, "offset": offset, "count": min(65536, max_bytes - offset)})
+            raw_data = res.get("data") if isinstance(res, dict) else None
+            if not isinstance(raw_data, list) or not raw_data:
+                break
+            chunks.append(bytes(raw_data))
+            offset += len(raw_data)
+
+        parsed = json.loads(b"".join(chunks).decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"llmfs account document {safe_file} is not a JSON object")
+        return parsed
+    finally:
+        if rfile is not None:
+            if open_fid is not None:
+                try:
+                    sock.settimeout(0.3)
+                    wire = (
+                        json.dumps({"tag": next_tag, "request": {"op": "clunk", "fid": open_fid}}, separators=(",", ":"))
+                        + "\n"
+                    ).encode("utf-8")
+                    sock.sendall(wire)
+                    rfile.readline()
+                except Exception:
+                    pass
+            try:
+                rfile.close()
+            except OSError:
+                pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 class AlanLlmFsHttpBridge:
     """Ephemeral 127.0.0.1 OpenAI Chat Completions HTTP shim backed by Alan `/mnt/llm` `aP`."""
 
