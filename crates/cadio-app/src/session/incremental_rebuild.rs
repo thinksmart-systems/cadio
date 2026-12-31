@@ -277,7 +277,8 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    if self.later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                    if self.later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id, None)
+                    {
                         return Ok(false);
                     }
                     let mut next_params = new.params.clone();
@@ -342,7 +343,20 @@ impl Session {
                     {
                         return Ok(false);
                     }
-                    if self.later_record_blocks_dirty_body(&self.program[idx + 1..], &feat_id) {
+                    let Some(create_idx) = self.program[..idx]
+                        .iter()
+                        .position(|rec| record_single_created_id(rec).as_deref() == Some(&feat_id))
+                    else {
+                        return Ok(false);
+                    };
+                    // Scan from the definition's creation record (skipping only this `SET_PARAMS`
+                    // at `idx`) so existing dependents created before `idx` (e.g. `doc.mirror`,
+                    // booleans, projections, or earlier edits) fall back cleanly to full replay.
+                    if self.later_record_blocks_dirty_body(
+                        &self.program[create_idx + 1..],
+                        &feat_id,
+                        Some(idx - (create_idx + 1)),
+                    ) {
                         return Ok(false);
                     }
                     let Some(patch) = new.params.get("params") else {
@@ -665,12 +679,12 @@ fn dirty_record_needs_extent_invariant(
         return true;
     };
     let create_rec = &program[c_idx];
-    if create_rec.resolved.contains_key("beside") {
+    if create_rec.resolved.contains_key("beside")
+        || has_later_auto_arranged_record(&program[c_idx + 1..])
+    {
         return true;
     }
-    create_rec.at.is_none()
-        && (has_prior_feature_record(&program[..c_idx])
-            || has_later_auto_arranged_record(&program[c_idx + 1..]))
+    create_rec.at.is_none() && has_prior_feature_record(&program[..c_idx])
 }
 
 fn record_created_ids(record: &Record) -> Vec<String> {
@@ -692,11 +706,19 @@ impl Session {
     /// deletes, suppressions, later `set_params`, or `beside` auto-arrangement).
     /// Passive consumers (`doc.occurrence`, `doc.mate`, `doc.place`, visibility, materials,
     /// exports) are safe.
-    fn later_record_blocks_dirty_body(&self, later: &[Record], feat_id: &str) -> bool {
+    fn later_record_blocks_dirty_body(
+        &self,
+        later: &[Record],
+        feat_id: &str,
+        ignore_rel_idx: Option<usize>,
+    ) -> bool {
         let mut affected: BTreeSet<String> = BTreeSet::new();
         affected.insert(feat_id.to_owned());
 
-        for rec in later {
+        for (rel_idx, rec) in later.iter().enumerate() {
+            if ignore_rel_idx == Some(rel_idx) {
+                continue;
+            }
             if rec.resolved.get("beside").is_some_and(|ids| {
                 ids.iter()
                     .any(|id| affected.contains(self.resolve_feature_alias(id)))

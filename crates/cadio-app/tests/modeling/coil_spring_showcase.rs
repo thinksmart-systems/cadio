@@ -1034,3 +1034,126 @@ fn lifting_uncompressed_coil_spring_preserves_zero_valued_travel_binding() {
         "re-evaluated lifted spring with stroke=20 must have working length 108.0 mm, got {z_max}"
     );
 }
+
+#[test]
+fn dirty_body_set_params_after_mirror_updates_existing_mirror_matching_cold_replay() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    let box_id = registry
+        .call(
+            "doc.create_body",
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+            &mut session,
+            &ui,
+        )
+        .expect("box")
+        .result["id"]
+        .as_str()
+        .expect("box_id")
+        .to_owned();
+    let mirror_id = registry
+        .call(
+            cadio_model::commands::MIRROR,
+            json!({ "id": box_id, "plane": "yz" }),
+            &mut session,
+            &ui,
+        )
+        .expect("mirror")
+        .result["id"]
+        .as_str()
+        .expect("mirror_id")
+        .to_owned();
+    registry
+        .call(
+            cadio_model::commands::recipe::SET_PARAMS,
+            json!({ "id": box_id, "params": { "above": 5.0 } }),
+            &mut session,
+            &ui,
+        )
+        .expect("set_params");
+    let set_rec_id = session.program().last().expect("set_params rec").id.clone();
+
+    session
+        .set_parameter(&registry, "top_h", "5")
+        .expect("param");
+    session
+        .bind_parameter(
+            &registry,
+            &format!("{set_rec_id}.params.above"),
+            Some("top_h"),
+        )
+        .expect("bind above");
+
+    let mirror_vol_before = mass::volume(
+        session
+            .document_feature(&mirror_id)
+            .and_then(|f| f.body.as_deref())
+            .expect("mirror body before"),
+    );
+
+    // Increasing `above` leaves `layout_width()` unchanged, yet must rebuild the pre-existing mirror!
+    session
+        .set_parameter(&registry, "top_h", "15")
+        .expect("raise top_h to 15");
+    let mirror_vol_after = mass::volume(
+        session
+            .document_feature(&mirror_id)
+            .and_then(|f| f.body.as_deref())
+            .expect("mirror body after"),
+    );
+    assert!(
+        mirror_vol_after > mirror_vol_before + 1000.0,
+        "pre-existing mirror must rebuild when later set_params changes target: before={mirror_vol_before}, after={mirror_vol_after}"
+    );
+    assert_session_matches_cold_replay(&registry, &session, "set_params_after_mirror_h15");
+}
+
+#[test]
+fn dirty_body_source_located_first_box_shifts_following_auto_arranged_box() {
+    let registry = Registry::new(builtin());
+    let ui = UiSnapshot::default();
+    let mut session = Session::new();
+
+    // Load a program containing a source-located box (`at: Some(...)`) followed by an
+    // auto-arranged box (`at: None`, no explicit `resolved.beside`).
+    let mut doc = Document::new(
+        cadio_model::DocumentId::new("mixed_arrange").expect("id"),
+        "Mixed Arrange".to_owned(),
+        cadio_model::Unit::Millimetre,
+    );
+    doc.push(
+        cadio_model::Record::new(
+            "b1",
+            cadio_model::commands::CREATE_BODY,
+            json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+        )
+        .at(cadio_model::SourceLocation::new("src/lib.rs", 1)),
+    );
+    doc.push(cadio_model::Record::new(
+        "b2",
+        cadio_model::commands::CREATE_BODY,
+        json!({ "width": 20.0, "height": 10.0, "above": 5.0, "below": 5.0 }),
+    ));
+    doc.parameters.insert("w1".to_owned(), "20".to_owned());
+    doc.bindings.insert("b1.width".to_owned(), "w1".to_owned());
+
+    let text = doc.to_text();
+    registry
+        .call("doc.load_text", json!({ "text": text }), &mut session, &ui)
+        .expect("load mixed-arrange doc");
+
+    session
+        .set_parameter(&registry, "w1", "60")
+        .expect("widen source-located b1");
+    assert_session_matches_cold_replay(&registry, &session, "source_located_b1_w60");
+
+    let cold = program::replay(&registry, &program::save(&session)).expect("cold replay");
+    let live_b2_x = session.features()[1].placement.x;
+    let cold_b2_x = cold.features()[1].placement.x;
+    assert!(
+        (live_b2_x - cold_b2_x).abs() < 1e-9,
+        "following auto-arranged box x={live_b2_x} must match cold replay x={cold_b2_x}"
+    );
+}
