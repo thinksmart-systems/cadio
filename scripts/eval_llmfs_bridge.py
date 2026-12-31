@@ -151,6 +151,89 @@ def _parse_json_arguments_object(raw: Any) -> dict[str, Any]:
         return {"raw": raw}
 
 
+def _decode_json_pointer_token(token: str) -> str:
+    return token.replace("~1", "/").replace("~0", "~")
+
+
+def _lookup_local_ref(
+    ref: str,
+    all_defs: dict[str, Any],
+    root: dict[str, Any],
+) -> tuple[str, Any] | None:
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    parts = [_decode_json_pointer_token(p) for p in ref[2:].split("/") if p != ""]
+    if len(parts) == 2 and parts[0] in ("$defs", "definitions") and parts[1] in all_defs:
+        return parts[1], all_defs[parts[1]]
+    cur: Any = root
+    for part in parts:
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return (parts[-1] if parts else ref), cur
+
+
+def sanitize_tool_parameters_schema(schema: Any, *, max_depth: int = 32) -> dict[str, Any]:
+    """Inline local `$defs`/`$ref` definitions and break recursive cycles for provider compatibility.
+
+    Vertex AI Gemini `parametersJsonSchema` rejects recursive `$ref` cycles (such as Cadio's
+    `EdgeSelector`/`FaceSelector` `and`/`or`/`not` selectors in `doc.fillet` and `doc.shell`).
+    Inlining local references while breaking cycles preserves schema details on the first
+    expansion and yields self-contained JSON Schema accepted across all providers.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    defs = schema.get("$defs") if isinstance(schema.get("$defs"), dict) else {}
+    definitions = schema.get("definitions") if isinstance(schema.get("definitions"), dict) else {}
+    all_defs: dict[str, Any] = {**definitions, **defs}
+
+    def resolve(node: Any, active_refs: frozenset[str], depth: int) -> Any:
+        if depth > max_depth:
+            return {"type": "object"}
+        if isinstance(node, list):
+            return [resolve(item, active_refs, depth + 1) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            extras = {
+                k: resolve(v, active_refs, depth + 1)
+                for k, v in node.items()
+                if k not in ("$ref", "$defs", "definitions", "$schema")
+            }
+            looked_up = _lookup_local_ref(ref, all_defs, schema)
+            if looked_up is not None:
+                ref_name, target = looked_up
+                if ref in active_refs:
+                    fallback: dict[str, Any] = {
+                        "type": "object",
+                        "description": f"Nested {ref_name} object matching the {ref_name} schema.",
+                    }
+                    if extras:
+                        fallback.update(extras)
+                    return fallback
+                resolved = resolve(target, active_refs | {ref}, depth + 1)
+                if isinstance(resolved, dict):
+                    return {**resolved, **extras} if extras else resolved
+                return resolved
+            fallback_ext: dict[str, Any] = {"type": "object"}
+            if extras:
+                fallback_ext.update(extras)
+            return fallback_ext
+
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in ("$defs", "definitions", "$schema"):
+                continue
+            out[k] = resolve(v, active_refs, depth + 1)
+        return out
+
+    cleaned = resolve(schema, frozenset(), 0)
+    return cleaned if isinstance(cleaned, dict) else {"type": "object", "properties": {}}
+
+
 def build_llmfs_request_doc(
     openai_body: str | dict[str, Any],
     *,
@@ -223,7 +306,7 @@ def build_llmfs_request_doc(
                 {
                     "name": str(fn.get("name") or ""),
                     "description": str(fn.get("description") or ""),
-                    "parameters": params if isinstance(params, dict) else {"type": "object", "properties": {}},
+                    "parameters": sanitize_tool_parameters_schema(params),
                 }
             )
         if wire_tools:

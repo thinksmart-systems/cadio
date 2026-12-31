@@ -145,10 +145,14 @@ QUOTA_FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\bllmfs\s+generation\s+rejected\b", re.IGNORECASE),
     ),
     (
+        "ap_no_access",
+        re.compile(r"\baP\s+error:\s*(?:no_access|noaccess)\b", re.IGNORECASE),
+    ),
+    (
         "account_unavailable",
         re.compile(
             r"\baccount\b[^\n]{0,60}\b(?:unavailable|not\s+found|expired|revoked|unconfigured|disabled|missing)\b"
-            r"|\baP\s+error:\s*(?:no_access|noaccess|not_found|notfound)\b",
+            r"|\baP\s+error:\s*(?:not_found|notfound)\b",
             re.IGNORECASE,
         ),
     ),
@@ -159,6 +163,9 @@ UNAVAILABLE_CREDENTIAL_VALUES: frozenset[str] = frozenset(
 )
 EXHAUSTED_QUOTA_VALUES: frozenset[str] = frozenset(
     {"exhausted", "exceeded", "depleted", "rate_limited", "rate-limited", "cooldown", "blocked"}
+)
+QUOTA_COOLDOWN_KINDS: frozenset[str] = frozenset(
+    {"rate_limited", "quota_window_exhausted", "credit_exhausted"}
 )
 
 
@@ -324,8 +331,13 @@ def inspect_alan_account_row_fallback_reason(
     cooldown = row.get("cooldown")
     if isinstance(cooldown, dict):
         until_unix = cooldown.get("until_unix")
-        if _is_finite_number(until_unix) and float(until_unix) > now:
-            return f"preflight:cooldown:until_unix={int(until_unix)}"
+        kind = str(cooldown.get("kind") or "").strip().lower()
+        if (
+            _is_finite_number(until_unix)
+            and float(until_unix) > now
+            and kind in QUOTA_COOLDOWN_KINDS
+        ):
+            return f"preflight:cooldown:{kind}:until_unix={int(until_unix)}"
 
     quota = row.get("quota")
     if isinstance(quota, dict):
@@ -436,7 +448,7 @@ def _classify_failed_agent_bench_task_quota_reason(task: dict[str, Any]) -> str 
                 if reason_code is None:
                     return None
                 matched_reasons.append(reason_code)
-        return matched_reasons[0] if matched_reasons else None
+        return next((r for r in matched_reasons if r != "ap_no_access"), matched_reasons[0]) if matched_reasons else None
 
     # No structured per-case breakdown: fail closed on aggregated multi-case slice strings
     # (which could mix a modeling failure and a 429), and only match top-level runtime errors.
@@ -507,7 +519,7 @@ def classify_quota_fallback_reason(
             if reason_code is None:
                 return None
             matched_reasons.append(reason_code)
-        return matched_reasons[0]
+        return next((r for r in matched_reasons if r != "ap_no_access"), matched_reasons[0])
 
     # No structured task receipt was produced (e.g. scorecard aborted pre-catalog); check stderr/stdout.
     stderr_reason = _match_quota_pattern(stderr)
@@ -1449,6 +1461,14 @@ def run_local_daily_eval(
                             stderr=scorecard_proc.stderr or "",
                             stdout=scorecard_proc.stdout or "",
                         )
+                        # `aP error: no_access` is returned for both quota cooldowns AND non-quota
+                        # states (disabled account, auth_failed, upstream_unavailable). Require
+                        # affirmative postflight quota/cooldown confirmation before falling back.
+                        if quota_reason == "ap_no_access":
+                            postflight_reason = detect_primary_account_preflight_fallback_reason(
+                                active_account, env=clean_env
+                            )
+                            quota_reason = postflight_reason
                         if quota_reason is not None:
                             primary_spend = _extract_receipt_spend_usd(primary_receipt)
                             remaining_budget = round(max_budget_usd - primary_spend, 6)
