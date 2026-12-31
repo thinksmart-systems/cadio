@@ -673,6 +673,233 @@ class MergeQueueIntegrationTests(unittest.TestCase):
             self.assertTrue(ok_push["ok"])
             self.assertEqual(captured_git_calls[-1][0], ["update-ref", "refs/remotes/origin/main", "a" * 40])
 
+    def test_macos_keychain_app_auth_precedence_decoding_signing_cleanup_and_fail_closed(self):
+        with tempfile.TemporaryDirectory(prefix="cadio-ghapp-kc-") as tmp:
+            root = Path(tmp)
+            pem_file = root / "file-key.pem"
+            pem_file.write_text("-----BEGIN PRIVATE KEY-----\nDUMMY\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+
+            # 1. Config parsing: keychain service + default account = app_id, explicit account override,
+            #    explicit MERGE_QUEUE_APP_PRIVATE_KEY_PATH > MERGE_QUEUE_APP_KEYCHAIN_SERVICE precedence,
+            #    and fail-closed on non-macOS / incomplete / flag-like inputs.
+            kc_env_file = root / "mq-kc.env"
+            kc_env_file.write_text(
+                "MERGE_QUEUE_APP_ID=6476349\n"
+                "MERGE_QUEUE_APP_KEYCHAIN_SERVICE=thinksmart-merge-queue-app\n",
+                encoding="utf-8",
+            )
+            kc_cfg = gh_auth.load_merge_queue_app_config({}, env_file=kc_env_file, platform_name="darwin")
+            assert kc_cfg is not None
+            self.assertEqual(kc_cfg["key_source"], "keychain")
+            self.assertEqual(kc_cfg["app_id"], "6476349")
+            self.assertEqual(kc_cfg["keychain_service"], "thinksmart-merge-queue-app")
+            self.assertEqual(kc_cfg["keychain_account"], "6476349")
+            self.assertEqual(kc_cfg["private_key_path"], "")
+
+            kc_custom_acct = gh_auth.load_merge_queue_app_config(
+                {"MERGE_QUEUE_APP_KEYCHAIN_ACCOUNT": "custom-acct"},
+                env_file=kc_env_file,
+                platform_name="darwin",
+            )
+            assert kc_custom_acct is not None
+            self.assertEqual(kc_custom_acct["keychain_account"], "custom-acct")
+
+            # File path takes precedence over keychain service (works on Linux too!).
+            file_over_kc = gh_auth.load_merge_queue_app_config(
+                {"MERGE_QUEUE_APP_PRIVATE_KEY_PATH": str(pem_file)},
+                env_file=kc_env_file,
+                platform_name="linux",
+            )
+            assert file_over_kc is not None
+            self.assertEqual(file_over_kc["key_source"], "file")
+            self.assertEqual(os.path.realpath(file_over_kc["private_key_path"]), os.path.realpath(str(pem_file)))
+            self.assertEqual(file_over_kc["keychain_service"], "")
+
+            # Keychain-only config MUST fail closed on non-macOS, missing app_id, or flag-like args.
+            with self.assertRaises(ValueError):
+                gh_auth.load_merge_queue_app_config({}, env_file=kc_env_file, platform_name="linux")
+            with self.assertRaises(ValueError):
+                gh_auth.load_merge_queue_app_config(
+                    {"MERGE_QUEUE_APP_KEYCHAIN_SERVICE": "svc"}, env_file=root / "absent.env", platform_name="darwin"
+                )
+            with self.assertRaises(ValueError):
+                gh_auth.load_merge_queue_app_config(
+                    {"MERGE_QUEUE_APP_ID": "6476349", "MERGE_QUEUE_APP_KEYCHAIN_SERVICE": "-bad-flag"},
+                    env_file=root / "absent.env",
+                    platform_name="darwin",
+                )
+
+            # 2. decode_private_key_pem accepts single-line base64 PEM and raw PEM, fails closed on junk without leaking.
+            sample_pem = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n"
+            b64_single = base64.b64encode(sample_pem.encode("utf-8")).decode("ascii")
+            self.assertEqual(gh_auth.decode_private_key_pem(b64_single).decode("utf-8"), sample_pem)
+            self.assertEqual(gh_auth.decode_private_key_pem(sample_pem).decode("utf-8"), sample_pem)
+
+            secret_junk = "SUPER_SECRET_RAW_MATERIAL_12345"
+            with self.assertRaises(ValueError) as bad_b64:
+                gh_auth.decode_private_key_pem(secret_junk)
+            self.assertNotIn(secret_junk, str(bad_b64.exception))
+            not_pem_b64 = base64.b64encode(secret_junk.encode("utf-8")).decode("ascii")
+            with self.assertRaises(ValueError) as bad_pem:
+                gh_auth.decode_private_key_pem(not_pem_b64)
+            self.assertNotIn(secret_junk, str(bad_pem.exception))
+
+            # 3. End-to-end Keychain lookup via fake `security` stub on PATH + real openssl RSA-2048 JWT sign/verify!
+            if not shutil.which("openssl"):
+                self.skipTest("openssl unavailable")
+
+            real_key = root / "kc-real.pem"
+            real_pub = root / "kc-real.pub"
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(real_key)],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(real_key), "-pubout", "-out", str(real_pub)],
+                check=True,
+                capture_output=True,
+            )
+            real_pem_bytes = real_key.read_bytes()
+            real_b64 = base64.b64encode(real_pem_bytes).decode("ascii")
+            real_key.unlink()  # Prove zero plaintext .pem needed on disk!
+
+            fake_bin = root / "fake-bin"
+            fake_bin.mkdir()
+            fake_secret_file = root / "kc-secret.txt"
+            fake_secret_file.write_text(real_b64 + "\n", encoding="utf-8")
+            fake_security = fake_bin / "security"
+            fake_security.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "find-generic-password" ] && [ "$2" = "-s" ] && [ "$3" = "thinksmart-merge-queue-app" ] '
+                '&& [ "$4" = "-a" ] && [ "$5" = "6476349" ] && [ "$6" = "-w" ]; then\n'
+                f'  cat "{fake_secret_file}"\n'
+                "  exit 0\n"
+                "fi\n"
+                "echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2\n"
+                "exit 44\n",
+                encoding="utf-8",
+            )
+            fake_security.chmod(0o755)
+
+            orig_path = os.environ.get("PATH", "")
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{orig_path}"}):
+                # Single-line base64 PEM from fake `security` on PATH -> valid RS256 JWT.
+                kc_jwt = gh_auth.build_github_app_jwt(
+                    app_id="6476349",
+                    keychain_service="thinksmart-merge-queue-app",
+                    keychain_account="6476349",
+                    now_ts=1_700_000_000,
+                    platform_name="darwin",
+                )
+                h_b64, p_b64, sig_b64 = kc_jwt.split(".")
+                sig_bytes = base64.urlsafe_b64decode(sig_b64 + "=" * (-len(sig_b64) % 4))
+                sig_file = root / "kc-jwt.sig"
+                sig_file.write_bytes(sig_bytes)
+                verify_res = subprocess.run(
+                    ["openssl", "dgst", "-sha256", "-verify", str(real_pub), "-signature", str(sig_file)],
+                    input=f"{h_b64}.{p_b64}".encode("ascii"),
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(verify_res.returncode, 0, verify_res.stderr.decode("utf-8", errors="replace"))
+
+                # Raw PEM stored directly in Keychain also decodes and signs cleanly.
+                fake_secret_file.write_bytes(real_pem_bytes)
+                raw_jwt = gh_auth.build_github_app_jwt(
+                    app_id="6476349",
+                    keychain_service="thinksmart-merge-queue-app",
+                    keychain_account="6476349",
+                    now_ts=1_700_000_000,
+                    platform_name="darwin",
+                )
+                self.assertEqual(len(raw_jwt.split(".")), 3)
+
+                # Missing Keychain item fails closed cleanly.
+                with self.assertRaises(RuntimeError) as missing_kc:
+                    gh_auth.build_github_app_jwt(
+                        app_id="6476349",
+                        keychain_service="nonexistent-service",
+                        platform_name="darwin",
+                    )
+                self.assertIn("not found or unreadable", str(missing_kc.exception))
+
+                # Non-macOS platform fails closed even if fake `security` exists on PATH.
+                with self.assertRaises(RuntimeError):
+                    gh_auth.read_keychain_private_key_pem(
+                        "thinksmart-merge-queue-app", "6476349", platform_name="linux"
+                    )
+
+                # End-to-end mint + _push_linear_ff wiring with keychain_service (zero private_key_path).
+                class _FakeResp:
+                    def __init__(self, payload: object) -> None:
+                        self._raw = json.dumps(payload).encode("utf-8")
+
+                    def read(self) -> bytes:
+                        return self._raw
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, _et, _ev, _tb):
+                        return False
+
+                def fake_urlopen(req, timeout=20.0):
+                    if req.full_url.endswith("/repos/thinksmart-systems/cadio/installation"):
+                        return _FakeResp({"id": 778899})
+                    if req.full_url.endswith("/app/installations/778899/access_tokens"):
+                        return _FakeResp({"token": "ghs_keychain_minted_token_123456"})
+                    raise AssertionError(f"unexpected URL {req.full_url}")
+
+                minted = gh_auth.mint_github_app_installation_token(
+                    app_id="6476349",
+                    keychain_service="thinksmart-merge-queue-app",
+                    keychain_account="6476349",
+                    owner="thinksmart-systems",
+                    repo="cadio",
+                    platform_name="darwin",
+                    urlopen_fn=fake_urlopen,
+                )
+                self.assertEqual(minted, "ghs_keychain_minted_token_123456")
+
+            # 4. Verify ephemeral_private_key_file sets 0600 inside 0700 dir and cleans up completely on exit.
+            with gh_auth.ephemeral_private_key_file(real_pem_bytes) as ephem_path:
+                p = Path(ephem_path)
+                self.assertTrue(p.is_file())
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(p.parent.stat().st_mode & 0o777, 0o700)
+                ephem_dir = p.parent
+            self.assertFalse(ephem_dir.exists())
+
+            # 5. _push_linear_ff passes keychain_service + keychain_account from load_merge_queue_app_config.
+            seen_kwargs: list[dict] = []
+
+            def fake_mint_kc(**kwargs):
+                seen_kwargs.append(kwargs)
+                return "ghs_kc_push_token_999"
+
+            def fake_run_git_kc(_repo, args, *, allow_fail=False, env=None):
+                if args[:2] == ["remote", "get-url"]:
+                    return {"ok": True, "returncode": 0, "stdout": "git@github.com:thinksmart-systems/cadio.git\n", "stderr": ""}
+                return {"ok": True, "returncode": 0, "stdout": "", "stderr": ""}
+
+            with mock.patch.object(gh_auth.sys, "platform", "darwin"):
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "MERGE_QUEUE_APP_ID": "6476349",
+                        "MERGE_QUEUE_APP_KEYCHAIN_SERVICE": "thinksmart-merge-queue-app",
+                        "MERGE_QUEUE_APP_KEYCHAIN_ACCOUNT": "6476349",
+                    },
+                ):
+                    with mock.patch.object(gh_auth, "mint_github_app_installation_token", side_effect=fake_mint_kc):
+                        with mock.patch.object(mq, "run_git", side_effect=fake_run_git_kc):
+                            res = mq._push_linear_ff(str(root), "origin", "main", "a" * 40, base_sha="b" * 40)
+            self.assertTrue(res["ok"])
+            self.assertEqual(seen_kwargs[0]["keychain_service"], "thinksmart-merge-queue-app")
+            self.assertEqual(seen_kwargs[0]["keychain_account"], "6476349")
+            self.assertEqual(seen_kwargs[0]["private_key_path"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
