@@ -1355,3 +1355,28 @@ pub(super) fn push_unique_cut(
     }
     cuts.push(candidate);
 }
+
+#[test]
+fn restating_a_ring_follows_the_coedge_in_both_directions() {
+    let tol = Tolerance::default();
+    let centre = Point3::new(0., 0., 0.);
+    let normal = Vector3::new(0., 0., 1.);
+    let plane = SurfaceDef::Plane {
+        origin: centre,
+        normal,
+    };
+    let mut sheet = SheetParts::new(plane, None, Sense::Forward, tol, tol);
+    let ring = CurveDef::circle(centre, normal, 2.);
+    let seam = sheet.vertex(ring.point_at(0.));
+    let edge = sheet.edge(ring, [seam, seam]);
+    sheet.face(vec![(vec![(edge, Sense::Forward)], false)]);
+    let body = sheet.finish();
+    let mut rim = body.shells[0].faces[0].loops[0].clone();
+    for (sense, expected) in [(Sense::Forward, 1.), (Sense::Reversed, -1.)] {
+        rim.coedges[0].sense = sense;
+        let (_, c) = loop_circle(&body, &rim, tol).expect("one rim");
+        let a = c.point_at(0.) - centre;
+        let b = c.point_at(0.25) - centre;
+        assert!((a.cross(b).dot(normal) - 4. * expected).abs() < tol.linear());
+    }
+}

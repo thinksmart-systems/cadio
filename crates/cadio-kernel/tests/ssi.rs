@@ -599,6 +599,63 @@ fn a_shallow_bowl_and_dome_meet_on_the_spatial_circle_in_either_order() {
     }
 }
 
+#[test]
+fn the_reported_gap_includes_short_spans_of_oblique_sections() {
+    // Two tilted paraboloids, one twice as curved. Their projected
+    // section is a circle offset from the middle of both charts.
+    const A: f64 = 0.311;
+    const B: f64 = 0.618;
+    fn patch(s: f64, k: f64, h: f64) -> SurfaceDef {
+        let sq = |p: f64| [p * p, p * p - p, (1. - p) * (1. - p)];
+        let net: Vec<Vec<Point3>> = (0..3)
+            .map(|i| {
+                (0..3)
+                    .map(|j| {
+                        let (x, y) = (i as f64 / 2., j as f64 / 2.);
+                        Point3::new(
+                            s * x,
+                            s * y,
+                            s * (0.19 * x + 0.71 * y + h - k * (sq(A)[i] + sq(B)[j])),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let clamped = vec![0., 0., 0., 1., 1., 1.];
+        SurfaceDef::nurbs(
+            NurbsSurface::new(2, 2, net, vec![vec![1.; 3]; 3], clamped.clone(), clamped)
+                .expect("quadratic patch"),
+        )
+    }
+    let scale = 113.;
+    let a = &patch(scale, -1., 0.0002);
+    let b = &patch(scale, -2., 0.);
+    let domain = Domain::new(0., 1., 0., 1.);
+    let tolerance = Tolerance::for_scale(scale);
+    let found =
+        branches(intersect_surfaces(a, domain, b, domain, tolerance).expect("oblique section"));
+    assert_eq!(found.len(), 1);
+    let branch = &found[0];
+    assert!(branch.closed);
+    check_branch(branch, a, b, tolerance, scale);
+    for knot in branch.curve_3d.knots.windows(2).filter(|p| p[0] < p[1]) {
+        for i in 1..5 {
+            let t = knot[0] + (knot[1] - knot[0]) * (i as f64 / 5.);
+            let p = branch.curve_3d.point_at(t);
+            let left = branch.pcurve_a.point_at(t);
+            let right = branch.pcurve_b.point_at(t);
+            let u = a.eval(left.x, left.y).point;
+            let v = b.eval(right.x, right.y).point;
+            let gap = p.distance(u).max(p.distance(v)).max(u.distance(v));
+            assert!(
+                gap <= branch.max_error,
+                "gap {gap:e} > {:e}",
+                branch.max_error
+            );
+        }
+    }
+}
+
 /// Two free-form patches whose loop is cut by one patch's trim: the branch ends on that trim.
 #[test]
 fn a_patch_trim_ends_a_two_patch_loop() {

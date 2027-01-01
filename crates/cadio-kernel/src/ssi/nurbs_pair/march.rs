@@ -1296,3 +1296,103 @@ fn failing_trace_spans(
         .filter_map(|(i, bad)| bad.then_some(i))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oblique_parabolic_section_obeys_the_tighter_chord_limit() {
+        // z=(x+2y)^2/2. The line x=3s/5, y=4s/5 cuts the roof in a
+        // parabola with second derivative (11/5)^2 at its horizontal vertex.
+        let coords = [-1., 0., 1.];
+        let squares = [1., -1., 1.];
+        let mut net = Vec::new();
+        for (i, &x) in coords.iter().enumerate() {
+            let mut column = Vec::new();
+            for (j, &y) in coords.iter().enumerate() {
+                column.push(Point3::new(
+                    x,
+                    y,
+                    0.5 * squares[i] + 2. * x * y + 2. * squares[j],
+                ));
+            }
+            net.push(column);
+        }
+        let knots = vec![0., 0., 0., 1., 1., 1.];
+        let roof = SurfaceDef::nurbs(
+            NurbsSurface::new(2, 2, net, vec![vec![1.; 3]; 3], knots.clone(), knots)
+                .expect("oblique roof"),
+        );
+        let domain = Domain::new(0., 1., 0., 1.);
+        let tangent = Vector3::new(0.6, 0.8, 0.);
+        let k = 121. / 25.;
+        let tol = Tolerance::for_scale(1.);
+        for (sine, tol, expected) in [
+            (1_f64, tol, 1. / (256. * k)),
+            (0.025, tol, (2. * 1e-5 * 0.025_f64 / k).sqrt()),
+            (1., Tolerance::for_scale(100.), (8. * 1e-5_f64 / k).sqrt()),
+        ] {
+            let reach = seed_reach(tol, 1.);
+            let plane = SurfaceDef::Plane {
+                origin: Point3::new(0., 0., 0.),
+                normal: Vector3::new(-0.8 * sine, 0.6 * sine, (1. - sine * sine).sqrt()),
+            };
+            let step = nurbs_curvature_step(
+                &roof,
+                domain,
+                (None, None),
+                &plane,
+                domain,
+                (None, None),
+                Params([0.5, 0.5, 0., 0.]),
+                tangent,
+                tol,
+                1. / 1024.,
+                reach,
+            );
+            assert!(
+                (step - expected).abs() < 1e-12,
+                "{sine} {step} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_supports_constrain_only_the_common_normal() {
+        let z = Vector3::new(0., 0., 1.);
+        // The tangent test treats this whole range as parallel.
+        for sine in [0., 1e-12] {
+            let opposite = Vector3::new(0., sine, -1.);
+            assert_eq!(section_magnitude(z, 0.5, opposite, -3.), 3.);
+            assert_eq!(section_magnitude(opposite, -3., z, 0.5), 3.);
+        }
+    }
+
+    #[test]
+    fn seed_coverage_tracks_the_model_scale_and_the_requested_accuracy() {
+        let tol = Tolerance::for_scale(10.);
+        assert!((seed_reach(tol, 10.) - 1e-4).abs() < 1e-14);
+        assert!((seed_reach(tol, 0.01) - 1.6e-5).abs() < 1e-14);
+    }
+    #[test]
+    fn only_the_spans_where_a_trim_drifts_need_new_stations() {
+        // Two trims on one plane. The second drifts linearly away from
+        // the first. Only intervals crossing the refinement limit need work.
+        let plane = SurfaceDef::Plane {
+            origin: Point3::new(0., 0., 0.),
+            normal: Vector3::new(0., 0., 1.),
+        };
+        let failing = |end: f64| {
+            let ts = [0., 0.25, 0.5, 0.75, 1.];
+            let anchors =
+                ts.map(|u| Sample::new(plane.eval(u, 0.).point, Params([u, 0., u, u * end])));
+            let branch =
+                try_build_synchronized(&anchors, false, &plane, &plane).expect("linear trims");
+            failing_trace_spans(&branch, &anchors, &ts, &anchors, &plane, &plane, 1.)
+        };
+        assert!(failing(0.85).is_empty());
+        assert_eq!(failing(1.), [3]);
+        assert_eq!(failing(1.5), [2, 3]);
+    }
+}
