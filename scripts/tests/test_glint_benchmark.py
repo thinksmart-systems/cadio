@@ -70,7 +70,11 @@ class GlintBenchmark(unittest.TestCase):
         inputs = [i * 10**9 // 120 for i in range(7200)]
         frames = [dict(seq=i+1, pose=i, frame=i, marker=i, ns=t+1_000_000,
                        source="native_present") for i, t in enumerate(inputs) if i % 2]
-        self.assertEqual(timing(inputs, frames)["status"], "pass")
+        baseline = timing(inputs, frames)
+        self.assertEqual(baseline["status"], "pass")
+        mid = dict(frames[0], frame=2, marker=2, ns=frames[0]["ns"]+1)
+        tail = dict(frames[-1], frame=7200, marker=7200, ns=61*10**9)
+        self.assertEqual(timing(inputs, [frames[0], mid, *frames[1:], tail]), dict(baseline, records=3602))
         for change in [dict(seq=2), dict(pose=1), dict(source="gpu_done"),
                        dict(source="offscreen"), dict(marker=None)]:
             with self.subTest(change=change):

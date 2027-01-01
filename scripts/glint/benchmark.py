@@ -92,15 +92,20 @@ def timing(inputs, frames):
     if len(inputs) != COUNT or inputs[0] < 0 or inputs[-1] >= 60*NS or any(
             a >= b for a, b in zip(inputs, inputs[1:])):
         return result
-    seq = pose = frame = 0
+    seq = pose = frame = last = 0
     times, latency = [0], []
     for f in frames:
         end, ns = f["seq"], f["ns"]
-        if (not isinstance(ns, int) or not seq < end <= COUNT or not f["pose"] > pose or f["frame"] <= frame
-                or ns < inputs[end-1] or ns < times[-1]):
+        if (not isinstance(ns, int) or not 0 < end <= COUNT or f["frame"] <= frame
+                or ns < inputs[end-1] or ns < last):
+            return result
+        frame, last = f["frame"], ns
+        if (end, f["pose"]) == (seq, pose):
+            continue  # A refinement has no new pose or unconfirmed inputs.
+        if end <= seq or f["pose"] <= pose:
             return result
         latency.extend((ns-t)/1e6 for t in inputs[seq:end])
-        seq, pose, frame = end, f["pose"], f["frame"]
+        seq, pose = end, f["pose"]
         if ns < 60*NS:
             times.append(ns)
     gaps = [(b-a)/1e6 for a, b in zip(times, times[1:]+[60*NS])]
@@ -159,25 +164,19 @@ def quality(rows):
 
 def joined(events):
     """Resolve asynchronous jobs by their source generation, never by newest input."""
-    jobs, done, readbacks, rows = {}, {}, {}, []
-    present, markers, inputs, results = {}, {}, {}, {}
-    # These two streams require host feedback and a separate visible check.
-    # Uninstrumented windows emit neither. GPU completion stays separate.
+    jobs, readbacks, rows = {}, {}, []
+    # Presentation and visible IDs are independent of GPU completion.
+    def frame_map(event, field="ns"):
+        return {e["frame"]: e[field] for e in events if e["event"] == event}
+    present, done = frame_map("native_present"), frame_map("gpu_done")
+    markers = frame_map("visible_marker", "decoded")
+    inputs = {e["seq"]: e["ns"] for e in events if e["event"] == "input"}
+    results = {e["seq"]: e["ns"] for e in events if e["event"] == "result" and e["ok"]}
     for e in events:
-        if e["event"] == "native_present":
-            present[e["frame"]] = e["ns"]
-        if e["event"] == "visible_marker":
-            markers[e["frame"]] = e["decoded"]
-        if e["event"] == "input":
-            inputs[e["seq"]] = e["ns"]
-        if e["event"] == "result" and e["ok"]:
-            results[e["seq"]] = e["ns"]
         if e["event"] == "job":
             if e["generation"] in jobs:
                 raise ValueError("ambiguous worker generation")
             jobs[e["generation"]] = e["state"]
-        if e["event"] == "gpu_done":
-            done[e["frame"]] = e["ns"]
         if e["event"] == "readback":
             readbacks[e["generation"], e["moving"], e["spp"]] = e
     for e in events:
