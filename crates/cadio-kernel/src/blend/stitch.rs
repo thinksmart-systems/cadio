@@ -63,10 +63,17 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         surfaces: body.surfaces.clone(),
     };
 
+    let edge_sense = |face: &Face, eid: EntityId| {
+        face.loops
+            .iter()
+            .flat_map(|l| &l.coedges)
+            .find(|c| c.edge == eid)
+            .map(|c| c.sense)
+    };
     let rebuild_subface = |sink: &mut Sink,
                            sheet: &Body,
                            sub: &Face,
-                           orig_id: EntityId|
+                           source_face: &Face|
      -> Result<Face, KernelError> {
         let mut loops = Vec::with_capacity(sub.loops.len());
         for l in &sub.loops {
@@ -90,17 +97,11 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
                 internal: l.internal,
             });
         }
-        let orig = find_face(body, orig_id).ok_or(KernelError::Degenerate {
-            what: "missing original face",
-        })?;
         for l in &mut loops {
-            let needs_flip = l.coedges.iter().find_map(|c| {
-                orig.loops
-                    .iter()
-                    .flat_map(|ol| &ol.coedges)
-                    .find(|oc| oc.edge == c.edge)
-                    .map(|oc| oc.sense != c.sense)
-            });
+            let needs_flip = l
+                .coedges
+                .iter()
+                .find_map(|c| edge_sense(source_face, c.edge).map(|sense| sense != c.sense));
             if needs_flip == Some(true) {
                 l.coedges.reverse();
                 for c in &mut l.coedges {
@@ -109,17 +110,17 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
             }
         }
         Ok(Face {
-            id: orig_id,
-            surface: orig.surface,
-            sense: orig.sense,
+            id: source_face.id,
+            surface: source_face.surface,
+            sense: source_face.sense,
             loops,
             domain: sub.domain,
-            tolerance: orig.tolerance,
+            tolerance: source_face.tolerance,
         })
     };
 
-    let mut new_face_a = rebuild_subface(&mut sink, &sheet_a, &kept_a, face_a.id)?;
-    let mut new_face_b = rebuild_subface(&mut sink, &sheet_b, &kept_b, face_b.id)?;
+    let mut new_face_a = rebuild_subface(&mut sink, &sheet_a, &kept_a, face_a)?;
+    let mut new_face_b = rebuild_subface(&mut sink, &sheet_b, &kept_b, face_b)?;
     ensure_face_pcurves(&sink, &mut new_face_a, tolerance);
     ensure_face_pcurves(&sink, &mut new_face_b, tolerance);
 
@@ -145,9 +146,8 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     let rail_edge_a = find_rail_edge(&new_face_a, &rail_a_curve)?;
     let rail_edge_b = find_rail_edge(&new_face_b, &rail_b_curve)?;
 
-    // A closed rail can become a loop of its own, with no surviving coedge
-    // for rebuild_subface to match. The rolling ball follows the source curve
-    // in increasing parameter order, even when its seam is shifted.
+    // A closed rail may form its own loop with no surviving coedge to match.
+    // It follows the original curve even when the seam moves.
     if closed {
         for (orig, kept, rail) in [
             (face_a, &mut new_face_a, rail_edge_a),
@@ -156,13 +156,9 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
             for ring in &mut kept.loops {
                 if let [c] = ring.coedges.as_mut_slice()
                     && c.edge == rail
-                    && let Some(source) = orig
-                        .loops
-                        .iter()
-                        .flat_map(|l| &l.coedges)
-                        .find(|c| c.edge == edge_id)
+                    && let Some(sense) = edge_sense(orig, edge_id)
                 {
-                    c.sense = source.sense;
+                    c.sense = sense;
                 }
             }
         }
@@ -181,17 +177,12 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     };
 
     // Match senses opposite to kept_a and kept_b
-    let sense_in_face = |face: &Face, eid: EntityId| -> Sense {
-        face.loops
-            .iter()
-            .flat_map(|l| &l.coedges)
-            .find(|c| c.edge == eid)
-            .map_or(Sense::Forward, |c| c.sense.flipped())
-    };
+    let opposite =
+        |face: &Face, edge| edge_sense(face, edge).map_or(Sense::Forward, Sense::flipped);
     let rail_b_coedges: Vec<Coedge> = if !closed {
         vec![Coedge {
             edge: rail_edge_b,
-            sense: sense_in_face(&new_face_b, rail_edge_b),
+            sense: opposite(&new_face_b, rail_edge_b),
             pcurve: Some(cadio_model::PCurve::Line2 {
                 from: Point2::new(0.0, 1.0),
                 to: Point2::new(1.0, 1.0),
@@ -255,7 +246,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
         if list.is_empty() {
             list.push(Coedge {
                 edge: rail_edge_b,
-                sense: sense_in_face(&new_face_b, rail_edge_b),
+                sense: opposite(&new_face_b, rail_edge_b),
                 pcurve: Some(cadio_model::PCurve::Line2 {
                     from: Point2::new(0.0, 1.0),
                     to: Point2::new(1.0, 1.0),
@@ -313,7 +304,7 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
 
     let rib_surf_ref = sink.push_surface(rib_surf_ext);
     let mut ribbon_coedges: Vec<Coedge> = Vec::new();
-    let mut ra_sense = sense_in_face(&new_face_a, rail_edge_a);
+    let mut ra_sense = opposite(&new_face_a, rail_edge_a);
     if closed && matches!(surf_b, SurfaceDef::Plane { .. }) {
         // Align `ra_sense` with the outward winding of `new_face_b` (CCW for outer loops,
         // CW for internal hole loops) so `wind_outward` keeps `new_face_b` and the ribbon halves
