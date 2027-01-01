@@ -348,8 +348,8 @@ fn rim(
         centre,
         normal,
         radius: rim_radius,
-        start,
         span,
+        ..
     }) = body.curve(edge.curve).cloned()
     else {
         return Err(refuse("a rim is a circular edge, and this one is not"));
@@ -701,7 +701,7 @@ fn rim(
                 centre: torus_centre,
                 normal: circle_normal,
                 radius: rim_radius,
-                start,
+                start: seam,
                 span: full_span,
             },
             [wall_id, wall_id],
@@ -711,7 +711,7 @@ fn rim(
                 centre,
                 normal: circle_normal,
                 radius: ball_radius,
-                start,
+                start: seam,
                 span: full_span,
             },
             [plane_id, plane_id],
@@ -739,14 +739,20 @@ fn rim(
                         if group_set.contains(&coedge.edge.value()) {
                             if !inserted_rim {
                                 inserted_rim = true;
-                                let arc_span_sign = match body
-                                    .edge(coedge.edge)
-                                    .and_then(|e| body.curve(e.curve))
-                                {
-                                    Some(CurveDef::Circle { span: s, .. }) => s.signum(),
-                                    _ => full_span.signum(),
+                                // The replacement uses the cylinder frame. A source arc may
+                                // run about the opposite axis or against its ordered vertices.
+                                let arc =
+                                    body.edge(coedge.edge).ok_or(KernelError::Degenerate {
+                                        what: "missing rim arc",
+                                    })?;
+                                let Some(CurveDef::Circle { normal, span, .. }) =
+                                    body.curve(arc.curve)
+                                else {
+                                    return Err(refuse("rim edge is not a circle"));
                                 };
-                                let effective_sense = if arc_span_sign * full_span.signum() < 0.0 {
+                                let turn =
+                                    normal.dot(axis) * span * body.edge_curve_sense(arc).sign();
+                                let effective_sense = if turn * full_span < 0.0 {
                                     coedge.sense.flipped()
                                 } else {
                                     coedge.sense

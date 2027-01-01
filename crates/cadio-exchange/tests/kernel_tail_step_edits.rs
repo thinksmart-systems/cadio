@@ -491,3 +491,98 @@ fn direct_round_regen_stepped_and_bored_parts_step_transfer() {
     .expect("replace top face of moved filleted bore");
     verify_step_roundtrip_and_occt(&raised_bore, "direct_regen_bored_plate", 1e-3);
 }
+
+// A wall away from the axis must have zero total winding, whether its seam is
+// explicit (two opposite uses) or its rims form separate loops. Check the 3D
+// traversals independently of the UV trims and of the mesh.
+fn assert_balanced_walls(body: &Body) {
+    let mut checked = 0;
+    for face in body.shells.iter().flat_map(|s| &s.faces) {
+        let (origin, axis) = match body.surfaces[face.surface.0] {
+            SurfaceDef::Cylinder { origin, axis, .. } => (origin, axis),
+            SurfaceDef::Cone { apex, axis, .. } => (apex, axis),
+            _ => continue,
+        };
+        let axis = axis.normalized().expect("wall axis");
+        let mut turn = 0.0;
+        for coedge in face.loops.iter().flat_map(|ring| &ring.coedges) {
+            let edge = body.edge(coedge.edge).expect("wall edge");
+            let curve = body.curve(edge.curve).expect("wall curve");
+            let radial = |t| {
+                let v = curve.point_at(t) - origin;
+                let r = v - axis * v.dot(axis);
+                assert!(
+                    r.length() > body.tolerance.linear(),
+                    "fixture reaches an apex"
+                );
+                r
+            };
+            let sign = body.edge_curve_sense(edge).sign() * coedge.sense.sign();
+            let mut a = radial(0.0);
+            for i in 1..=64 {
+                let b = radial(f64::from(i) / 64.0);
+                turn += sign * axis.dot(a.cross(b)).atan2(a.dot(b));
+                a = b;
+            }
+        }
+        assert!(
+            turn.abs() < std::f64::consts::PI,
+            "wall {} winds by {turn} radians",
+            face.id
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+// Freeze the requested edge and radius. A different successful edit is not a substitute.
+fn check_round_rim(file: &str, id: u64, radius: f64) {
+    use cadio_exchange::step::{StepError, read_assembly_with_report_as};
+    let path = openhw_dir().join(file);
+    let unit = Unit::Millimetre;
+    let body = match read_assembly_with_report_as(&path, unit) {
+        Ok((assembly, _)) => {
+            assembly
+                .instances
+                .into_iter()
+                .next()
+                .expect("instance")
+                .body
+        }
+        Err(StepError::NoAssembly) => read_step_with_report_as(&path, unit).expect("part").0,
+        Err(e) => panic!("reading {file}: {e:?}"),
+    };
+    assert_balanced_walls(&body);
+    let edited = fillet_edges(&body, &[EntityId::new(id)], radius, body.tolerance)
+        .expect("specified rim fillet")
+        .body;
+    assert_body_watertight(&edited, file);
+    assert_balanced_walls(&edited);
+    let output = TempStep::new(file);
+    write_step(&output.0, &edited, unit).expect("export edited part");
+    let (read, report) = read_step_with_report_as(&output.0, unit).expect("read edited part");
+    assert!(report.diagnostic.closed);
+    assert_eq!(validate(&read), Ok(()));
+    assert_eq!(read.shells.len(), edited.shells.len());
+    assert_balanced_walls(&read);
+}
+
+#[test]
+fn round_rim_conical_wall_h18() {
+    check_round_rim("18_adafruit_ext_al_box_asm.step", 162, 0.47123889803846897);
+}
+
+#[test]
+fn round_rim_conical_wall_h27() {
+    check_round_rim("27_cycloidal_drive_41b_asm.step", 1156, 1.0);
+}
+
+#[test]
+fn round_rim_cylinder_rings_h30() {
+    check_round_rim("30_chebyshev_pulleys_12b_asm.step", 270, 0.6283185307179586);
+}
+
+#[test]
+fn round_rim_cylinder_seam_h40() {
+    check_round_rim("40_foldarap_x_carriage.step", 150, 0.5026548245743669);
+}

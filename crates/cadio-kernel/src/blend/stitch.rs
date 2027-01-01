@@ -145,6 +145,29 @@ pub(super) fn rolling_ball_nurbs_blend_law_with_continuity(
     let rail_edge_a = find_rail_edge(&new_face_a, &rail_a_curve)?;
     let rail_edge_b = find_rail_edge(&new_face_b, &rail_b_curve)?;
 
+    // A closed rail can become a loop of its own, with no surviving coedge
+    // for rebuild_subface to match. The rolling ball follows the source curve
+    // in increasing parameter order, even when its seam is shifted.
+    if closed {
+        for (orig, kept, rail) in [
+            (face_a, &mut new_face_a, rail_edge_a),
+            (face_b, &mut new_face_b, rail_edge_b),
+        ] {
+            for ring in &mut kept.loops {
+                if let [c] = ring.coedges.as_mut_slice()
+                    && c.edge == rail
+                    && let Some(source) = orig
+                        .loops
+                        .iter()
+                        .flat_map(|l| &l.coedges)
+                        .find(|c| c.edge == edge_id)
+                {
+                    c.sense = source.sense;
+                }
+            }
+        }
+    }
+
     // Determine ribbon sense against face_a's rail midpoint
     let rib_n_mid = ribbon_surf
         .eval(0.5, 0.0)
