@@ -535,12 +535,11 @@ fn assert_balanced_walls(body: &Body) {
     assert!(checked > 0);
 }
 
-// Freeze the requested edge and radius. A different successful edit is not a substitute.
-fn check_round_rim(file: &str, id: u64, radius: f64) {
+fn read_rim_fixture(file: &str) -> Body {
     use cadio_exchange::step::{StepError, read_assembly_with_report_as};
     let path = openhw_dir().join(file);
     let unit = Unit::Millimetre;
-    let body = match read_assembly_with_report_as(&path, unit) {
+    match read_assembly_with_report_as(&path, unit) {
         Ok((assembly, _)) => {
             assembly
                 .instances
@@ -551,9 +550,18 @@ fn check_round_rim(file: &str, id: u64, radius: f64) {
         }
         Err(StepError::NoAssembly) => read_step_with_report_as(&path, unit).expect("part").0,
         Err(e) => panic!("reading {file}: {e:?}"),
-    };
-    assert_balanced_walls(&body);
-    let edited = fillet_edges(&body, &[EntityId::new(id)], radius, body.tolerance)
+    }
+}
+
+// Freeze the requested edge and radius. A different successful edit is not a substitute.
+fn check_round_rim(file: &str, id: u64, radius: f64) {
+    assert_round_rim(&read_rim_fixture(file), file, id, radius);
+}
+
+fn assert_round_rim(body: &Body, file: &str, id: u64, radius: f64) {
+    let unit = Unit::Millimetre;
+    assert_balanced_walls(body);
+    let edited = fillet_edges(body, &[EntityId::new(id)], radius, body.tolerance)
         .expect("specified rim fillet")
         .body;
     assert_body_watertight(&edited, file);
@@ -585,4 +593,22 @@ fn round_rim_cylinder_rings_h30() {
 #[test]
 fn round_rim_cylinder_seam_h40() {
     check_round_rim("40_foldarap_x_carriage.step", 150, 0.5026548245743669);
+}
+
+#[test]
+fn round_rim_does_not_depend_on_the_first_coedge_of_a_loop() {
+    let file = "18_adafruit_ext_al_box_asm.step";
+    let mut body = read_rim_fixture(file);
+    // Move the return leg of the seam to the front, preserving the same traversal.
+    for ring in body
+        .shells
+        .iter_mut()
+        .flat_map(|s| &mut s.faces)
+        .flat_map(|f| &mut f.loops)
+    {
+        if ring.coedges.iter().any(|c| c.edge == EntityId::new(162)) {
+            ring.coedges.rotate_right(1);
+        }
+    }
+    assert_round_rim(&body, file, 162, 0.47123889803846897);
 }

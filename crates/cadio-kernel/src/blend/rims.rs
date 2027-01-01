@@ -694,6 +694,11 @@ fn rim(
     let mut occupants: Vec<Vec<Face>> = vec![Vec::new(); body.shells.len()];
     let mut blend_shell = 0usize;
     if !split_panel_rim {
+        // The single replacement circle keeps the source span's sign. Convert
+        // its direction once from the ordered edge into the cylinder frame.
+        let reversed_axis = normal.dot(axis).is_sign_negative();
+        let reversed_edge = body.edge_curve_sense(edge) == Sense::Reversed;
+        let reverse_rim = reversed_axis != reversed_edge;
         let wall_id = sink.vertex_at(wall_vertex);
         let plane_id = sink.vertex_at(plane_vertex);
         let wall_circle = sink.push_edge(
@@ -739,20 +744,7 @@ fn rim(
                         if group_set.contains(&coedge.edge.value()) {
                             if !inserted_rim {
                                 inserted_rim = true;
-                                // The replacement uses the cylinder frame. A source arc may
-                                // run about the opposite axis or against its ordered vertices.
-                                let arc =
-                                    body.edge(coedge.edge).ok_or(KernelError::Degenerate {
-                                        what: "missing rim arc",
-                                    })?;
-                                let Some(CurveDef::Circle { normal, span, .. }) =
-                                    body.curve(arc.curve)
-                                else {
-                                    return Err(refuse("rim edge is not a circle"));
-                                };
-                                let turn =
-                                    normal.dot(axis) * span * body.edge_curve_sense(arc).sign();
-                                let effective_sense = if turn * full_span < 0.0 {
+                                let effective_sense = if reverse_rim {
                                     coedge.sense.flipped()
                                 } else {
                                     coedge.sense
