@@ -15,7 +15,7 @@ static INPUT: AtomicU64 = AtomicU64::new(0);
 static ACCEPTED: AtomicU64 = AtomicU64::new(0);
 static FRAME: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn enabled() -> bool {
+pub(in crate::shell_nsh) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("CADIO_GLINT_TRACE").as_deref() == Ok("1"))
 }

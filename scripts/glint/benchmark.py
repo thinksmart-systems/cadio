@@ -263,17 +263,31 @@ def wait_for_rt(log, proc):
                 continue
             for e in events_from([line]):
                 if e["event"] == "encode" and e["source"]["path"] in ("direct", "offload"):
-                    return
+                    return e
     raise RuntimeError("no instrumented RT encode before motion")
 
 
-def replay(args, tmp, report, log, dispatch):
+def check_size(report, window, frame):
+    actual, scale = frame["drawable"], frame["scale"]
+    attempts = report.setdefault("windows", [])
+    attempts.append(dict(logical=window, drawable=actual, scale=scale))
+    goal = manifest["drawable"]
+    if actual == goal:
+        return None
+    if len(attempts) > 1 or not (math.isfinite(scale) and scale > 0):
+        raise RuntimeError(f"unsupported drawable size: expected {goal}, got {actual}")
+    return [round(w + (t-a)/scale) for w, t, a in zip(window, goal, actual)]
+
+
+def replay(args, tmp, report, log, dispatch, window=(1440, 900)):
     agent = tmp / "agent"
-    agent.mkdir(mode=0o700)
+    agent.mkdir(mode=0o700, parents=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith(("CADIO_", "ALAN_"))}
     env.update(NSH_AGENT_BACKGROUND="1", CADIO_NO_UPDATE_CHECK="1", CADIO_AGENT="1",
                CADIO_AGENT_DIR=str(agent), CADIO_DATA_HOME=str(tmp / "data"), CADIO_GLINT_TRACE="1")
-    proc = subprocess.Popen([args.exe, "--nsh"], env=env, stderr=log, stdout=subprocess.DEVNULL)
+    if not args.smoke:
+        env["CADIO_GLINT_WINDOW"] = "%dx%d" % tuple(window)
+    proc = subprocess.Popen([args.exe, "--nsh", "--new-instance"], env=env, stderr=log, stdout=subprocess.DEVNULL)
     observer = None
     endpoint = agent / "agent.sock"
     token = agent / "agent.token"
@@ -308,6 +322,8 @@ def replay(args, tmp, report, log, dispatch):
                 return reply.get("result")
 
             setup(call, args.case, args.control)
+            if not args.smoke and (resize := check_size(report, window, wait_for_rt(log, proc))):
+                return resize
             commands = list(path(args.case, args.path))
             if args.observer:
                 with (args.out/"pixel-changes.txt").open("wb") as changes:
@@ -315,7 +331,7 @@ def replay(args, tmp, report, log, dispatch):
             def run(label, repeats=1):
                 call("view.named", {"name":manifest["camera"]["view"]})
                 fit = call("view.fit")
-                if not report["runs"]:
+                if args.smoke:
                     wait_for_rt(log, proc)
                 time.sleep(1)
                 start = time.monotonic_ns()
@@ -401,7 +417,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix="glint-", dir=None if os.name=="nt" else "/tmp") as tmp, \
                 (args.out/"app.log").open("wb") as log, (args.out/"inputs.jsonl").open("w") as dispatch:
             try:
-                replay(args, Path(tmp), report, log, dispatch)
+                if resize := replay(args, Path(tmp), report, log, dispatch):
+                    log.seek(0)
+                    log.truncate()
+                    replay(args, Path(tmp)/"sized", report, log, dispatch, resize)
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
                 report["error"] = str(exc)
         with (args.out/"app.log").open("rb") as log:

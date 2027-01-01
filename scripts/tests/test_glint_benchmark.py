@@ -2,10 +2,19 @@
 import copy
 import unittest
 
-from scripts.glint.benchmark import freeze, joined, manifest, mask, path, quality, summarize, timing, validate
+from scripts.glint.benchmark import check_size, freeze, joined, manifest, mask, path, quality, summarize, timing, validate
 
 
 class GlintBenchmark(unittest.TestCase):
+    def test_drawable_preflight(self):
+        for scale, pixels, expected in [(2, [2880, 1654], [1920, 1153]), (1, [1440, 827], [3840, 2233])]:
+            report = {}
+            frame = dict(drawable=pixels, scale=scale)
+            self.assertEqual(check_size(report, [1440, 900], frame), expected)
+            with self.assertRaisesRegex(RuntimeError, "unsupported drawable size"):
+                check_size(report, expected, frame)
+            self.assertIsNone(check_size({}, expected, dict(drawable=[3840, 2160], scale=scale)))
+
     def test_lock(self):
         validate(manifest)
         for key in ("cases", "devices"):
