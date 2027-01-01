@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["nsh"]
-nsh = ["nsh-workbench", "nsh-core/svg", "dep:nsh-platform-macos", "dep:nsh-platform-linux", "dep:nsh-platform-windows"]
+nsh = ["nsh-workbench", "nsh-gpu/ray-query", "nsh-core/svg", "dep:nsh-platform-macos", "dep:nsh-platform-linux", "dep:nsh-platform-windows"]
 nsh-web = ["nsh-workbench", "dep:nsh-platform-web", "nsh-core/glsl"]
 # The mounted workbench uses the same NSH components and renderer as each platform host.
 nsh-workbench = ["dep:async-channel", "dep:ely-nsh-base", "dep:nsh-base", "dep:nsh-core", "dep:nsh-gpu", "dep:nsh-ui-sdk"]

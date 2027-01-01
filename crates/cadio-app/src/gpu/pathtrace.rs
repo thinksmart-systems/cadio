@@ -14,6 +14,9 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reference;
+
 use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
 use super::pathtrace_instancing::{
@@ -100,6 +103,9 @@ struct PendingSwSource {
 /// SVGF temporal denoising, A-Trous filtering, and ACES tonemapping.
 pub struct StudioPathTracer {
     device: wgpu::Device,
+    #[cfg(feature = "nsh-workbench")]
+    host: Option<std::sync::Arc<()>>,
+    cpu_adapter: bool,
     queue: wgpu::Queue,
     trace_bgl: wgpu::BindGroupLayout,
     atrous_bgl: wgpu::BindGroupLayout,
@@ -141,6 +147,9 @@ pub struct StudioPathTracer {
     readback: Rgba8Readback,
 }
 
+#[cfg(feature = "nsh-workbench")]
+mod viewport;
+
 impl StudioPathTracer {
     /// Create a new Studio RT path tracer on the shared process GPU device.
     pub fn new(width: u32, height: u32) -> Option<Self> {
@@ -155,6 +164,17 @@ impl StudioPathTracer {
 
     /// Create a new Studio RT path tracer on an existing `wgpu` device and queue.
     pub fn on_device(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
+        Self::create(device, queue, width, height, false, true)
+    }
+
+    fn create(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        width: u32,
+        height: u32,
+        reference: bool,
+        rays: bool,
+    ) -> Self {
         let width = width.max(1);
         let height = height.max(1);
 
@@ -217,15 +237,24 @@ impl StudioPathTracer {
                 layout: Some(&layout),
                 module: &shader,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if reference && entry == "trace_main" {
+                        &[("REFERENCE", 1.0)]
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
                 cache: None,
             })
         };
 
         let trace_pipeline = make_pipeline("cadio rt trace", &trace_bgl, "trace_main");
-        let trace_hw = if device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        let trace_hw = if !reference
+            && rays
+            && device
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
             pathtrace_hw::HwTrace::new(&device)
         } else {
@@ -291,6 +320,9 @@ impl StudioPathTracer {
             create_fallback_direct_view(&device, &queue);
 
         Self {
+            #[cfg(feature = "nsh-workbench")]
+            host: None,
+            cpu_adapter: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
             device,
             queue,
             trace_bgl,
@@ -408,7 +440,7 @@ impl StudioPathTracer {
     pub fn supports_interactive_svgf(&self, style: &CaptureStyle) -> bool {
         self.interactive_svgf
             && self.use_hardware(style)
-            && !super::is_software_adapter()
+            && !self.cpu_adapter
             && std::env::var("CADIO_RT_INTERACTIVE_RASTER").as_deref() != Ok("1")
     }
 
@@ -564,6 +596,7 @@ impl StudioPathTracer {
                 &data,
                 self.cumulative_blas_builds,
                 self.cumulative_tlas_updates,
+                self.hw_scene.as_ref(),
             ) {
                 self.cumulative_blas_builds = hw.blas_build_count();
                 self.cumulative_tlas_updates = hw.tlas_update_count();

@@ -1,0 +1,31 @@
+# cadio-document 2
+! id glint_calibration
+! name Glint calibration
+! units mm
+! material f1 brushed_aluminum
+! material f2 anodized_red
+! material f3 anodized_cobalt
+! material f4 chrome_steel
+! material f5 chrome_steel
+! material f6 chrome_steel
+! material f7 chrome_steel
+! material f8 chrome_steel
+! material f9 chrome_steel
++ h1 doc.create_body {"above":2.0,"below":2.0,"height":40.0,"name":"Bore panel","width":80.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.cut_hole {"id":"f1","radius":4.0} -> {"target":["f1"]}
++ h3 doc.revolve {"angle":360.0,"axis":"z","height":5.0,"inner":2.0,"name":"Contracting taper","outer":10.0,"top":5.0} -> {"beside":["f1"],"created":["f2"],"target":["f2"]}
++ h4 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":-20.0,"y":1.0,"z":2.0} -> {"target":["f2"]}
++ h5 doc.revolve {"angle":360.0,"axis":"z","height":5.0,"inner":2.0,"name":"Expanding taper","outer":5.0,"top":10.0} -> {"beside":["f2"],"created":["f3"],"target":["f3"]}
++ h6 doc.place {"id":"f3","roll":0.0,"spin":0.0,"tilt":0.0,"x":20.0,"y":1.0,"z":2.0} -> {"target":["f3"]}
++ h7 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 1","width":0.05} -> {"beside":["f3"],"created":["f4"],"target":["f4"]}
++ h8 doc.place {"id":"f4","roll":0.0,"spin":0.0,"tilt":0.0,"x":-0.25,"y":-11.0,"z":4.0} -> {"target":["f4"]}
++ h9 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 2","width":0.05} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
++ h10 doc.place {"id":"f5","roll":0.0,"spin":0.0,"tilt":0.0,"x":-0.15,"y":-11.0,"z":4.0} -> {"target":["f5"]}
++ h11 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 3","width":0.05} -> {"beside":["f5"],"created":["f6"],"target":["f6"]}
++ h12 doc.place {"id":"f6","roll":0.0,"spin":0.0,"tilt":0.0,"x":-0.04999999999999999,"y":-11.0,"z":4.0} -> {"target":["f6"]}
++ h13 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 4","width":0.05} -> {"beside":["f6"],"created":["f7"],"target":["f7"]}
++ h14 doc.place {"id":"f7","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.050000000000000044,"y":-11.0,"z":4.0} -> {"target":["f7"]}
++ h15 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 5","width":0.05} -> {"beside":["f7"],"created":["f8"],"target":["f8"]}
++ h16 doc.place {"id":"f8","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.15000000000000002,"y":-11.0,"z":4.0} -> {"target":["f8"]}
++ h17 doc.create_body {"above":2.0,"below":2.0,"height":10.0,"name":"Fin 6","width":0.05} -> {"beside":["f8"],"created":["f9"],"target":["f9"]}
++ h18 doc.place {"id":"f9","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.25,"y":-11.0,"z":4.0} -> {"target":["f9"]}

@@ -1,11 +1,6 @@
-//! Cross-device hardware ray-query worker for desktop Studio RT.
-//!
-//! `nsh-engine` strips `wgpu::Features::all_experimental_mask()` when opening its swapchain
-//! presentation device, so `frame.device()` never carries `EXPERIMENTAL_RAY_QUERY`. When Cadio's
-//! shared GPU device (`gpu::shared_device()`) supports hardware ray queries (e.g., Apple Silicon
-//! Metal `MTLAccelerationStructure`), this worker runs [`gpu::pathtrace::StudioPathTracer`] on
-//! that device off the NSH render thread, continuously pipelines progressive batches, and uploads
-//! each tonemapped `Rgba8Unorm` frame to a presentation texture on `frame.device()`.
+//! Cross-device worker retained for hosts built without ray-query negotiation.
+//! A failed native request stays on the host device. Never silently switch
+//! from a negotiated device to a CPU colour transfer.
 
 use std::{
     collections::BTreeMap,
@@ -17,21 +12,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cadio_viewer::{CameraState, RenderMode, Viewport};
+use cadio_viewer::{RenderMode, Viewport};
 use nsh_gpu::GpuWaker;
 
 use super::{
-    MAX_PROGRESSIVE_RT_SPP,
+    MAX_PROGRESSIVE_RT_SPP, Snapshot,
     studio_rt::{adaptive_batch_spp, trace_rt_enabled},
 };
 use crate::{
     gpu::{
         self,
         pathtrace::{ProgressiveStep, StudioPathTracer},
-        pathtrace_instancing::{InstancedUpdateKind, RtScene},
+        pathtrace_instancing::InstancedUpdateKind,
         pathtrace_present::RtPresenter,
     },
-    session::{CaptureStyle, DisplayStyle, LoadedPbrPack, MaterialPreset},
+    session::CaptureStyle,
 };
 
 /// Target GPU batch duration (200 ms) for off-thread hardware ray-query accumulation: delivers
@@ -43,9 +38,7 @@ const OFFLOAD_TARGET_BATCH_US: u64 = 200_000;
 pub(super) struct OffloadJob {
     pub generation: u64,
     pub scene_epoch: u64,
-    pub rt_scene_rev: u64,
-    pub rt_scene: Arc<RtScene>,
-    pub camera: CameraState,
+    pub snapshot: Arc<Snapshot>,
     pub width: u32,
     pub height: u32,
     pub settled_width: u32,
@@ -53,14 +46,6 @@ pub(super) struct OffloadJob {
     pub phys_width: u32,
     pub phys_height: u32,
     pub bg: [u8; 3],
-    pub display: DisplayStyle,
-    pub material: MaterialPreset,
-    pub material_override: Option<String>,
-    pub entity_materials: Arc<BTreeMap<String, String>>,
-    pub pbr_packs: Arc<BTreeMap<String, LoadedPbrPack>>,
-    pub unit_scale_mm: f32,
-    pub section_plane: [f32; 4],
-    pub dark: bool,
     pub target_spp: u32,
     pub interactive: bool,
     pub auto_settle_ms: u64,
@@ -70,15 +55,15 @@ pub(super) struct OffloadJob {
 impl OffloadJob {
     fn full_style(&self) -> CaptureStyle {
         CaptureStyle {
-            display: self.display,
-            material: self.material,
-            material_override: self.material_override.clone(),
-            entity_materials: (*self.entity_materials).clone(),
-            pbr_packs: (*self.pbr_packs).clone(),
-            unit_scale_mm: self.unit_scale_mm,
-            section_plane: self.section_plane,
-            ground_shadow: self.section_plane == [0.; 4],
-            dark_theme: Some(self.dark),
+            display: self.snapshot.display,
+            material: self.snapshot.material,
+            material_override: self.snapshot.material_override.clone(),
+            entity_materials: (*self.snapshot.entity_materials).clone(),
+            pbr_packs: (*self.snapshot.pbr_packs).clone(),
+            unit_scale_mm: self.snapshot.unit_scale_mm,
+            section_plane: self.snapshot.view.plane,
+            ground_shadow: self.snapshot.view.plane == [0.; 4],
+            dark_theme: Some(self.snapshot.dark),
             render_mode: RenderMode::StudioRt,
             spp: self.target_spp,
         }
@@ -86,15 +71,15 @@ impl OffloadJob {
 
     fn frame_style(&self) -> CaptureStyle {
         CaptureStyle {
-            display: self.display,
-            material: self.material,
+            display: self.snapshot.display,
+            material: self.snapshot.material,
             material_override: None,
             entity_materials: BTreeMap::new(),
             pbr_packs: BTreeMap::new(),
-            unit_scale_mm: self.unit_scale_mm,
-            section_plane: self.section_plane,
-            ground_shadow: self.section_plane == [0.; 4],
-            dark_theme: Some(self.dark),
+            unit_scale_mm: self.snapshot.unit_scale_mm,
+            section_plane: self.snapshot.view.plane,
+            ground_shadow: self.snapshot.view.plane == [0.; 4],
+            dark_theme: Some(self.snapshot.dark),
             render_mode: RenderMode::StudioRt,
             spp: self.target_spp,
         }
@@ -103,6 +88,7 @@ impl OffloadJob {
 
 /// Completed tonemapped RGBA8 frame ready to upload onto `frame.device()`.
 pub(super) struct CompletedRtFrame {
+    pub snapshot: Arc<Snapshot>,
     pub generation: u64,
     pub scene_epoch: u64,
     pub width: u32,
@@ -117,6 +103,7 @@ struct OffloadMailbox {
     ready_frame: Option<CompletedRtFrame>,
     recycled_rgba: Option<Vec<u8>>,
     active_scene_epoch: u64,
+    latest_published: (u64, bool, u32),
     reset_history: bool,
     shutdown: bool,
 }
@@ -128,6 +115,7 @@ impl OffloadMailbox {
             ready_frame: None,
             recycled_rgba: None,
             active_scene_epoch: 0,
+            latest_published: (0, false, 0),
             reset_history: false,
             shutdown: false,
         }
@@ -153,6 +141,27 @@ impl OffloadMailbox {
         buf
     }
 
+    fn take_ready_for_scene(
+        &mut self,
+        scene_epoch: u64,
+        fallback: Option<u64>,
+    ) -> Option<CompletedRtFrame> {
+        if self
+            .ready_frame
+            .as_ref()
+            .is_some_and(|f| f.scene_epoch == scene_epoch)
+        {
+            return self.ready_frame.take();
+        }
+        // No texture to repeat: raster will show this pose. Advance under the same lock
+        // as the empty-slot check so a late worker can't rewind the image or its pick IDs.
+        // Zero samples still admits the first RT upload for this generation.
+        if let Some(generation) = fallback {
+            self.latest_published = self.latest_published.max((generation, false, 0));
+        }
+        None
+    }
+
     fn publish_frame(&mut self, frame: CompletedRtFrame, current_gen: u64) -> bool {
         if self.shutdown || frame.scene_epoch != self.active_scene_epoch {
             self.recycle_buffer(frame.rgba);
@@ -163,16 +172,14 @@ impl OffloadMailbox {
             return false;
         }
         // Interactive SVGF frames stay valid even if a newer pointer pose arrived while the
-        // GPU batch was executing, preventing continuous-drag livelock; reject only if an even
-        // newer generation is already waiting in `ready_frame`.
-        if self
-            .ready_frame
-            .as_ref()
-            .is_some_and(|existing| existing.generation > frame.generation)
-        {
+        // GPU batch was executing. Never regress to an older pose or earlier refinement,
+        // including after the ready slot was consumed. Settling may restart at one sample.
+        let progress = (frame.generation, !frame.interactive, frame.spp);
+        if progress <= self.latest_published {
             self.recycle_buffer(frame.rgba);
             return false;
         }
+        self.latest_published = progress;
         if let Some(stale) = self.ready_frame.replace(frame) {
             self.recycle_buffer(stale.rgba);
         }
@@ -305,7 +312,10 @@ impl HwOffloadWorker {
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
         let epoch_changed = mailbox.active_scene_epoch != scene_epoch;
         mailbox.active_scene_epoch = scene_epoch;
-        if epoch_changed && let Some(stale) = mailbox.ready_frame.take() {
+        mailbox.reset_history |= epoch_changed;
+        if (epoch_changed || mailbox.ready_frame.as_ref().is_some_and(|f| !f.interactive))
+            && let Some(stale) = mailbox.ready_frame.take()
+        {
             mailbox.recycle_buffer(stale.rgba);
         }
         mailbox.desired_job = Some(job);
@@ -329,18 +339,14 @@ impl HwOffloadWorker {
 
     /// Take the latest completed frame belonging to `scene_epoch` (preserving zero-flash RT
     /// presentation across camera orbits and settle transitions).
-    pub(super) fn take_ready_for_scene(&self, scene_epoch: u64) -> Option<CompletedRtFrame> {
+    pub(super) fn take_ready_for_scene(
+        &self,
+        scene_epoch: u64,
+        fallback: Option<u64>,
+    ) -> Option<CompletedRtFrame> {
         let (lock, _) = &*self.shared;
         let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let matches = mailbox
-            .ready_frame
-            .as_ref()
-            .is_some_and(|f| f.scene_epoch == scene_epoch);
-        if matches {
-            mailbox.ready_frame.take()
-        } else {
-            None
-        }
+        mailbox.take_ready_for_scene(scene_epoch, fallback)
     }
 
     /// Return a consumed RGBA buffer back to the worker pool to avoid per-frame allocations.
@@ -467,16 +473,16 @@ fn worker_loop(
 
         let mut scene_ms = 0.0f64;
         let mut scene_kind = "cached";
-        if tr.needs_scene_update(job.rt_scene_rev) {
+        if tr.needs_scene_update(job.snapshot.rt_scene_rev) {
             let t0 = Instant::now();
             let rt_vp = Viewport::new(job.width as f32, job.height as f32);
             let full_style = job.full_style();
             let update_kind = tr.update_scene_instanced(
-                Arc::clone(&job.rt_scene),
-                &job.camera,
+                Arc::clone(&job.snapshot.geometry.rt_scene),
+                &job.snapshot.view.camera,
                 rt_vp,
                 &full_style,
-                job.rt_scene_rev,
+                job.snapshot.rt_scene_rev,
             );
             scene_ms = t0.elapsed().as_secs_f64() * 1000.0;
             scene_kind = match update_kind {
@@ -519,8 +525,13 @@ fn worker_loop(
                 mailbox.take_buffer(pixel_bytes)
             };
             let t_svgf = Instant::now();
-            let step =
-                tr.step_interactive_svgf_rgba(&job.camera, job.bg, &frame_style, 1, &mut rgba);
+            let step = tr.step_interactive_svgf_rgba(
+                &job.snapshot.view.camera,
+                job.bg,
+                &frame_style,
+                1,
+                &mut rgba,
+            );
             let elapsed_us = u64::try_from(t_svgf.elapsed().as_micros()).unwrap_or(u64::MAX);
             let ProgressiveStep::InteractiveSvgf { history_frames } = step else {
                 let (lock, _) = &*shared;
@@ -537,6 +548,13 @@ fn worker_loop(
                 }
                 continue;
             };
+            super::glint_trace::event("readback", || {
+                serde_json::json!({
+                    "generation":job.generation, "stats":super::glint_trace::stats(tr),
+                    "spp":1, "moving":true, "readback_bytes":rgba.len(),
+                    "scene_ms":scene_ms, "render_readback_us":elapsed_us
+                })
+            });
             if trace_rt {
                 let backend = tr.backend_name();
                 eprintln!(
@@ -550,12 +568,13 @@ fn worker_loop(
                     1_000_000.0 / (elapsed_us.max(1) as f64),
                 );
             }
-            let cur_gen = active_gen.load(Ordering::Acquire);
             let published = {
                 let (lock, _) = &*shared;
                 let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let cur_gen = active_gen.load(Ordering::Acquire);
                 mailbox.publish_frame(
                     CompletedRtFrame {
+                        snapshot: job.snapshot.clone(),
                         generation: job.generation,
                         scene_epoch: job.scene_epoch,
                         width: job.width,
@@ -636,7 +655,7 @@ fn worker_loop(
 
             let t_batch = Instant::now();
             let step = tr.step_progressive_batch_rgba(
-                &job.camera,
+                &job.snapshot.view.camera,
                 job.bg,
                 &frame_style,
                 false,
@@ -664,6 +683,13 @@ fn worker_loop(
             last_batch_spp = batch_spp.max(1);
             current_spp = sample_count;
 
+            super::glint_trace::event("readback", || {
+                serde_json::json!({
+                    "generation":job.generation, "stats":super::glint_trace::stats(tr),
+                    "spp":sample_count, "moving":false, "readback_bytes":rgba.len(),
+                    "scene_ms":scene_ms, "render_readback_us":elapsed_us
+                })
+            });
             if trace_rt {
                 let backend = tr.backend_name();
                 tracing::debug!(
@@ -687,12 +713,13 @@ fn worker_loop(
                 scene_ms = 0.0;
             }
 
-            let cur_gen = active_gen.load(Ordering::Acquire);
             let published = {
                 let (lock, _) = &*shared;
                 let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let cur_gen = active_gen.load(Ordering::Acquire);
                 mailbox.publish_frame(
                     CompletedRtFrame {
+                        snapshot: job.snapshot.clone(),
                         generation: job.generation,
                         scene_epoch: job.scene_epoch,
                         width: job.width,
@@ -717,9 +744,10 @@ fn worker_loop(
 /// Whether desktop Studio RT should prefer cross-device hardware ray-query offload over running
 /// directly on `frame_device`.
 pub(super) fn should_use_hw_offload(frame_device: &wgpu::Device) -> bool {
-    if frame_device
-        .features()
-        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    if cfg!(target_os = "macos") && nsh_gpu::RAY_QUERY_REQUESTED
+        || frame_device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
     {
         return false;
     }
@@ -734,12 +762,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raster_fallback_advances_pose_without_starving_interactive_uploads() {
+        let mut mailbox = OffloadMailbox::new();
+        mailbox.active_scene_epoch = 1;
+        let snapshot = Arc::new(Snapshot::new(
+            &crate::shell_nsh::state::Workbench::new(),
+            [4., 4.],
+            None,
+        ));
+        let frame = |generation, interactive| CompletedRtFrame {
+            snapshot: snapshot.clone(),
+            generation,
+            scene_epoch: 1,
+            width: 4,
+            height: 4,
+            spp: 1,
+            interactive,
+            rgba: vec![0; 64],
+        };
+        // Two raster poses were queued before the first worker completion.
+        assert!(mailbox.take_ready_for_scene(1, Some(1)).is_none());
+        assert!(mailbox.take_ready_for_scene(1, Some(2)).is_none());
+        assert!(!mailbox.publish_frame(frame(1, true), 2));
+        assert!(mailbox.publish_frame(frame(2, true), 2));
+        // Pose 3 is requested, but the pending upload wins over another fallback.
+        let first = mailbox.take_ready_for_scene(1, Some(3)).unwrap();
+        assert_eq!(first.generation, 2);
+        assert!(!mailbox.publish_frame(frame(2, false), 3));
+        // Repeating that texture at pose 4 allows a still useful pose 3 to arrive.
+        assert!(mailbox.take_ready_for_scene(1, None).is_none());
+        assert!(mailbox.publish_frame(frame(3, true), 4));
+        assert_eq!(mailbox.take_ready_for_scene(1, None).unwrap().generation, 3);
+    }
+
+    #[test]
     fn mailbox_drops_stale_generations_and_recycles_buffers() {
         let mut mailbox = OffloadMailbox::new();
+        let snapshot = Arc::new(Snapshot::new(
+            &crate::shell_nsh::state::Workbench::new(),
+            [4., 4.],
+            None,
+        ));
         mailbox.active_scene_epoch = 1;
 
         // Settled frame whose generation no longer matches is rejected and recycled.
         let stale = CompletedRtFrame {
+            snapshot: snapshot.clone(),
             generation: 1,
             scene_epoch: 1,
             width: 4,
@@ -764,6 +832,7 @@ mod tests {
         live1.resize(64, 12);
         assert!(mailbox.publish_frame(
             CompletedRtFrame {
+                snapshot: snapshot.clone(),
                 generation: 2,
                 scene_epoch: 1,
                 width: 4,
@@ -775,7 +844,11 @@ mod tests {
             3
         ));
         assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.generation), Some(2));
+        // A UI upload drains the slot. A delayed older result must still be rejected.
+        let uploaded = mailbox.ready_frame.take().unwrap();
+        assert!(Arc::ptr_eq(&uploaded.snapshot, &snapshot));
         let stale_older = CompletedRtFrame {
+            snapshot: snapshot.clone(),
             generation: 1,
             scene_epoch: 1,
             width: 4,
@@ -785,11 +858,12 @@ mod tests {
             rgba: vec![9u8; 64],
         };
         assert!(!mailbox.publish_frame(stale_older, 3));
-        assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.generation), Some(2));
+        assert!(mailbox.ready_frame.is_none());
 
         // Mismatched scene epoch is always rejected even for interactive frames.
         assert!(!mailbox.publish_frame(
             CompletedRtFrame {
+                snapshot: snapshot.clone(),
                 generation: 4,
                 scene_epoch: 99,
                 width: 4,
@@ -806,6 +880,7 @@ mod tests {
         buf1.resize(64, 10);
         assert!(mailbox.publish_frame(
             CompletedRtFrame {
+                snapshot: snapshot.clone(),
                 generation: 5,
                 scene_epoch: 1,
                 width: 4,
@@ -820,6 +895,7 @@ mod tests {
         buf2.resize(64, 20);
         assert!(mailbox.publish_frame(
             CompletedRtFrame {
+                snapshot: snapshot.clone(),
                 generation: 5,
                 scene_epoch: 1,
                 width: 4,
@@ -830,7 +906,10 @@ mod tests {
             },
             5
         ));
-        assert_eq!(mailbox.ready_frame.as_ref().map(|f| f.spp), Some(7));
+        let mut finished = mailbox.ready_frame.take().unwrap();
+        assert_eq!(finished.spp, 7);
+        finished.spp = 3;
+        assert!(!mailbox.publish_frame(finished, 5));
         assert!(
             mailbox
                 .recycled_rgba

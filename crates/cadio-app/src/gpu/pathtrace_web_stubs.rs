@@ -30,6 +30,7 @@ pub(super) mod pathtrace_hw {
             _data: &InstancedSceneData,
             _prior_blas_builds: u64,
             _prior_tlas_updates: u64,
+            _previous: Option<&Self>,
         ) -> Option<Self> {
             None
         }

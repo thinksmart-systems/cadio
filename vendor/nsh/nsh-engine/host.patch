@@ -1,0 +1,79 @@
+--- a/src/gpu.rs
++++ b/src/gpu.rs
+@@ -72,6 +72,7 @@
+
+ /// The device GPU views render with.
+ struct Device {
++    identity: Arc<()>,
+     device: wgpu::Device,
+     queue: wgpu::Queue,
+     /// Set by wgpu's device-lost callback so idle completion polling stops
+@@ -84,6 +85,13 @@
+ }
+
+ fn open_device(vulkan_guard: Option<Arc<crate::vulkan_guard::VulkanGuard>>) -> Option<Device> {
++    open_with_features(vulkan_guard, nsh_gpu::RAY_QUERY_REQUESTED)
++}
++
++fn open_with_features(
++    vulkan_guard: Option<Arc<crate::vulkan_guard::VulkanGuard>>,
++    ray_query: bool,
++) -> Option<Device> {
+     let order = crate::shader::backend_order();
+     let mut last = None;
+     for (i, &backends) in order.iter().enumerate() {
+@@ -125,8 +133,22 @@
+         if info.device_type == wgpu::DeviceType::DiscreteGpu {
+             required_features.remove(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+         }
++        let request_rays = ray_query
++            && info.device_type != wgpu::DeviceType::Cpu
++            && adapter
++                .features()
++                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
++        let experimental_features = if request_rays {
++            required_features.insert(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
++            // SAFETY: The embedding application explicitly opts into the risks
++            // of this experimental API. No other experimental bit is requested.
++            unsafe { wgpu::ExperimentalFeatures::enabled() }
++        } else {
++            wgpu::ExperimentalFeatures::disabled()
++        };
+         let descriptor = wgpu::DeviceDescriptor {
+             label: Some("nsh GPU views"),
++            experimental_features,
+             required_features,
+             required_limits: adapter.limits(),
+             // The default (`Performance`) reserves memory in blocks of 64 MB
+@@ -144,6 +166,7 @@
+                 let lost = crate::frames::track_device_loss(&device);
+                 log::debug!("GPU views: {info:?}");
+                 return Some(Device {
++                    identity: Arc::new(()),
+                     device,
+                     queue,
+                     lost,
+@@ -155,6 +178,12 @@
+             Err(e) => {
+                 if trying_vulkan && let Some(guard) = &vulkan_guard {
+                     guard.cancel_vulkan();
++                }
++                if request_rays {
++                    log::warn!("GPU views: ray queries unavailable on {info:?}: {e}");
++                    // Request a fresh adapter. wgpu permits a single device
++                    // request per adapter, even if the first request failed.
++                    return open_with_features(vulkan_guard, false);
+                 }
+                 let backend = info.backend;
+                 last = Some(format!("no GPU device on {backend} ({e})"));
+@@ -1330,6 +1359,10 @@
+         &mut encoder,
+         &mut events,
+     ));
++    gpu_frame.set_host(&device.identity, matches!(
++        destination,
++        crate::frames::Destination::Readback(_)
++    ));
+     let rendered = view.call("render", |r| r.render(&mut gpu_frame));
+     let on_gpu_done = gpu_frame.take_on_gpu_done();
+     if rendered.is_none() {

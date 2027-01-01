@@ -1,0 +1,57 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -229,6 +229,10 @@
+     pub data: JsonValue,
+ }
+
++/// Whether the native host may request experimental ray queries. Renderers
++/// must still check the features of the device they actually receive.
++pub const RAY_QUERY_REQUESTED: bool = cfg!(all(feature = "ray-query", any(target_os = "macos", windows)));
++
+ /// One frame of a GPU view, as its renderer encodes it.
+ #[non_exhaustive]
+ pub struct GpuFrame<'a> {
+@@ -242,6 +246,8 @@
+     time: Duration,
+     encoder: &'a mut wgpu::CommandEncoder,
+     events: &'a mut Vec<GpuEvent>,
++    identity: Option<&'a std::sync::Arc<()>>,
++    readback: Option<bool>,
+     on_gpu_done: Vec<Box<dyn FnOnce() + Send + 'static>>,
+ }
+
+@@ -300,6 +306,25 @@
+ }
+
+ impl<'a> GpuFrame<'a> {
++    /// Set by the native host after selecting a destination for this frame.
++    #[doc(hidden)]
++    pub fn set_host(&mut self, identity: &'a std::sync::Arc<()>, readback: bool) {
++        self.identity = Some(identity);
++        self.readback = Some(readback);
++    }
++
++    /// Unique across native device openings, including different wgpu instances.
++    pub fn host_identity(&self) -> Option<&std::sync::Arc<()>> {
++        self.identity
++    }
++
++    /// Whether the host will read the colour attachment back for display.
++    /// A host without this information returns `None`. This reports the
++    /// target chosen before submission, never proof of visible presentation.
++    pub fn readback(&self) -> Option<bool> {
++        self.readback
++    }
++
+     /// A frame of `parts` (made by the runtime that runs renderers).
+     pub fn new(parts: GpuFrameParts<'a>) -> Self {
+         let GpuFrameParts {
+@@ -325,6 +350,8 @@
+             time,
+             encoder,
+             events,
++            identity: None,
++            readback: None,
+             on_gpu_done: Vec::new(),
+         }
+     }

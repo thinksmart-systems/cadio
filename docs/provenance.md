@@ -23,6 +23,13 @@ and desktop application licensed under the Apache License, Version 2.0
    model or asset to `fixtures/`, record its source, license, and attribution in
    the directory's `README.md` and ensure compatibility with Apache-2.0.
 
+## Glint benchmark
+
+The calibration part, enclosure, mirror and cover controls in `scripts/glint/`
+are independently authored CADIO fixtures under Apache-2.0. The replay uses
+the repository's existing radial engine, coilover and robot joint. No external
+geometry, HDR images, material packs or commercial SDK samples are included.
+
 ## Native start screen
 
 The two covers come from CADIO's own App-01 brand study. The native host
