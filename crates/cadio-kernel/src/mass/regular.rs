@@ -194,6 +194,11 @@ fn pcurve_densely_agrees(
     trim: &PCurve,
     tolerance: f64,
 ) -> bool {
+    if let PCurve::Nurbs2(spline) = trim
+        && spline.validate().is_err()
+    {
+        return false;
+    }
     let check = |t: f64| {
         let uv = trim.point_at(t);
         evaluate(surface, uv.x, uv.y).0.distance(curve.point_at(t)) <= tolerance
@@ -220,6 +225,12 @@ fn pcurve_densely_agrees(
         if !agrees_on_spans(&spline.knots, lo, hi) {
             return false;
         }
+    }
+    // A sampled UV rim can hit the spatial curve at every uniform probe
+    // yet cut across the arc between them. Check its own knot intervals.
+    if let PCurve::Nurbs2(spline) = trim {
+        let [lo, hi] = spline.domain();
+        return agrees_on_spans(&spline.knots, lo, hi);
     }
     if let PCurve::Line2 { from, to } = trim {
         return agrees_on_spans(&surface.knots_u, from.x, to.x)
