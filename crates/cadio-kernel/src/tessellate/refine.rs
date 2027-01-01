@@ -6,8 +6,12 @@ pub(super) const MAX_FACE_TRIANGLES: usize = 65_536;
 /// Outer rim sample count above which `ring_fill` bridges onto a compact interior ring.
 const DENSE_RIM_THRESHOLD: usize = 600;
 
-/// Maximum samples per interior ring when bridging a dense outer trim boundary.
-const INNER_RING_CAP: usize = 192;
+/// Keep the first and last spoke in each occupied sector of a dense rim.
+const INNER_SECTORS: usize = 96;
+
+fn ring_row_limit(len: usize) -> usize {
+    if len > DENSE_RIM_THRESHOLD { 48 } else { 96 }
+}
 
 /// How `ring_fill` chooses its concentric radial row count.
 pub(super) enum RingRows {
@@ -91,12 +95,6 @@ pub(super) fn chordal_ring_rows(
     u_start: f64,
     period: f64,
 ) -> usize {
-    let (effective_ring_len, max_rows_cap, budget) = if ring.len() > DENSE_RIM_THRESHOLD {
-        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
-    } else {
-        (ring.len().max(1), 96usize, MAX_FACE_TRIANGLES * 2)
-    };
-    let budget_cap = (budget / (2 * effective_ring_len)).clamp(2, max_rows_cap);
     if ring.len() < 3 {
         return 1;
     }
@@ -141,23 +139,47 @@ pub(super) fn chordal_ring_rows(
     sag_rows
         .max(ang_rows)
         .max(iso_steps / 2)
-        .clamp(2, budget_cap)
+        .clamp(2, ring_row_limit(ring.len()))
+}
+
+/// Downsample by direction. Equal index strides can skip an entire
+/// sector when one side of the trim has many more samples than the rest.
+/// Split sectors again at knot spans to retain sampled meridian creases.
+fn dense_anchors(outer: &[Point3], centre: Point3, span: impl Fn(f64) -> usize) -> Vec<usize> {
+    let sector = |p: Point3| {
+        let ray = p - centre;
+        let angle = ray.y.atan2(ray.x);
+        let bin = (angle * INNER_SECTORS as f64 / std::f64::consts::TAU).floor() as i32;
+        (bin, span(angle))
+    };
+    let mut anchors = vec![0];
+    let mut prev = sector(outer[0]);
+    for (i, &point) in outer.iter().enumerate().skip(1) {
+        let next = sector(point);
+        if next != prev {
+            anchors.extend([i - 1, i]);
+        }
+        prev = next;
+    }
+    // The final strip wraps to the first spoke.
+    anchors.extend([outer.len() - 1, outer.len()]);
+    anchors.dedup();
+    anchors
 }
 
 /// Fill a trim's parameter polygon with rings between one interior point and its own rim.
 ///
 /// The rim is the outer ring, one ring per row inside it, and the innermost row is the point itself.
-/// When the outer rim is dense (`> INNER_RING_CAP`), inner rings use at most `INNER_RING_CAP`
-/// angular samples bridged cleanly to every outer rim vertex via a conforming monotone strip so
-/// interior curvature rows remain bounded without disturbing neighboring face closure.
+/// Dense rims use compact inner rings while retaining every outer vertex.
 pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 3]>> {
-    ring_fill_from(ring, mode, None)
+    ring_fill_from(ring, mode, None, |_| 0)
 }
 
 pub(super) fn ring_fill_from(
     ring: &[Point3],
     mode: RingRows,
     origin: Option<Point3>,
+    span: impl Fn(f64) -> usize,
 ) -> Option<Vec<[Point3; 3]>> {
     if ring.len() < 3 {
         return None;
@@ -216,22 +238,24 @@ pub(super) fn ring_fill_from(
         }
     }
     let area = signed.abs();
-    let (inner_len, max_rows_cap, budget) = if outer_len > DENSE_RIM_THRESHOLD {
-        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
+    let mut budget_cap = ring_row_limit(outer_len);
+    let anchors = if outer_len > DENSE_RIM_THRESHOLD {
+        let anchors = dense_anchors(&outer, centre, span);
+        // The outer strip and inner rings cost N + 2M(rows - 1).
+        let spare = MAX_FACE_TRIANGLES.saturating_sub(outer_len);
+        budget_cap = budget_cap.min(1 + spare / (2 * (anchors.len() - 1)));
+        anchors
     } else {
-        (outer_len.max(1), 96usize, MAX_FACE_TRIANGLES * 2)
+        Vec::new()
     };
-    let budget_cap = (budget / (2 * inner_len)).clamp(2, max_rows_cap);
     let rows = match mode {
-        RingRows::Chordal(chord_rows) => {
-            chord_rows.clamp(if chord_rows <= 1 { 1 } else { 2 }, budget_cap)
-        }
-        RingRows::AreaTarget(target) => {
-            ((area / (target * count)).ceil() as usize).clamp(2, budget_cap)
-        }
+        RingRows::Chordal(chord_rows) => chord_rows.clamp(1, budget_cap),
+        RingRows::AreaTarget(target) => ((area / (target * count)).ceil() as usize)
+            .max(2)
+            .min(budget_cap),
     };
 
-    if outer_len <= DENSE_RIM_THRESHOLD || rows == 1 {
+    if anchors.is_empty() || rows == 1 {
         // A reflex rim can put a row outside the region; the fill is only right when every row is in it.
         for row in 1..rows {
             let share = row as f64 / rows as f64;
@@ -266,10 +290,7 @@ pub(super) fn ring_fill_from(
         return Some(out);
     }
 
-    // Dense outer rim: bridge `outer` cleanly onto `inner_len` concentric inner rings.
-    let anchors: Vec<usize> = (0..=inner_len)
-        .map(|j| (j * outer_len) / inner_len)
-        .collect();
+    let inner_len = anchors.len() - 1;
     let outermost_inner_share = (rows - 1) as f64 / rows as f64;
     let inner_outer_ring: Vec<Point3> = (0..inner_len)
         .map(|j| {

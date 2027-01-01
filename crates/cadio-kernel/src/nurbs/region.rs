@@ -443,6 +443,16 @@ impl PolarDisk {
         x + (y - x) * ((at - a) / (b - a))
     }
 
+    fn rim_position(&self, radians: f64) -> f64 {
+        (radians / self.turn).rem_euclid(1.)
+    }
+
+    /// Knot spans can meet at a meridian crease even at a smooth pole.
+    pub fn angular_span(&self, radians: f64) -> usize {
+        let position = self.rim_position(radians);
+        self.rim.partition_point(|&(_, s)| s <= position)
+    }
+
     pub fn project(&self, (u, v): (f64, f64)) -> (f64, f64) {
         let (angle, r) = if self.along_u { (u, v) } else { (v, u) };
         let radius = (r - self.apex) / self.span;
@@ -452,7 +462,7 @@ impl PolarDisk {
     }
 
     pub fn uv(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        let position = (y.atan2(x) / self.turn).rem_euclid(1.);
+        let position = self.rim_position(y.atan2(x));
         let angle = self.interpolate(position, true);
         let r = self.apex + self.span * x.hypot(y);
         if self.along_u { (angle, r) } else { (r, angle) }

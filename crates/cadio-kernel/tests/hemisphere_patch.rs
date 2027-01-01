@@ -561,7 +561,7 @@ fn meridian_creases_reach_a_pole_with_a_common_tangent_plane() {
 
 fn check_trimmed_cap(smooth_tip: bool) {
     use cadio_model::{Point2, Point3, Profile};
-    for (n, scale) in [(3, 2.), (4, 1.25), (5, 4.)] {
+    for (n, scale, splits) in [(3, 2., 0), (4, 1.25, 0), (5, 4., 0), (3, 2., 600)] {
         let angle = std::f64::consts::TAU / n as f64;
         let rim: Vec<_> = (0..n)
             .map(|i| {
@@ -602,8 +602,16 @@ fn check_trimmed_cap(smooth_tip: bool) {
             [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
         )
         .expect("valid polar patch");
+        // Subdividing just the closing edge changes the sampling density,
+        // not the patch, the crease directions or the solid it encloses.
+        let mut boundary = rim.clone();
+        let (a, b) = (rim[n - 1], rim[0]);
+        for i in 1..=splits {
+            let t = f64::from(i) / f64::from(splits + 1);
+            boundary.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+        }
         let mut body = capped_plate(
-            Profile::polyline(&rim).expect("closed polygonal rim"),
+            Profile::polyline(&boundary).expect("closed polygonal rim"),
             patch,
         );
         // Orient the prism's loops so the top rim retains the pole on its left.
@@ -617,6 +625,11 @@ fn check_trimmed_cap(smooth_tip: bool) {
         cadio_kernel::validate::validate(&body).expect("valid capped prism");
         let mesh = tessellate(&body, body.tolerance).expect("mesh of the trimmed cap");
         assert!(is_closed(&mesh));
+        for t in &mesh {
+            if t.a.z.min(t.b.z).min(t.c.z) >= 1. - 1e-8 {
+                assert!((t.b - t.a).cross(t.c - t.a).z > 0., "folded cap");
+            }
+        }
         let area = 2. * n as f64 * angle.sin();
         // The 2 mm prism carries a cap of mean height 1 or 1.5 mm.
         let (height, allowance) = if smooth_tip {
@@ -627,7 +640,7 @@ fn check_trimmed_cap(smooth_tip: bool) {
         let volume = tessellate::mesh_volume(&mesh);
         assert!(
             (volume - height * area).abs() < allowance,
-            "{n} sides: {volume}"
+            "{n} sides, {splits} subdivisions: {volume}"
         );
         assert!(
             mesh.iter()

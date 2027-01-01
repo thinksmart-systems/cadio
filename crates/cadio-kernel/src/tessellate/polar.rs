@@ -35,7 +35,11 @@ pub(super) fn trimmed_disk(
         .needs_radial_fan(surface, tolerance.linear())
         .then_some(Point3::new(0., 0., 0.));
     let corners = tip
-        .and_then(|p| super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(p)))
+        .and_then(|p| {
+            super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(p), |angle| {
+                chart.angular_span(angle)
+            })
+        })
         .or_else(|| ring_fill(&disk, RingRows::Chordal(steps)))?;
     let lift = |p: Point3| {
         originals
