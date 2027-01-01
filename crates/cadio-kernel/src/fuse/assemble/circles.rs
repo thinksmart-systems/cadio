@@ -323,7 +323,9 @@ pub(in crate::fuse) fn loop_circle(
     loop_: &Loop,
     tolerance: Tolerance,
 ) -> Option<(Vec<Point3>, CurveDef)> {
+    const STEPS: usize = 16;
     let mut points = Vec::new();
+    let mut samples = Vec::new();
     let mut start: Option<Point3> = None;
     let mut normal: Option<Vector3> = None;
     let mut centre: Option<Point3> = None;
@@ -362,7 +364,6 @@ pub(in crate::fuse) fn loop_circle(
             }
             _ => return None,
         }
-        const STEPS: usize = 16;
         let sequence: Vec<f64> = if coedge.sense == Sense::Forward {
             (0..=STEPS).map(|step| step as f64 / STEPS as f64).collect()
         } else {
@@ -378,6 +379,7 @@ pub(in crate::fuse) fn loop_circle(
                 .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
             {
                 points.push(point);
+                samples.push((curve, t));
             }
         }
         if start.is_none() {
@@ -389,7 +391,24 @@ pub(in crate::fuse) fn loop_circle(
             return None;
         }
         let n = points.len();
-        let (fit_c, fit_n, fit_r) = circumcircle(points[0], points[n / 3], points[2 * n / 3])?;
+        // A marched section interpolates its corrected points at the spline knots.
+        // Prefer those anchors to points between knots, where the fit can bow.
+        // Keep the original samples for the independent circle and winding checks.
+        let anchor = |i: usize| {
+            let (CurveDef::Nurbs(spline), t) = samples[i] else {
+                return points[i];
+            };
+            let [lo, hi] = spline.domain();
+            let u = lo + (hi - lo) * t;
+            spline
+                .knots
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - u).abs().total_cmp(&(b - u).abs()))
+                .filter(|k| (k - u).abs() <= (hi - lo) / (2 * STEPS) as f64)
+                .map_or(points[i], |k| spline.point_at(k))
+        };
+        let (fit_c, fit_n, fit_r) = circumcircle(points[0], anchor(n / 3), anchor(2 * n / 3))?;
         let unit_n = fit_n.normalized()?;
         let extent = points
             .iter()
