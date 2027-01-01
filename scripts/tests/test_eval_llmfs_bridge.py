@@ -553,6 +553,82 @@ class EvalLlmFsBridgeTests(unittest.TestCase):
         # Unresolvable ref degrades safely to object.
         self.assertEqual(params["properties"]["dangling"], {"type": "object"})
 
+    def test_auth_errors_map_to_http_401_403_and_no_access_auth_cooldown_maps_to_401(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("AF_UNIX unavailable")
+
+        # 1. Direct event-stream classification: authentication -> 401, forbidden -> 403.
+        auth_res = bridge.assemble_openai_response_from_llmfs_events([{"error": "stream_error:authentication"}])
+        self.assertFalse(auth_res["ok"])
+        self.assertEqual(auth_res["http_status"], 401)
+        self.assertTrue(auth_res["unbilled"])
+
+        forb_res = bridge.assemble_openai_response_from_llmfs_events([{"error": "stream_error:permission_denied"}])
+        self.assertFalse(forb_res["ok"])
+        self.assertEqual(forb_res["http_status"], 403)
+        self.assertTrue(forb_res["unbilled"])
+
+        # 2. Loopback HTTP bridge returns 401 for stream_error:authentication.
+        with tempfile.TemporaryDirectory(prefix="cadio-ap-auth-") as tmp:
+            root = Path(tmp)
+            auth_sock = root / "auth.sock"
+            with FakeApServer(auth_sock, events=[{"error": "stream_error:authentication"}]):
+                with bridge.AlanLlmFsHttpBridge(socket_path=str(auth_sock), account="chatgpt-main") as http_bridge:
+                    req = urllib.request.Request(
+                        http_bridge.base_url + "/chat/completions",
+                        data=json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                        headers={"Authorization": f"Bearer {http_bridge.auth_token}", "Content-Type": "application/json"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        urllib.request.urlopen(req, timeout=5.0)
+                    self.assertEqual(err.exception.code, 401)
+                    body = json.loads(err.exception.read().decode("utf-8"))
+                    self.assertIn("stream_error:authentication", body["error"]["message"])
+                    err.exception.close()
+
+            # 3. ApRpcError("no_access") with active auth_failed cooldown -> HTTP 401.
+            def raise_no_access(**_kwargs):
+                raise bridge.ApRpcError("no_access")
+
+            with bridge.AlanLlmFsHttpBridge(
+                socket_path=str(root / "unused.sock"),
+                account="chatgpt-main",
+                invoke_impl=raise_no_access,
+                read_account_json_impl=lambda **_kw: {
+                    "cooldown": {"active": True, "kind": "auth_failed", "reason": "stream_error:authentication"}
+                },
+            ) as http_bridge:
+                req = urllib.request.Request(
+                    http_bridge.base_url + "/chat/completions",
+                    data=json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                    headers={"Authorization": f"Bearer {http_bridge.auth_token}", "Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5.0)
+                self.assertEqual(err.exception.code, 401)
+                body = json.loads(err.exception.read().decode("utf-8"))
+                self.assertIn("auth_failed", body["error"]["message"])
+                err.exception.close()
+
+            # 4. ApRpcError("no_access") with active rate_limited cooldown stays HTTP 502 (quota fallback path).
+            with bridge.AlanLlmFsHttpBridge(
+                socket_path=str(root / "unused.sock"),
+                account="chatgpt-main",
+                invoke_impl=raise_no_access,
+                read_account_json_impl=lambda **_kw: {
+                    "cooldown": {"active": True, "kind": "rate_limited", "reason": "429"}
+                },
+            ) as http_bridge:
+                req = urllib.request.Request(
+                    http_bridge.base_url + "/chat/completions",
+                    data=json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                    headers={"Authorization": f"Bearer {http_bridge.auth_token}", "Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5.0)
+                self.assertEqual(err.exception.code, 502)
+                err.exception.close()
+
 
 if __name__ == "__main__":
     unittest.main()

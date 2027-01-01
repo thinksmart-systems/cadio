@@ -167,6 +167,12 @@ EXHAUSTED_QUOTA_VALUES: frozenset[str] = frozenset(
 QUOTA_COOLDOWN_KINDS: frozenset[str] = frozenset(
     {"rate_limited", "quota_window_exhausted", "credit_exhausted"}
 )
+AUTH_FAILURE_PATTERN = re.compile(
+    r"\bauth_failed\b|stream_error:(?:authentication|unauthenticated|forbidden|permission_denied)"
+    r"|\bhttp(?:\s+error)?\s*(?:401|403)\b|\bstatus(?:\s+code)?[:=\s]+(?:401|403)\b"
+    r"|\binvalid_grant\b|\binvalid_api_key\b",
+    re.IGNORECASE,
+)
 
 
 class LocalEvalError(RuntimeError):
@@ -377,19 +383,30 @@ def inspect_alan_account_row_fallback_reason(
     return None
 
 
-def detect_primary_account_preflight_fallback_reason(
-    account: str,
+def inspect_alan_account_row_blocking_cooldown_reason(
+    row: dict[str, Any],
     *,
-    env: dict[str, str],
     now_unix: float | None = None,
 ) -> str | None:
-    """Best-effort upfront check via `alan account list --json` for cooldown/exhausted/unavailable account.
+    """Return a fail-closed reason when a row has an active non-quota cooldown (e.g. auth_failed)."""
+    now = time.time() if now_unix is None else float(now_unix)
+    cooldown = row.get("cooldown")
+    if not isinstance(cooldown, dict):
+        return None
+    until_unix = cooldown.get("until_unix")
+    if not (_is_finite_number(until_unix) and float(until_unix) > now):
+        return None
+    kind = str(cooldown.get("kind") or "").strip().lower()
+    if kind in QUOTA_COOLDOWN_KINDS:
+        return None
+    kind_label = kind or "unknown"
+    return f"preflight:non_quota_cooldown:{kind_label}:until_unix={int(until_unix)}"
 
-    Returns a non-empty fallback reason only when `alan account list --json` affirmatively shows
-    the primary account is missing, has unset/invalid credentials, has an active cooldown, or has
-    exhausted quota/balance/windows. If `alan` is unavailable or returns unrecognized/non-JSON
-    output, returns None so the primary attempt proceeds normally.
-    """
+
+def _query_alan_account_rows(
+    *,
+    env: dict[str, str],
+) -> dict[str, dict[str, Any]] | None:
     try:
         proc = subprocess.run(
             ["alan", "account", "list", "--json"],
@@ -415,6 +432,40 @@ def detect_primary_account_preflight_fallback_reason(
     for item in parsed:
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
             rows_by_id[item["id"].strip()] = item
+    return rows_by_id or None
+
+
+def detect_primary_account_preflight_blocking_reason(
+    account: str,
+    *,
+    env: dict[str, str],
+    now_unix: float | None = None,
+) -> str | None:
+    """Best-effort upfront check via `alan account list --json` for active non-quota cooldowns.
+
+    Returns a non-empty fail-closed reason when the primary account has an active cooldown outside
+    `QUOTA_COOLDOWN_KINDS` (e.g. `auth_failed`, `upstream_unavailable`, or missing/unknown kind).
+    """
+    rows_by_id = _query_alan_account_rows(env=env)
+    if not rows_by_id or account not in rows_by_id:
+        return None
+    return inspect_alan_account_row_blocking_cooldown_reason(rows_by_id[account], now_unix=now_unix)
+
+
+def detect_primary_account_preflight_fallback_reason(
+    account: str,
+    *,
+    env: dict[str, str],
+    now_unix: float | None = None,
+) -> str | None:
+    """Best-effort upfront check via `alan account list --json` for cooldown/exhausted/unavailable account.
+
+    Returns a non-empty fallback reason only when `alan account list --json` affirmatively shows
+    the primary account is missing, has unset/invalid credentials, has an active cooldown, or has
+    exhausted quota/balance/windows. If `alan` is unavailable or returns unrecognized/non-JSON
+    output, returns None so the primary attempt proceeds normally.
+    """
+    rows_by_id = _query_alan_account_rows(env=env)
     if not rows_by_id:
         return None
     if account not in rows_by_id:
@@ -425,6 +476,9 @@ def detect_primary_account_preflight_fallback_reason(
 
 def _classify_failed_agent_bench_task_quota_reason(task: dict[str, Any]) -> str | None:
     """Require EVERY failed benchmark case in a slice (not merely the aggregate) to be quota-only."""
+    fr = task.get("failure_reason")
+    if isinstance(fr, str) and AUTH_FAILURE_PATTERN.search(fr):
+        return None
     failed_cases = task.get("failed_cases")
     if failed_cases is not None:
         if not isinstance(failed_cases, list) or not failed_cases:
@@ -444,6 +498,8 @@ def _classify_failed_agent_bench_task_quota_reason(task: dict[str, Any]) -> str 
             for err in errors:
                 if not isinstance(err, str) or not err.strip():
                     return None
+                if AUTH_FAILURE_PATTERN.search(err):
+                    return None
                 reason_code = _match_quota_pattern(err)
                 if reason_code is None:
                     return None
@@ -452,7 +508,6 @@ def _classify_failed_agent_bench_task_quota_reason(task: dict[str, Any]) -> str 
 
     # No structured per-case breakdown: fail closed on aggregated multi-case slice strings
     # (which could mix a modeling failure and a 429), and only match top-level runtime errors.
-    fr = task.get("failure_reason")
     if not isinstance(fr, str) or not fr.strip():
         return None
     if fr.strip().startswith("agent-bench failures in "):
@@ -522,6 +577,8 @@ def classify_quota_fallback_reason(
         return next((r for r in matched_reasons if r != "ap_no_access"), matched_reasons[0])
 
     # No structured task receipt was produced (e.g. scorecard aborted pre-catalog); check stderr/stdout.
+    if AUTH_FAILURE_PATTERN.search(stderr) or (receipt is None and AUTH_FAILURE_PATTERN.search(stdout[:4000])):
+        return None
     stderr_reason = _match_quota_pattern(stderr)
     if stderr_reason is not None:
         return stderr_reason
@@ -1326,6 +1383,40 @@ def run_local_daily_eval(
                     "uploaded": False,
                     "dispatched": False,
                 }
+
+            # 2b. Fail fast before CI/worktree/download/blend_lab/scorecard when the primary account
+            #     has an active non-quota cooldown (e.g. auth_failed, upstream_unavailable).
+            if not dry_run:
+                blocking_reason = detect_primary_account_preflight_blocking_reason(
+                    account.strip(), env=clean_env
+                )
+                if blocking_reason is not None:
+                    print(
+                        f"error: primary account '{account.strip()}' has active non-quota cooldown "
+                        f"({blocking_reason}); failing fast without downloading/building or falling back",
+                        file=sys.stderr,
+                    )
+                    return 1, {
+                        "status": "preflight_failed",
+                        "reason": blocking_reason,
+                        "failure_reason": blocking_reason,
+                        "repo": repo,
+                        "manifest_source": manifest_name,
+                        "candidate_sha": target_sha,
+                        "beta_version": beta_version,
+                        "stable_sha": stable_sha,
+                        "stable_version": stable_version,
+                        "account": account.strip(),
+                        "model": model.strip(),
+                        "reasoning_effort": reasoning_effort.strip() or None,
+                        "primary_account": account.strip(),
+                        "primary_model": model.strip(),
+                        "fallback_used": False,
+                        "fallback_reason": None,
+                        "dry_run": False,
+                        "uploaded": False,
+                        "dispatched": False,
+                    }
 
             # 3. Fail closed unless full cross-OS push CI on main passed on target_sha.
             ci_run = verify_cross_os_ci_green(repo, target_sha, env=clean_env)

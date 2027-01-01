@@ -1760,11 +1760,15 @@ class NativeCadioEvalRunner:
             meta = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
             spend = _non_negative_number(meta.get("estimated_spend_usd"))
             budget_exhausted = bool(meta.get("budget_exhausted") is True)
+            auth_failed = bool(meta.get("auth_failed") is True)
+            auth_failure_reason = str(meta.get("auth_failure_reason") or "").strip() or None
             self._bench_cache = {
                 "ok": True,
                 "report": report,
                 "returncode": rc,
                 "budget_exhausted": budget_exhausted,
+                "auth_failed": auth_failed,
+                "auth_failure_reason": auth_failure_reason,
                 "cost_usd": spend,
                 "latency_ms": elapsed,
             }
@@ -1813,12 +1817,20 @@ class NativeCadioEvalRunner:
                 "budget_exhausted": bool(bench.get("budget_exhausted")),
             }
 
+        bench_auth_failed = bool(bench.get("auth_failed"))
+        auth_reason = (
+            f"auth_failed: {str(bench.get('auth_failure_reason') or 'authentication failed').strip()}"
+            if bench_auth_failed
+            else None
+        )
+
         hard_redlines: list[str] = []
         failed_ids: list[str] = []
         failed_cases: list[dict[str, Any]] = []
         trial_errors: list[str] = []
         total_turns = 0
         total_tokens = 0
+        saw_auth_failed_trial = False
         is_offline = (self.mode == "offline") or (report.get("mode") == "offline_replay")
 
         def add_redline(code: str) -> None:
@@ -1830,17 +1842,30 @@ class NativeCadioEvalRunner:
             is_step_group = item["group"] == "step_local_edit"
             default_geom_code = "step_corruption" if is_step_group else "geometry_corruption"
             if not trials:
-                failed_ids.append(f"{item['id']}:missing")
-                failed_cases.append(
-                    {
-                        "id": item["id"],
-                        "bad_checks": [],
-                        "errors": [],
-                        "has_non_error_failure": True,
-                    }
-                )
-                if is_offline:
-                    add_redline(default_geom_code)
+                if bench_auth_failed and auth_reason is not None:
+                    failed_ids.append(f"{item['id']}:auth_failed")
+                    failed_cases.append(
+                        {
+                            "id": item["id"],
+                            "bad_checks": [],
+                            "errors": [auth_reason],
+                            "has_non_error_failure": False,
+                        }
+                    )
+                    if auth_reason not in trial_errors:
+                        trial_errors.append(auth_reason)
+                else:
+                    failed_ids.append(f"{item['id']}:missing")
+                    failed_cases.append(
+                        {
+                            "id": item["id"],
+                            "bad_checks": [],
+                            "errors": [],
+                            "has_non_error_failure": True,
+                        }
+                    )
+                    if is_offline:
+                        add_redline(default_geom_code)
                 continue
             any_pass = any(tr.get("passed") is True for tr in trials)
             item_bad_checks: list[str] = []
@@ -1869,6 +1894,9 @@ class NativeCadioEvalRunner:
                 checks = tr.get("checks") if isinstance(tr.get("checks"), dict) else {}
                 is_timed_out = tr.get("timed_out") is True or status == "timeout"
                 is_crash = status in ("subprocess_error", "setup_error")
+                is_auth_failed = status == "auth_failed" or tr.get("auth_failed") is True
+                if is_auth_failed:
+                    saw_auth_failed_trial = True
 
                 if tr.get("false_pass") is True:
                     add_item_redline(default_geom_code)
@@ -1888,7 +1916,7 @@ class NativeCadioEvalRunner:
                         item_bad_checks.append(k)
                 if tr.get("passed") is not True:
                     is_error_only_failure = (
-                        is_crash
+                        (is_crash or is_auth_failed)
                         and bool(cleaned_err)
                         and not false_checks
                         and tr.get("false_pass") is not True
@@ -1946,7 +1974,7 @@ class NativeCadioEvalRunner:
                     elif (
                         is_step_group
                         and tr.get("independent_readback_ok") is False
-                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out)))
+                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out or is_auth_failed)))
                     ):
                         add_item_redline("step_corruption")
 
@@ -1968,11 +1996,32 @@ class NativeCadioEvalRunner:
                 )
 
         budget_exhausted = bool(bench.get("budget_exhausted"))
-        passed = len(hard_redlines) == 0 and len(failed_ids) == 0 and not budget_exhausted
+        slice_auth_failed = bench_auth_failed or saw_auth_failed_trial
+        effective_auth_reason = (
+            auth_reason
+            if auth_reason is not None
+            else (f"auth_failed: {trial_errors[0]}" if trial_errors else "auth_failed: authentication failed")
+        )
+        passed = (
+            len(hard_redlines) == 0
+            and len(failed_ids) == 0
+            and not budget_exhausted
+            and not slice_auth_failed
+        )
         failure_reason = None
         if not passed:
+            auth_only_slice = (
+                slice_auth_failed
+                and not hard_redlines
+                and (
+                    not failed_cases
+                    or all(not c.get("has_non_error_failure") and not c.get("bad_checks") for c in failed_cases)
+                )
+            )
             err_suffix = f" [errors: {'; '.join(trial_errors[:3])}]" if trial_errors else ""
-            if budget_exhausted and not failed_ids and not hard_redlines:
+            if auth_only_slice:
+                failure_reason = effective_auth_reason
+            elif budget_exhausted and not failed_ids and not hard_redlines:
                 failure_reason = f"agent-bench budget_exhausted in {tid}{err_suffix}"
             elif failed_ids:
                 failure_reason = f"agent-bench failures in {tid}: {', '.join(failed_ids[:6])}{err_suffix}"
