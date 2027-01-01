@@ -1029,7 +1029,9 @@ pub struct LoadedPbrPack {
 
 impl PartialEq for LoadedPbrPack {
     fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation
+        // Registration counters are local to a tab. A matching name and generation
+        // in another tab can still refer to a different decoded texture.
+        self.generation == other.generation && std::sync::Arc::ptr_eq(&self.pack, &other.pack)
     }
 }
 

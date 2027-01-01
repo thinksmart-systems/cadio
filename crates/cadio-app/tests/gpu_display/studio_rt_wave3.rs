@@ -948,3 +948,79 @@ fn radial_5_studio_rt_wave3_benchmark() {
         );
     }
 }
+
+#[test]
+fn glint_fixed_detail_assembly_edits_only_build_changed_blas() {
+    if !cadio_app::gpu::pathtrace::shared_device_has_hw_ray_query() {
+        eprintln!("Hardware ray queries unavailable. BLAS counts remain unverified.");
+        return;
+    }
+    use cadio_app::session::driver::Driver;
+    let mut tracer = StudioPathTracer::new(160, 120).expect("GPU device");
+    let camera = CameraState::new(cadio_viewer::Vec3::ZERO, 300.0);
+    let vp = Viewport::new(160., 120.);
+    let mut revision = 0;
+    for (source, parameter, values, builds) in [
+        (
+            include_str!("../../../../examples/showcase/coilover_shock_absorber.rs"),
+            "travel_mm",
+            [19., 38.],
+            1,
+        ),
+        (
+            include_str!("../../../../examples/showcase/radial_5_aircraft_engine.rs"),
+            "crank_deg",
+            [45., 180.],
+            0,
+        ),
+    ] {
+        let mut driver = Driver::new();
+        driver
+            .call("doc.apply_rust_dsl", json!({ "source": source }))
+            .unwrap();
+        let style = CaptureStyle {
+            entity_materials: driver.session().entity_materials().clone(),
+            render_mode: RenderMode::StudioRt,
+            ..CaptureStyle::default()
+        };
+        let mut upload = |scene| {
+            revision += 1;
+            let update = tracer.update_scene_instanced(scene, &camera, vp, &style, revision);
+            let stats = tracer.hw_instancing_stats().expect("HW scene");
+            (update, stats.blas_build_count)
+        };
+        let initial = driver.session().rt_scene_shared();
+        let (_, mut count) = upload(initial.clone());
+        for value in values {
+            assert!(
+                driver
+                    .session_mut()
+                    .try_set_focus_parameter_preview(parameter, value)
+                    .unwrap()
+            );
+            let next = driver.session().rt_scene_shared();
+            assert_eq!(initial.instances.len(), next.instances.len());
+            for (a, b) in initial.instances.iter().zip(&next.instances) {
+                assert_eq!(a.entity_id, b.entity_id);
+                let old = &initial.definitions[a.definition_index];
+                let new = &next.definitions[b.definition_index];
+                assert_eq!(
+                    old.definition_id != new.definition_id,
+                    a.entity_id.contains("coil_spring")
+                );
+            }
+            let (update, after) = upload(next);
+            eprintln!(
+                "{parameter}={value}, {update:?}, BLAS builds {}",
+                after - count
+            );
+            assert_eq!(after - count, builds, "{parameter}={value}");
+            if builds == 0 {
+                assert!(
+                    matches!(update, InstancedUpdateKind::TlasOnly { moving_instances } if moving_instances > 0)
+                );
+            }
+            count = after;
+        }
+    }
+}
