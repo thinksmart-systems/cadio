@@ -15,6 +15,12 @@ class GlintBenchmark(unittest.TestCase):
                 check_size(report, expected, frame)
             self.assertIsNone(check_size({}, expected, dict(drawable=[3840, 2160], scale=scale)))
 
+        report = {}
+        check_size(report, [1440, 900], dict(drawable=[2880, 1654], scale=2))
+        self.assertEqual(check_size(report, [1920, 1153], dict(drawable=[3840, 2186], scale=2)), [1920, 1140])
+        with self.assertRaisesRegex(RuntimeError, "unsupported drawable size"):
+            check_size(report, [1920, 1140], dict(drawable=[3840, 2159], scale=2))
+
     def test_lock(self):
         validate(manifest)
         for key in ("cases", "devices"):

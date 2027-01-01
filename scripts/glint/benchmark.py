@@ -274,12 +274,13 @@ def check_size(report, window, frame):
     goal = manifest["drawable"]
     if actual == goal:
         return None
-    if len(attempts) > 1 or not (math.isfinite(scale) and scale > 0):
+    stalled = any(r["drawable"] == actual for r in attempts[:-1])
+    if stalled or len(attempts) >= 3 or not (math.isfinite(scale) and scale > 0):
         raise RuntimeError(f"unsupported drawable size: expected {goal}, got {actual}")
     return [round(w + (t-a)/scale) for w, t, a in zip(window, goal, actual)]
 
 
-def replay(args, tmp, report, log, dispatch, window=(1440, 900)):
+def replay(args, tmp, report, log, dispatch, window):
     agent = tmp / "agent"
     agent.mkdir(mode=0o700, parents=True)
     env = {k:v for k,v in os.environ.items() if not k.startswith(("CADIO_", "ALAN_"))}
@@ -417,10 +418,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="glint-", dir=None if os.name=="nt" else "/tmp") as tmp, \
                 (args.out/"app.log").open("wb") as log, (args.out/"inputs.jsonl").open("w") as dispatch:
             try:
-                if resize := replay(args, Path(tmp), report, log, dispatch):
+                window = (1440, 900)
+                for index in range(3):
                     log.seek(0)
                     log.truncate()
-                    replay(args, Path(tmp)/"sized", report, log, dispatch, resize)
+                    window = replay(args, Path(tmp)/str(index), report, log, dispatch, window)
+                    if window is None:
+                        break
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
                 report["error"] = str(exc)
         with (args.out/"app.log").open("rb") as log:
