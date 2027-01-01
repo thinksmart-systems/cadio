@@ -495,6 +495,82 @@ fn two_patches_close_a_loop_between_them() {
     }
 }
 
+/// The section of z = ((x-c)^2 + y^2)/2 by z = height is a circle.
+/// Count full turns about each expected centre, independently of the seam.
+fn check_bowl_sections(patch: &NurbsSurface, height: f64, centres: &[f64]) {
+    let curved = SurfaceDef::nurbs(patch.clone());
+    let flat = SurfaceDef::nurbs(shifted(&parabola(0.0), 0.0, 0.0, height));
+    let domain = Domain::new(0., 1., 0., 1.);
+    let tolerance = Tolerance::for_scale(4.0);
+    for (a, b) in [(&curved, &flat), (&flat, &curved)] {
+        let result = intersect_surfaces(a, domain, b, domain, tolerance).expect("bowl section");
+        if height == 0.0 {
+            assert!(matches!(result, SsiOutcome::TangentPoint { .. }));
+            continue;
+        }
+        if height < 0.0 {
+            assert!(matches!(result, SsiOutcome::Disjoint));
+            continue;
+        }
+        let found = branches(result);
+        assert_eq!(found.len(), centres.len(), "height {height}");
+        let mut remaining = centres.to_vec();
+        for branch in found {
+            assert!(branch.closed);
+            check_branch(&branch, a, b, tolerance, 4.);
+            let start = branch.curve_3d.point_at(0.);
+            let index = remaining
+                .iter()
+                .position(|&x| {
+                    ((start.x - x).powi(2) + start.y.powi(2) - 2. * height).abs()
+                        <= 2. * tolerance.linear()
+                })
+                .expect("one branch per bowl");
+            let centre = Point3::new(remaining.remove(index), 0., height);
+            let mut prev = start - centre;
+            let mut turn = 0.0;
+            for i in 1..=SAMPLES {
+                let r = branch.curve_3d.point_at(i as f64 / SAMPLES as f64) - centre;
+                assert!((0.5 * (r.x * r.x + r.y * r.y) - height).abs() <= tolerance.linear());
+                turn += prev.cross(r).z.atan2(prev.x * r.x + prev.y * r.y);
+                prev = r;
+            }
+            assert!((turn.abs() - TAU).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn shallow_bowl_sections_trace_each_circle_once_until_tangency() {
+    for height in [0.0016, 0.00008, 0.0, -0.00008] {
+        check_bowl_sections(&bowl(), height, &[0.]);
+    }
+}
+
+#[test]
+fn shallow_bowl_sections_keep_two_nearby_circles() {
+    // Join two quadratic bowls at x = 0 with a gap of 0.004 between circles.
+    let radius = 0.014;
+    let d: f64 = radius + 0.002;
+    let outer = (2. - d).powi(2);
+    let middle = d * (d - 2.);
+    let mut pair = bowl();
+    pair.control = [outer, middle, d * d, middle, outer]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x2)| {
+            [4., -4., 4.]
+                .into_iter()
+                .enumerate()
+                .map(|(j, y2)| Point3::new(i as f64 - 2., 2. * j as f64 - 2., (x2 + y2) * 0.5))
+                .collect()
+        })
+        .collect();
+    pair.weights = vec![vec![1.; 3]; 5];
+    pair.knots_u = vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+    check_bowl_sections(&pair, radius * radius * 0.5, &[-d, d]);
+}
+
 /// Two free-form patches whose loop is cut by one patch's trim: the branch ends on that trim.
 #[test]
 fn a_patch_trim_ends_a_two_patch_loop() {

@@ -108,6 +108,7 @@ fn walk_nurbs(
     scale: f64,
 ) -> Result<(Vec<Sample>, bool), SsiError> {
     let base_step = scale / 1024.0;
+    let coverage = seed_reach(tolerance, scale);
     let floor = base_step / 512.0;
     let max_step = scale / 20.0;
     let mut step = base_step;
@@ -152,7 +153,7 @@ fn walk_nurbs(
         let dir = tangent * sense;
         let limit = nurbs_curvature_step(
             surf_a, domain_a, period_a, surf_b, domain_b, period_b, params, dir, tolerance,
-            base_step,
+            base_step, coverage,
         )
         .clamp(floor, max_step);
         let reach = step.min(limit).max(floor);
@@ -210,6 +211,10 @@ fn walk_nurbs(
     Ok((samples, closed))
 }
 
+fn seed_reach(tolerance: Tolerance, scale: f64) -> f64 {
+    (tolerance.linear() * 16.0).max(scale * 1e-5)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn nurbs_curvature_step(
     surf_a: &SurfaceDef,
@@ -222,6 +227,7 @@ fn nurbs_curvature_step(
     tangent: Vector3,
     tolerance: Tolerance,
     base_step: f64,
+    coverage: f64,
 ) -> f64 {
     let kappa = |surf: &SurfaceDef, d: Domain, per: (Option<f64>, Option<f64>), u: f64, v: f64| {
         let uf = fold_axis(u, d.u0, d.u1, per.0);
@@ -229,20 +235,29 @@ fn nurbs_curvature_step(
         let d2 = evaluate_d2(surf, uf, vf);
         let (du, dv) = surface_rates(d2.du, d2.dv, tangent);
         let accel = d2.duu * (du * du) + d2.duv * (2.0 * du * dv) + d2.dvv * (dv * dv);
-        accel.dot(d2.normal).abs()
+        (d2.normal, accel.dot(d2.normal))
     };
-    let k = kappa(surf_a, domain_a, period_a, params.get(U_A), params.get(V_A)).max(kappa(
-        surf_b,
-        domain_b,
-        period_b,
-        params.get(U_B),
-        params.get(V_B),
-    ));
-    if k.is_finite() && k > 0.0 {
+    let (na, ka) = kappa(surf_a, domain_a, period_a, params.get(U_A), params.get(V_A));
+    let (nb, kb) = kappa(surf_b, domain_b, period_b, params.get(U_B), params.get(V_B));
+    let k = ka.abs().max(kb.abs());
+    let surface_step = if k.is_finite() && k > 0.0 {
         let chord = (8.0 * tolerance.linear() / k).sqrt();
         chord.max(base_step.min(1.0 / (256.0 * k)))
     } else {
         f64::INFINITY
+    };
+
+    // The section can turn much faster than either support. Its curvature
+    // vector projects onto the two unit normals as the signed ka and kb.
+    // Bound the chord sagitta (curvature * step² / 8) to a quarter of the
+    // seed reach, leaving room for the closing chord and Newton correction.
+    let sine = na.cross(nb).length();
+    let bend = (nb * ka - na * kb).length();
+    if sine > tolerance.angular() && bend > 0.0 {
+        let curvature = bend / sine;
+        surface_step.min((2.0 * coverage / curvature).sqrt())
+    } else {
+        surface_step
     }
 }
 
@@ -607,7 +622,7 @@ pub(super) fn mark_covered_seeds(
     tolerance: Tolerance,
     scale: f64,
 ) {
-    let reach = (tolerance.linear() * 16.0).max(scale * 1e-5);
+    let reach = seed_reach(tolerance, scale);
     for (other, candidate) in seeds.iter().enumerate() {
         if used[other] {
             continue;
