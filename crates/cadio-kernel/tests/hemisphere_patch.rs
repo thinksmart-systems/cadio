@@ -601,8 +601,11 @@ fn check_trimmed_cap(smooth_tip: bool) {
             knots,
             [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
         )
-        .unwrap();
-        let mut body = capped_plate(Profile::polyline(&rim).unwrap(), patch);
+        .expect("valid polar patch");
+        let mut body = capped_plate(
+            Profile::polyline(&rim).expect("closed polygonal rim"),
+            patch,
+        );
         // Orient the prism's loops so the top rim retains the pole on its left.
         for face in &mut body.shells[0].faces {
             let edges = &mut face.loops[0].coedges;
@@ -611,8 +614,8 @@ fn check_trimmed_cap(smooth_tip: bool) {
                 edge.sense = edge.sense.flipped();
             }
         }
-        cadio_kernel::validate::validate(&body).unwrap();
-        let mesh = tessellate(&body, body.tolerance).unwrap();
+        cadio_kernel::validate::validate(&body).expect("valid capped prism");
+        let mesh = tessellate(&body, body.tolerance).expect("mesh of the trimmed cap");
         assert!(is_closed(&mesh));
         let area = 2. * n as f64 * angle.sin();
         // The 2 mm prism carries a cap of mean height 1 or 1.5 mm.
