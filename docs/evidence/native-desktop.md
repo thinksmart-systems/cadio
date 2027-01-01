@@ -14,6 +14,10 @@ The package smoke installs in a private prefix, selects both channels, generates
 
 ## Graphics and interaction
 
+The [Glint native benchmark](../../scripts/glint/README.md) records the release
+window path and lists unavailable baseline measurements separately from the
+historical desktop checks below.
+
 [Workbench comparison](desktop-ui-comparison.md) shows the original GPUI and current nsh windows running the same document.
 
 The native window supplies its wgpu device, queue, encoder, target, pixel format and dimensions. Cadio draws geometry and lighting, resolves four-sample linear RGBA16Float, and writes directly to the negotiated RGBA8Unorm or BGRA8Unorm view. For partial coverage it divides the resolved colour by alpha, encodes straight RGB to sRGB, then multiplies by alpha exactly once. Byte order comes from the texture format. The [GPU pixel test](../../crates/cadio-app/tests/gpu_display/display_target.rs) reads real pixels in both formats, including red-dominant and blue-dominant coloured edges, opaque and clear pixels, the shaded acrylic face and the alpha gradient of a ground shadow. Face identity uses its own integer attachment. A requested PNG readback remains available without the window or its HUD.

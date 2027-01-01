@@ -241,6 +241,8 @@ impl Workbench {
         core: &mut AgentCore,
         request: Request,
     ) -> Response {
+        use crate::shell_nsh::viewport::glint_trace;
+        let trace = glint_trace::input(&request.id);
         let before = self.session().revision();
         let started = crate::time::Instant::now();
         let origin = (
@@ -286,6 +288,9 @@ impl Workbench {
         }
         if let Some(last) = self.agent.journal.last() {
             self.journal_tabs.retain(|seq, _| *seq >= last.sequence);
+        }
+        if let Some(seq) = trace {
+            glint_trace::applied(seq, response.ok, self.session().revision());
         }
         self.finish_task(&request, &response, parameters);
         response

@@ -5,6 +5,7 @@
 )]
 
 mod enclosure_edits;
+mod glint;
 mod large_scale_streaming;
 mod mechanical_benchmarks;
 mod mid_scale_assembly;

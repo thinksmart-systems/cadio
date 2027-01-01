@@ -1,0 +1,61 @@
+# cadio-document 2
+! id glint_enclosure
+! name Glint enclosure
+! units mm
+! material f1 slate
+! material f2 slate
+! material f3 slate
+! material f4 slate
+! material f5 slate
+! material f6 slate
+! material f7 chrome_steel
+! material f8 glass
+! material f9 clear_acrylic
+! material f10 anodized_black
+! material f11 clay
+! material f12 clay
+! material f13 clay
+! material f14 clay
+! material f15 clay
+! material f16 clay
+! material f17 clay
+! material f18 clay
+! material f19 anodized_red
++ h1 doc.create_body {"above":1.0,"below":1.0,"height":80.0,"name":"Floor","width":100.0} -> {"created":["f1"],"target":["f1"]}
++ h2 doc.place {"id":"f1","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":-1.0} -> {"target":["f1"]}
++ h3 doc.create_body {"above":20.0,"below":20.0,"height":2.0,"name":"Rear","width":100.0} -> {"beside":["f1"],"created":["f2"],"target":["f2"]}
++ h4 doc.place {"id":"f2","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":39.0,"z":20.0} -> {"target":["f2"]}
++ h5 doc.create_body {"above":20.0,"below":20.0,"height":2.0,"name":"Front","width":100.0} -> {"beside":["f2"],"created":["f3"],"target":["f3"]}
++ h6 doc.place {"id":"f3","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":-39.0,"z":20.0} -> {"target":["f3"]}
++ h7 doc.create_body {"above":20.0,"below":20.0,"height":76.0,"name":"West","width":2.0} -> {"beside":["f3"],"created":["f4"],"target":["f4"]}
++ h8 doc.place {"id":"f4","roll":0.0,"spin":0.0,"tilt":0.0,"x":-49.0,"y":0.0,"z":20.0} -> {"target":["f4"]}
++ h9 doc.create_body {"above":20.0,"below":20.0,"height":76.0,"name":"East","width":2.0} -> {"beside":["f4"],"created":["f5"],"target":["f5"]}
++ h10 doc.place {"id":"f5","roll":0.0,"spin":0.0,"tilt":0.0,"x":49.0,"y":0.0,"z":20.0} -> {"target":["f5"]}
++ h11 doc.create_body {"above":1.0,"below":1.0,"height":80.0,"name":"Roof","width":100.0} -> {"beside":["f5"],"created":["f6"],"target":["f6"]}
++ h12 doc.place {"id":"f6","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":41.0} -> {"target":["f6"]}
++ h13 doc.create_body {"above":15.0,"below":15.0,"height":1.0,"name":"Mirror","width":29.0} -> {"beside":["f6"],"created":["f7"],"target":["f7"]}
++ h14 doc.place {"id":"f7","roll":0.0,"spin":-24.0,"tilt":0.0,"x":-22.0,"y":20.0,"z":16.0} -> {"target":["f7"]}
++ h15 doc.create_body {"above":12.0,"below":12.0,"height":20.0,"name":"Glass","width":20.0} -> {"beside":["f7"],"created":["f8"],"target":["f8"]}
++ h16 doc.place {"id":"f8","roll":0.0,"spin":0.0,"tilt":0.0,"x":17.0,"y":0.0,"z":12.0} -> {"target":["f8"]}
++ h17 doc.create_body {"above":8.0,"below":8.0,"height":12.0,"name":"Acrylic","width":12.0} -> {"beside":["f8"],"created":["f9"],"target":["f9"]}
++ h18 doc.place {"id":"f9","roll":0.0,"spin":0.0,"tilt":0.0,"x":17.0,"y":0.0,"z":12.0} -> {"target":["f9"]}
++ h19 doc.create_body {"above":10.0,"below":10.0,"height":36.0,"name":"Light blocker","width":4.0} -> {"beside":["f9"],"created":["f10"],"target":["f10"]}
++ h20 doc.place {"id":"f10","roll":0.0,"spin":0.0,"tilt":0.0,"x":0.0,"y":0.0,"z":10.0} -> {"target":["f10"]}
++ h21 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 1","width":4.0} -> {"beside":["f10"],"created":["f11"],"target":["f11"]}
++ h22 doc.place {"id":"f11","roll":0.0,"spin":0.0,"tilt":0.0,"x":-35.0,"y":0.0,"z":39.0} -> {"target":["f11"]}
++ h23 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 2","width":4.0} -> {"beside":["f11"],"created":["f12"],"target":["f12"]}
++ h24 doc.place {"id":"f12","roll":0.0,"spin":0.0,"tilt":0.0,"x":-25.0,"y":0.0,"z":39.0} -> {"target":["f12"]}
++ h25 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 3","width":4.0} -> {"beside":["f12"],"created":["f13"],"target":["f13"]}
++ h26 doc.place {"id":"f13","roll":0.0,"spin":0.0,"tilt":0.0,"x":-15.0,"y":0.0,"z":39.0} -> {"target":["f13"]}
++ h27 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 4","width":4.0} -> {"beside":["f13"],"created":["f14"],"target":["f14"]}
++ h28 doc.place {"id":"f14","roll":0.0,"spin":0.0,"tilt":0.0,"x":-5.0,"y":0.0,"z":39.0} -> {"target":["f14"]}
++ h29 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 5","width":4.0} -> {"beside":["f14"],"created":["f15"],"target":["f15"]}
++ h30 doc.place {"id":"f15","roll":0.0,"spin":0.0,"tilt":0.0,"x":5.0,"y":0.0,"z":39.0} -> {"target":["f15"]}
++ h31 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 6","width":4.0} -> {"beside":["f15"],"created":["f16"],"target":["f16"]}
++ h32 doc.place {"id":"f16","roll":0.0,"spin":0.0,"tilt":0.0,"x":15.0,"y":0.0,"z":39.0} -> {"target":["f16"]}
++ h33 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 7","width":4.0} -> {"beside":["f16"],"created":["f17"],"target":["f17"]}
++ h34 doc.place {"id":"f17","roll":0.0,"spin":0.0,"tilt":0.0,"x":25.0,"y":0.0,"z":39.0} -> {"target":["f17"]}
++ h35 doc.create_body {"above":1.0,"below":1.0,"height":4.0,"name":"Emitter 8","width":4.0} -> {"beside":["f17"],"created":["f18"],"target":["f18"]}
++ h36 doc.place {"id":"f18","roll":0.0,"spin":0.0,"tilt":0.0,"x":35.0,"y":0.0,"z":39.0} -> {"target":["f18"]}
++ h37 doc.create_body {"above":10.0,"below":10.0,"height":6.0,"name":"Mirror target","width":6.0} -> {"beside":["f18"],"created":["f19"],"target":["f19"]}
++ h38 doc.place {"id":"f19","roll":0.0,"spin":0.0,"tilt":0.0,"x":-40.0,"y":-15.0,"z":10.0} -> {"target":["f19"]}

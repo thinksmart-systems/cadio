@@ -33,6 +33,7 @@ use crate::{
 mod diagnostics;
 mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
+pub(super) mod glint_trace;
 pub(in crate::shell_nsh) mod joint_gizmo;
 mod pin;
 mod studio_rt;
@@ -79,6 +80,7 @@ struct CameraView {
 const MAX_PROGRESSIVE_RT_SPP: u32 = 64;
 
 struct Snapshot {
+    trace_input: u64,
     paint_revision: u64,
     epoch: u64,
     rt_scene_rev: u64,
@@ -318,6 +320,7 @@ impl Snapshot {
             .map(|p| p.ghost_preview_entries(dark))
             .unwrap_or_default();
         Self {
+            trace_input: glint_trace::input_sequence(),
             paint_revision,
             gizmos,
             ghost_preview,
@@ -581,6 +584,10 @@ impl ModelRenderer {
                 renderer.encode_display(&cached.mesh, matrix, &target, format, frame.encoder());
                 self.last_paint = Some(paint_key);
             }
+            glint_trace::encoded(
+                frame,
+                || json!({"path":"raster","state":glint_trace::pose(&snapshot)}),
+            );
         }
         if !requests.is_empty()
             && self
@@ -903,6 +910,7 @@ pub(super) fn viewport(
             || next.epoch != old.epoch
             || !Arc::ptr_eq(&next.geometry, &old.geometry)
         {
+            glint_trace::event("snapshot", || glint_trace::pose(&next));
             old_frame.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Arc::new(next);
         }
         revision
