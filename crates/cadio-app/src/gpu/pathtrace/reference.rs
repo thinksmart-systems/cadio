@@ -62,9 +62,15 @@ pub struct Batch {
     pub rgb: Vec<Rgb>,
 }
 
+struct Mask {
+    pixels: Box<[u32]>,
+    control: Option<(Rgb, f32)>,
+}
+
 pub struct Evidence {
     batches: [Batch; 3],
     scores: Vec<Score>,
+    masks: Vec<Mask>,
     setup: Value,
 }
 
@@ -103,6 +109,7 @@ impl Evidence {
 
     /// Write a new directory. The manifest is the completion marker. Reconstruct the
     /// reference as (B + C) / 2 only when the manifest records convergence.
+    /// Each setup mask indexes the RGB files in the same order as the region scores.
     pub fn write_bundle(&self, path: &Path) -> io::Result<()> {
         fs::create_dir(path)?;
         let mut images = Vec::new();
@@ -117,12 +124,30 @@ impl Evidence {
             fs::write(path.join(&file), &bytes)?;
             images.push(json!({"file": file, "sha256": digest(&bytes), "seed": batch.seed, "spp": batch.spp}));
         }
-        let manifest = json!({
+        let mut masks = Vec::new();
+        for (i, mask) in self.masks.iter().enumerate() {
+            use std::io::Write;
+            let file = format!("mask-{i}.u32le");
+            let mut out = fs::File::create(path.join(&file))?;
+            let mut hash = Sha256::new();
+            for chunk in mask.pixels.chunks(16_384) {
+                let bytes: Vec<_> = chunk.iter().flat_map(|p| p.to_le_bytes()).collect();
+                out.write_all(&bytes)?;
+                hash.update(&bytes);
+            }
+            masks.push(
+                json!({"file":file, "sha256":format!("{:x}", hash.finalize()),
+                "count":mask.pixels.len(), "control":mask.control}),
+            );
+        }
+        let mut manifest = json!({
             "version": 1, "format":"linear RGB f32 LE, top left, row major",
+            "mask_format":"zero-based u32 LE pixel indices, top left, row major",
             "exposure":1.0, "display_transform":"identity", "backend":"software_bvh",
             "setup":self.setup, "batches":images, "regions": self.scores, "limit":LIMIT,
             "converged":self.scores.iter().all(|r|r.passed),
         });
+        manifest["setup"]["masks"] = Value::Array(masks);
         fs::write(
             path.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest)?,
@@ -438,9 +463,6 @@ pub fn integrate(
         "triangles_sha256":digest(bytemuck::cast_slice(&bvh.triangles)),
         "materials_sha256":digest(bytemuck::cast_slice(&bvh.materials)),
         "shader_sha256":digest(include_bytes!("../pathtrace.wgsl")),
-        "masks":regions.iter().map(|r|json!({
-            "sha256":digest(bytemuck::cast_slice(r.pixels)), "count":r.pixels.len(), "control":r.control
-        })).collect::<Vec<_>>(),
     });
     drop(data);
     drop(bvh);
@@ -459,6 +481,13 @@ pub fn integrate(
         if scores.iter().all(|s| s.passed) || n == max_n {
             return Ok(Evidence {
                 batches,
+                masks: regions
+                    .iter()
+                    .map(|region| Mask {
+                        pixels: region.pixels.into(),
+                        control: region.control,
+                    })
+                    .collect(),
                 scores,
                 setup,
             });
