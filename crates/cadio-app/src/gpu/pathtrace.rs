@@ -14,6 +14,9 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reference;
+
 use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
 use super::pathtrace_instancing::{
@@ -155,6 +158,16 @@ impl StudioPathTracer {
 
     /// Create a new Studio RT path tracer on an existing `wgpu` device and queue.
     pub fn on_device(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
+        Self::create(device, queue, width, height, false)
+    }
+
+    fn create(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        width: u32,
+        height: u32,
+        reference: bool,
+    ) -> Self {
         let width = width.max(1);
         let height = height.max(1);
 
@@ -217,15 +230,23 @@ impl StudioPathTracer {
                 layout: Some(&layout),
                 module: &shader,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if reference && entry == "trace_main" {
+                        &[("REFERENCE", 1.0)]
+                    } else {
+                        &[]
+                    },
+                    ..Default::default()
+                },
                 cache: None,
             })
         };
 
         let trace_pipeline = make_pipeline("cadio rt trace", &trace_bgl, "trace_main");
-        let trace_hw = if device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        let trace_hw = if !reference
+            && device
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
             pathtrace_hw::HwTrace::new(&device)
         } else {

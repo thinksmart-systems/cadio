@@ -14,6 +14,7 @@ mod culling_identity;
 mod display_target;
 mod freeform_loft_display;
 mod ghost_preview;
+mod glint_reference;
 mod gpu_highlights_wave2;
 mod gpu_modes;
 mod gpu_picking;
