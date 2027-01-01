@@ -33,3 +33,12 @@ Use `--path` and `--control` to select non-default entries. The manifest fixes b
 ## Base evidence
 
 For `14537c24207fbf1ffd2415d8e551954859e22de7`, all five native timing and fidelity results on both reference profiles are **unavailable**. The base exposes no frame-specific display feedback or independent pose marker. No 4K device pair, converged reference set or qualifying thermal run is asserted. Offscreen profilers cannot populate these results.
+
+## Separate visibility check on macOS
+
+Compile the observer with `swiftc -O -parse-as-library scripts/tests/viewport-frames-macos.swift -o /tmp/glint-observer`.
+Run the smoke command with `CADIO_GLINT_MARKER=1` and `--observer /tmp/glint-observer`.
+A 256 × 16 pixel marker identifies the encoded frame in that window. The observer
+decodes its sync word and verifies an inverted copy. Check `observed_markers` and
+`unknown_markers` in the report. This opt-in pass changes pixels and cannot
+qualify timing or image quality. The unmarked run remains the default.

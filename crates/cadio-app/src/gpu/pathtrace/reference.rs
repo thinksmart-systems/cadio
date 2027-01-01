@@ -434,7 +434,7 @@ pub fn integrate(
     {
         return Err("non-finite reference material");
     }
-    let mut tracer = StudioPathTracer::create(device.clone(), queue.clone(), width, height, true);
+    let mut tracer = StudioPathTracer::create(device.clone(), queue.clone(), width, height, true, false);
     tracer.set_hybrid_gbuffer(false);
     tracer.upload_sw_bvh(&bvh);
     let (mut pt, _) = tracer

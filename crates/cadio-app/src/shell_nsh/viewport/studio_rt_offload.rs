@@ -1,11 +1,6 @@
-//! Cross-device hardware ray-query worker for desktop Studio RT.
-//!
-//! `nsh-engine` strips `wgpu::Features::all_experimental_mask()` when opening its swapchain
-//! presentation device, so `frame.device()` never carries `EXPERIMENTAL_RAY_QUERY`. When Cadio's
-//! shared GPU device (`gpu::shared_device()`) supports hardware ray queries (e.g., Apple Silicon
-//! Metal `MTLAccelerationStructure`), this worker runs [`gpu::pathtrace::StudioPathTracer`] on
-//! that device off the NSH render thread, continuously pipelines progressive batches, and uploads
-//! each tonemapped `Rgba8Unorm` frame to a presentation texture on `frame.device()`.
+//! Cross-device worker retained for hosts built without ray-query negotiation.
+//! A failed native request stays on the host device. Never silently switch
+//! from a negotiated device to a CPU colour transfer.
 
 use std::{
     collections::BTreeMap,
@@ -731,9 +726,10 @@ fn worker_loop(
 /// Whether desktop Studio RT should prefer cross-device hardware ray-query offload over running
 /// directly on `frame_device`.
 pub(super) fn should_use_hw_offload(frame_device: &wgpu::Device) -> bool {
-    if frame_device
-        .features()
-        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    if cfg!(target_os = "macos") && nsh_gpu::RAY_QUERY_REQUESTED
+        || frame_device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
     {
         return false;
     }

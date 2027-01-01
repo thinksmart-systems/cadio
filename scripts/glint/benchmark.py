@@ -285,6 +285,8 @@ def replay(args, tmp, report, log, dispatch, window):
     env = {k:v for k,v in os.environ.items() if not k.startswith(("CADIO_", "ALAN_"))}
     env.update(NSH_AGENT_BACKGROUND="1", CADIO_NO_UPDATE_CHECK="1", CADIO_AGENT="1",
                CADIO_AGENT_DIR=str(agent), CADIO_DATA_HOME=str(tmp / "data"), CADIO_GLINT_TRACE="1")
+    if args.observer and os.environ.get("CADIO_GLINT_MARKER") == "1":
+        env["CADIO_GLINT_MARKER"] = "1"
     if not args.smoke:
         env["CADIO_GLINT_WINDOW"] = "%dx%d" % tuple(window)
     proc = subprocess.Popen([args.exe, "--nsh", "--new-instance"], env=env, stderr=log, stdout=subprocess.DEVNULL)
@@ -390,6 +392,8 @@ def main():
     parser.add_argument("--observer", type=Path, help="compiled viewport-frames-macos.swift for smoke only")
     args = parser.parse_args()
     validate(manifest)
+    if os.environ.get("CADIO_GLINT_MARKER") == "1" and not (args.observer and args.smoke):
+        parser.error("markers require a separate --smoke --observer run")
     if args.observer and not args.smoke:
         parser.error("pixel observation requires a separate smoke run")
     case = manifest["cases"][args.case]
@@ -428,6 +432,16 @@ def main():
                 report["error"] = str(exc)
         with (args.out/"app.log").open("rb") as log:
             events = list(events_from(log))
+        if args.observer and os.environ.get("CADIO_GLINT_MARKER") == "1":
+            observed = set()
+            for line in (args.out / "pixel-changes.txt").read_text().splitlines():
+                if line.startswith("marker "):
+                    _, received, frame = line.split()
+                    observed.add(int(frame))
+            encoded = {e["frame"] for e in events if e["event"] == "encode"}
+            report["observed_markers"] = sorted(observed & encoded)
+            report["unknown_markers"] = sorted(observed - encoded)
+            events.extend(dict(event="visible_marker", frame=n, decoded=n) for n in observed & encoded)
         rows = joined(events)
         with (args.out/"frames.jsonl").open("w") as out:
             for frame in rows:

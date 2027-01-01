@@ -7,7 +7,7 @@ members = [
     "crates/cadio-app",
     "crates/cadio-design",
 ]
-exclude = ["fuzz"]
+exclude = ["fuzz", "vendor/nsh/nsh-engine", "vendor/nsh/nsh-gpu"]
 resolver = "3"
 
 [workspace.package]
@@ -67,3 +67,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+[patch.crates-io]
+nsh-engine = { path = "vendor/nsh/nsh-engine" }
+nsh-gpu = { path = "vendor/nsh/nsh-gpu" }
