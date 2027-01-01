@@ -76,6 +76,35 @@ fn stations(samples: &[Sample], ts: &[f64], budget: usize) -> Stations {
     stations
 }
 
+/// At a knot of full multiplicity the surface can be only C0.
+/// A smooth section in space can turn sharply in just one chart.
+fn breaks(surface: &SurfaceDef) -> [Vec<f64>; 2] {
+    let SurfaceDef::Nurbs(patch) = surface else {
+        return Default::default();
+    };
+    // A valid interior knot can occur at most degree times. A
+    // clamped end has one more copy and cannot be crossed.
+    let full = |knots: &[f64], degree: usize| {
+        knots
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() == degree)
+            .map(|run| run[0])
+            .collect()
+    };
+    [
+        full(&patch.knots_u, patch.degree_u),
+        full(&patch.knots_v, patch.degree_v),
+    ]
+}
+
+/// The knot lines strictly inside a step, in parameter order. A
+/// station already on a line is shared by its two incident steps.
+fn crossed_knots(knots: &[f64], from: f64, to: f64) -> &[f64] {
+    let first = knots.partition_point(|&k| k <= from.min(to));
+    let rest = &knots[first..];
+    &rest[..rest.partition_point(|&k| k < from.max(to))]
+}
+
 /// A cubic B-spline that *is* the twice-differentiable spline through the stations.
 ///
 /// The spline's second derivatives are solved once, and each span's cubic Bézier then follows from
@@ -85,13 +114,58 @@ fn stations(samples: &[Sample], ts: &[f64], budget: usize) -> Stations {
 /// of it. That matters here because the same spline is read in 3D and in both parameter planes: a
 /// curve fitted to a curve would leave the three disagreeing between stations.
 pub(super) fn spline_curve(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Option<NurbsCurve> {
-    let count = values.len();
-    if count < 2 || ts.len() != count {
+    interpolate(values, ts, closed, &[])
+}
+
+/// At a full knot the parameter derivative can jump while the 3D
+/// section stays smooth. Solve each side separately, joining them
+/// at the same station. A trace following a knot does not cross it.
+fn interpolate(
+    values: &[[f64; 3]],
+    ts: &[f64],
+    closed: bool,
+    breaks: &[Vec<f64>],
+) -> Option<NurbsCurve> {
+    if values.len() < 2 || ts.len() != values.len() {
         return None;
     }
-    let second = spline_second(values, ts, closed)?;
-    let spans = count - 1;
+    let spans = values.len() - 1;
     let mut control = Vec::with_capacity(3 * spans + 1);
+    let mut start = 0;
+    for end in 1..=spans {
+        if end == spans
+            || breaks.iter().enumerate().any(|(axis, knots)| {
+                crossed_knots(knots, values[end - 1][axis], values[end + 1][axis])
+                    .contains(&values[end][axis])
+            })
+        {
+            append_controls(
+                &mut control,
+                &values[start..=end],
+                &ts[start..=end],
+                closed && start == 0 && end == spans,
+            )?;
+            start = end;
+        }
+    }
+    control.push(point_of(values[spans]));
+
+    let mut knots = vec![ts[0]; 4];
+    for value in ts.iter().take(spans).skip(1) {
+        knots.extend([*value; 3]);
+    }
+    knots.extend([ts[spans]; 4]);
+    NurbsCurve::new(3, control, vec![1.0; 3 * spans + 1], knots).ok()
+}
+
+fn append_controls(
+    control: &mut Vec<Point3>,
+    values: &[[f64; 3]],
+    ts: &[f64],
+    closed: bool,
+) -> Option<()> {
+    let second = spline_second(values, ts, closed)?;
+    let spans = values.len() - 1;
     for span in 0..spans {
         let width = ts[span + 1] - ts[span];
         if width <= 0.0 {
@@ -114,14 +188,7 @@ pub(super) fn spline_curve(values: &[[f64; 3]], ts: &[f64], closed: bool) -> Opt
         control.push(point_of(first));
         control.push(point_of(last));
     }
-    control.push(point_of(values[spans]));
-
-    let mut knots = vec![ts[0]; 4];
-    for value in ts.iter().take(spans).skip(1) {
-        knots.extend([*value; 3]);
-    }
-    knots.extend([ts[spans]; 4]);
-    NurbsCurve::new(3, control, vec![1.0; 3 * spans + 1], knots).ok()
+    Some(())
 }
 
 /// The second derivative of the interpolating spline at every station.
@@ -319,11 +386,27 @@ fn solve_cyclic(
     Some(solution)
 }
 
-fn to_plane(curve: &NurbsCurve) -> Option<NurbsCurve2> {
+// Cubic interpolation can overshoot a run along a trim even if the
+// stations all lie inside it. Bound the control polygon before measuring
+// either lift. Angular coordinates may continue onto the next turn.
+fn to_plane(curve: &NurbsCurve, surface: &SurfaceDef, domain: Domain) -> Option<NurbsCurve2> {
+    let (pu, pv) = angular_periods(surface);
+    let bounded = |value: f64, low: f64, high: f64, period: Option<f64>| {
+        if period.is_some() {
+            value
+        } else {
+            value.clamp(low, high)
+        }
+    };
     let control = curve
         .control
         .iter()
-        .map(|point| Point2::new(point.x, point.y))
+        .map(|point| {
+            Point2::new(
+                bounded(point.x, domain.u0, domain.u1, pu),
+                bounded(point.y, domain.v0, domain.v1, pv),
+            )
+        })
         .collect();
     NurbsCurve2::new(
         curve.degree,
@@ -510,6 +593,35 @@ pub(super) fn fit_branch(
                 points[0].params(),
                 points[last].params(),
             ));
+    let (left, right) = (breaks(a), breaks(b));
+    // Alignment with support knots precedes error-driven refinement.
+    // A short parameter interval may still carry a long section arc.
+    if left.iter().chain(&right).flatten().next().is_some() {
+        let mut aligned = Vec::with_capacity(points.len());
+        aligned.push(points[0]);
+        let mut hits = Vec::new();
+        for pair in points.windows(2) {
+            let start = pair[0].params();
+            let end = pair[1].params();
+            for (axis, knots) in left.iter().chain(&right).enumerate() {
+                for &k in crossed_knots(knots, start.get(axis), end.get(axis)) {
+                    if let Some(hit) =
+                        march::at_knot(a, domain_a, b, domain_b, pair, (axis, k), tolerance)
+                    {
+                        hits.push(hit);
+                    }
+                }
+            }
+            // A single step can cross both families of knot lines.
+            // Follow the section in space, counting a shared corner once.
+            let distance = |p: &Sample| p.point.distance(pair[0].point);
+            hits.sort_by(|x, y| distance(x).total_cmp(&distance(y)));
+            hits.dedup_by(|a, b| a.point.distance(b.point) <= precision(tolerance));
+            aligned.append(&mut hits);
+            aligned.push(pair[1]);
+        }
+        points = aligned;
+    }
     let mut ts = chord_params(&points);
     let mut fallback: Option<SsiBranch> = None;
     let mut previous = 0;
@@ -530,12 +642,15 @@ pub(super) fn fit_branch(
             continue;
         };
         let (Some(plane_a), Some(plane_b)) = (
-            spline_curve(&stations.plane_a, &stations.ts, trace.closed),
-            spline_curve(&stations.plane_b, &stations.ts, trace.closed),
+            interpolate(&stations.plane_a, &stations.ts, trace.closed, &left),
+            interpolate(&stations.plane_b, &stations.ts, trace.closed, &right),
         ) else {
             continue;
         };
-        let (Some(pcurve_a), Some(pcurve_b)) = (to_plane(&plane_a), to_plane(&plane_b)) else {
+        let (Some(pcurve_a), Some(pcurve_b)) = (
+            to_plane(&plane_a, a, domain_a),
+            to_plane(&plane_b, b, domain_b),
+        ) else {
             continue;
         };
         let pcurve_a = PCurve::Nurbs2(pcurve_a);
@@ -627,4 +742,98 @@ pub(super) fn on_patch(
     surface
         .closest_point(point, Some(domain), tolerance)
         .is_some_and(|projection| projection.distance <= tolerance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_step_adds_only_interior_knots_in_either_direction() {
+        // One station already lies on a knot. Neither adjacent step may
+        // reinsert it, including on the return path after a turn.
+        let knots = [11., 11.25, 12.5, 12.75, 13., 14.];
+        for (a, b) in [(11., 13.), (13., 11.)] {
+            assert_eq!(crossed_knots(&knots, a, b), &[11.25, 12.5, 12.75]);
+        }
+        assert!(crossed_knots(&knots, 13., 14.).is_empty());
+        assert!(crossed_knots(&knots, 12.5, 12.5).is_empty());
+    }
+
+    #[test]
+    fn a_straight_section_needs_two_paired_stations() {
+        let points = [[1., 2., 3.], [3., 0., 5.]];
+        assert!(spline_curve(&[], &[], false).is_none());
+        assert!(spline_curve(&points[..1], &[0.], false).is_none());
+        assert!(spline_curve(&points, &[0.], false).is_none());
+        let line = spline_curve(&points, &[0., 1.], false).unwrap();
+        assert!(line.point_at(0.5).distance(Point3::new(2., 1., 4.)) < 1e-12);
+    }
+
+    #[test]
+    fn closing_a_section_does_not_smooth_its_internal_knot() {
+        // A periodic parameter advances by one turn. The height has a
+        // common tangent at the seam but a corner halfway round the turn.
+        let path = |t: f64| [t, t.min(1. - t).powi(2), 0.];
+        let ts = [0., 0.25, 0.5, 0.75, 1.];
+        let breaks = [vec![0.5], vec![]];
+        for closed in [false, true] {
+            let curve = interpolate(&ts.map(path), &ts, closed, &breaks).unwrap();
+            for i in 0..=32 {
+                let t = f64::from(i) / 32.;
+                assert!(curve.point_at(t).distance(point_of(path(t))) < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_crossing_two_knot_lines_counts_each_spatial_station_once() {
+        // Two planes share the x axis. Their parameter speeds change at
+        // either the same spatial station or two different ones.
+        let plane = |axis: Vector3, split| {
+            let control = [0., split, 1.]
+                .map(|x| {
+                    let centre = Point3::new(x, 0., 0.);
+                    [-1., 1.].map(|v| centre + axis * v).to_vec()
+                })
+                .to_vec();
+            let patch = cadio_model::NurbsSurface::new(
+                1,
+                1,
+                control,
+                vec![vec![1.; 2]; 3],
+                vec![0., 0., 0.25, 1., 1.],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap();
+            SurfaceDef::Nurbs(Box::new(patch))
+        };
+        let a = plane(Vector3::new(0., 1., 0.), 0.5);
+        let domain = Domain::new(0., 1., 0., 1.);
+        for split in [0.5, 0.75] {
+            let b = plane(Vector3::new(0., 0., 1.), split);
+            for ends in [[0., 1.], [1., 0.]] {
+                let trace = Trace {
+                    samples: ends
+                        .map(|t| march::sample_at(&a, &b, Params([t, 0.5, t, 0.5])))
+                        .to_vec(),
+                    closed: false,
+                };
+                let branch =
+                    fit_branch(&trace, &a, domain, &b, domain, Tolerance::for_scale(1.)).unwrap();
+                for i in 0..=32 {
+                    let t = f64::from(i) / 32.;
+                    let x = ends[0] + (ends[1] - ends[0]) * t;
+                    let expected = Point3::new(x, 0., 0.);
+                    assert!(branch.curve_3d.point_at(t).distance(expected) < 1e-10);
+                    for (surface, uv) in [
+                        (&a, branch.pcurve_a.point_at(t)),
+                        (&b, branch.pcurve_b.point_at(t)),
+                    ] {
+                        assert!(surface.eval(uv.x, uv.y).point.distance(expected) < 1e-10);
+                    }
+                }
+            }
+        }
+    }
 }

@@ -143,6 +143,29 @@ pub(super) fn trim_seed(
     None
 }
 
+fn mean_parameters(pair: &[Sample]) -> Params {
+    let start = pair[0].params();
+    let end = pair[1].params();
+    Params(std::array::from_fn(|i| start.get(i).midpoint(end.get(i))))
+}
+
+/// A change in parameter speed must be located on its support
+/// knot, even if the unconstrained corrector would move off it.
+pub(super) fn at_knot(
+    a: &SurfaceDef,
+    da: Domain,
+    b: &SurfaceDef,
+    db: Domain,
+    pair: &[Sample],
+    (axis, knot): (usize, f64),
+    tolerance: Tolerance,
+) -> Option<Sample> {
+    let mut guess = mean_parameters(pair);
+    guess.set(axis, knot);
+    let params = correct_holding(a, b, guess, axis, tolerance)?;
+    between(a, da, b, db, pair, params)
+}
+
 /// Correct the mean parameters onto the section. Keep the station
 /// inside both trims and within one chord of both ends.
 pub(super) fn midpoint(
@@ -153,10 +176,18 @@ pub(super) fn midpoint(
     pair: &[Sample],
     tolerance: Tolerance,
 ) -> Option<Sample> {
-    let start = pair[0].params();
-    let end = pair[1].params();
-    let guess = Params(std::array::from_fn(|i| start.get(i).midpoint(end.get(i))));
-    let params = refine_station(a, b, guess, tolerance)?;
+    let params = refine_station(a, b, mean_parameters(pair), tolerance)?;
+    between(a, da, b, db, pair, params)
+}
+
+fn between(
+    a: &SurfaceDef,
+    da: Domain,
+    b: &SurfaceDef,
+    db: Domain,
+    pair: &[Sample],
+    params: Params,
+) -> Option<Sample> {
     if !outside_indices(params, a, da, b, db).is_empty() {
         return None;
     }
@@ -368,6 +399,43 @@ enum Advanced {
     Boundary(Params),
 }
 
+/// A collapsed boundary has no unique longitude. End the section before
+/// Newton can jump to another meridian. A nearby tip can still be beyond
+/// a turn, so the step must reach it in both the chart and space.
+fn reached_pole(
+    surface: &SurfaceDef,
+    here: usize,
+    params: Params,
+    rates: &[f64; 4],
+    point: Point3,
+    tangent: Vector3,
+    reach: f64,
+) -> Option<(Params, Point3)> {
+    let SurfaceDef::Nurbs(patch) = surface else {
+        return None;
+    };
+    let (us, vs) = patch.domain();
+    for (axis, interval, along_u) in [(here, us, false), (here + 1, vs, true)] {
+        let step = rates[axis] * reach;
+        let side = usize::from(step.is_sign_positive());
+        let value = interval[side];
+        if step == 0.
+            || (value - params.get(axis)).abs() > step.abs()
+            || !crate::nurbs::collapsed(patch, along_u, side)
+        {
+            continue;
+        }
+        let mut end = params;
+        end.set(axis, value);
+        let tip = surface.eval(end.get(here), end.get(here + 1)).point;
+        let delta = tip - point;
+        if delta.dot(tangent) > 0. && delta.length() <= reach {
+            return Some((end, tip));
+        }
+    }
+    None
+}
+
 /// One step along the branch: predict the parameter the branch moves fastest in, hold it, and
 /// solve the remaining three parameters against the two surfaces meeting.
 ///
@@ -396,6 +464,20 @@ fn advance(
         frame_b.dv.length(),
     ];
     let held = fastest(&rates, lengths);
+    for (surface, other, chart, here, there) in
+        [(a, b, domain_b, U_A, U_B), (b, a, domain_a, U_B, U_A)]
+    {
+        if let Some((mut end, tip)) =
+            reached_pole(surface, here, params, &rates, point, tangent, reach)
+            && let Some((x, y)) = other.invert(tip, Some(chart), precision(tolerance))
+        {
+            end.set(there, x);
+            end.set(there + 1, y);
+            if outside_indices(end, a, domain_a, b, domain_b).is_empty() {
+                return Some(Advanced::Boundary(unwrap_against(end, params, a, b)));
+            }
+        }
+    }
     // Where two branches cross, the nearest point of the intersection is ambiguous: both branches
     // pass through it. The step that got here is the only evidence of which one the walk is on, so
     // the first prediction follows *that* step in parameter space and the corrector then lands on
@@ -428,8 +510,24 @@ fn advance(
         if let Some(next) = correct_holding(a, b, predicted, held, tolerance) {
             let next = unwrap_against(next, params, a, b);
             let outside = outside_indices(next, a, domain_a, b, domain_b);
+            // A free coordinate may drift past a trim the section follows.
+            // Keep the station on the chart only if the two lifts still agree
+            // there. A step through the boundary in the held coordinate ends it.
+            let bounded = unwrap_against(clamp_into(next, a, domain_a, b, domain_b), next, a, b);
             if outside.is_empty() {
-                return Some(Advanced::Inside(next));
+                return Some(Advanced::Inside(bounded));
+            }
+            if !outside.contains(&held) {
+                let mut on_trim = params;
+                for &i in &outside {
+                    on_trim.set(i, bounded.get(i));
+                }
+                if [on_trim, bounded]
+                    .into_iter()
+                    .all(|p| agreement(a, b, p).0.length() <= precision(tolerance))
+                {
+                    return Some(Advanced::Inside(bounded));
+                }
             }
             if let Some(end) = closest_boundary_hit(
                 a, b, next, point, reach, tolerance, domain_a, domain_b, &outside,
@@ -760,4 +858,50 @@ fn boundary_order(
             .then(left.cmp(right))
     });
     indices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nearby_pole_can_still_be_beyond_a_bend() {
+        // A quadratic ribbon shrinks to (0,0,0). At u=1/2 the
+        // centreline is exactly one chord away from the tip.
+        let reached = |middle, last| {
+            let control = [(0., 0.), middle, last]
+                .map(|(x, z)| [-1., 1.].map(|v| Point3::new(x, v * x, z)).to_vec())
+                .to_vec();
+            let patch = cadio_model::NurbsSurface::new(
+                2,
+                1,
+                control,
+                vec![vec![1.; 2]; 3],
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap();
+            let surface = SurfaceDef::Nurbs(Box::new(patch));
+            let frame = surface.eval(0.5, 0.5);
+            let tangent = frame.du * (-1. / frame.du.length());
+            let (u, v) = surface_rates(frame.du, frame.dv, tangent);
+            let p = Params([0.5, 0.5, 0., 0.]);
+            reached_pole(
+                &surface,
+                U_A,
+                p,
+                &[u, v, 0., 0.],
+                frame.point,
+                tangent,
+                0.25,
+            )
+        };
+        let (end, tip) = reached((0.25, 0.), (0.5, 0.)).unwrap();
+        assert_eq!(end.get(U_A), 0.);
+        assert_eq!(tip, Point3::default());
+        // The tangent prediction ends inside the chart.
+        assert!(reached((0., 0.125), (1., -0.25)).is_none());
+        // The predictor reaches the end but the tip is sideways.
+        assert!(reached((0.5, 0.125), (0., -0.25)).is_none());
+    }
 }
