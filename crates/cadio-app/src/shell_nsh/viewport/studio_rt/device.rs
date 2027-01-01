@@ -5,8 +5,7 @@ use super::{GpuFrame, gpu, json, trace_rt_enabled};
 pub(super) fn report(
     frame: &mut GpuFrame<'_>,
     tracer: &gpu::pathtrace::StudioPathTracer,
-    interactive: Option<bool>,
-    epoch: u64,
+    new_trace: Option<(bool, u64)>,
 ) {
     if !trace_rt_enabled() {
         return;
@@ -20,8 +19,8 @@ pub(super) fn report(
         "trace": tracer.backend_name(),
         "same_device_queue": tracer.uses_device(frame.host_identity(), device, frame.queue()),
         "host_readback": frame.readback(),
-        "interactive": interactive,
-        "epoch": epoch,
+        "interactive": new_trace.map(|(moving, _)| moving),
+        "epoch": new_trace.map(|(_, epoch)| epoch),
         "output": [frame.width(), frame.height()],
     });
     frame.on_gpu_done(move || {

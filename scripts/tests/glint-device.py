@@ -19,6 +19,8 @@ def check(records, forced):
         raise RuntimeError("missing interactive ray queries")
     expected = "software_bvh" if forced else "hardware_ray_query"
     for row in records:
+        if (row["interactive"] is None) != (row["epoch"] is None):
+            raise RuntimeError(f"trace epoch on the wrong frame: {row}")
         if (row["trace"] != expected or row["same_device_queue"] is not True or
                 row["host_readback"] is not False or row["ray_query"] is not True):
             raise RuntimeError(f"unexpected device or host transfer: {row}")
@@ -65,8 +67,8 @@ def probe(binary, work, forced):
             wait_for(lambda: (channel / "agent.sock").exists() and (channel / "agent.token").exists())
             call("view.fit")
             call("view.render_mode", mode="rt")
-            wait_for(events)
-            first = events()[-1]["epoch"]
+            wait_for(lambda: any(r["epoch"] is not None for r in events()))
+            first = next(r["epoch"] for r in events() if r["epoch"] is not None)
             for _ in range(36):
                 call("view.orbit", yaw=.018, pitch=.001)
                 time.sleep(.03)

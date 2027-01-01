@@ -274,19 +274,22 @@ impl StudioRtViewport {
         device: &wgpu::Device,
         snapshot: &Snapshot,
     ) -> bool {
-        let hw_available = match &self.backend {
+        // The window adapter may be a software presenter for a hardware Vulkan worker.
+        let (hw_available, cpu_adapter) = match &self.backend {
             #[cfg(not(target_arch = "wasm32"))]
-            RtBackend::HwOffload(worker) => worker.is_alive(),
+            RtBackend::HwOffload(worker) => (worker.is_alive(), gpu::is_software_adapter()),
             #[cfg(not(target_arch = "wasm32"))]
-            RtBackend::Uninitialized if self.waker.is_some() => {
-                host_ray_query(device) || should_use_hw_offload(device)
+            RtBackend::Uninitialized if self.waker.is_some() && should_use_hw_offload(device) => {
+                (true, gpu::is_software_adapter())
             }
-            RtBackend::Uninitialized | RtBackend::Direct(_) => host_ray_query(device),
+            RtBackend::Uninitialized | RtBackend::Direct(_) => {
+                (host_ray_query(device), self.cpu_adapter)
+            }
         };
         interactive_orbit_allowed(
             hw_available,
             section_plane_active(snapshot.view.plane),
-            self.cpu_adapter,
+            cpu_adapter,
             interactive_raster_forced(),
         )
     }
@@ -695,7 +698,7 @@ impl StudioRtViewport {
                 if self.in_flight.load(Ordering::SeqCst) {
                     tracer.encode_present(frame.encoder(), target, format);
                     trace::encoded(frame, || json!({"path":"repeat"}));
-                    device::report(frame, tracer, None, snapshot.epoch);
+                    device::report(frame, tracer, None);
                     return true;
                 }
             }
@@ -713,7 +716,7 @@ impl StudioRtViewport {
             "moving":true,"history":history_frames,"renderer_readback_bytes":0,
             "scene_ms":scene_ms,"encode_ns":t_frame.map(|t| t.elapsed().as_nanos())})
             });
-            device::report(frame, tracer, Some(true), snapshot.epoch);
+            device::report(frame, tracer, Some((true, snapshot.epoch)));
             self.active_rt_key = Some(rt_key);
             self.presented_scene_epoch = scene_epoch;
             frame.emit(
@@ -751,7 +754,7 @@ impl StudioRtViewport {
         if !paint_changed && !resized && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
             tracer.encode_present(frame.encoder(), target, format);
             trace::encoded(frame, || json!({"path":"repeat"}));
-            device::report(frame, tracer, None, snapshot.epoch);
+            device::report(frame, tracer, None);
             return true;
         }
 
@@ -764,7 +767,7 @@ impl StudioRtViewport {
             {
                 tracer.encode_present(frame.encoder(), target, format);
                 trace::encoded(frame, || json!({"path":"repeat"}));
-                device::report(frame, tracer, None, snapshot.epoch);
+                device::report(frame, tracer, None);
                 return true;
             }
             // Watchdog expired: advance `active_gen` so the late `on_gpu_done` callback from the
@@ -814,7 +817,7 @@ impl StudioRtViewport {
         self.active_rt_key = Some(rt_key);
         self.presented_scene_epoch = scene_epoch;
 
-        device::report(frame, tracer, Some(false), snapshot.epoch);
+        device::report(frame, tracer, Some((false, snapshot.epoch)));
         let has_waker = self.waker.is_some();
         frame.emit(
             "rt_progress",
