@@ -57,6 +57,50 @@ fn a_fitted_boundary_uses_only_the_covered_part_of_a_regular_patch() {
 }
 
 #[test]
+fn a_fitted_spatial_edge_does_not_move_a_verified_face_boundary() {
+    use cadio_model::{CurveDef, NurbsCurve, NurbsCurve2, PCurve, Point2};
+
+    let mut body = box_with_support(1.);
+    for f in &mut body.shells[0].faces {
+        f.tolerance = body.tolerance;
+    }
+    let top = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(|f| matches!(body.surfaces[f.surface.0], SurfaceDef::Nurbs(_)))
+        .unwrap();
+    let id = top.id;
+    // The exact UV rectangle lies in the middle knot span of the support.
+    // The shared 3D fit bows by 0.0005 mm, within its 0.001 mm tolerance.
+    for side in &mut top.loops[0].coedges {
+        let edge = body.edges.iter().find(|e| e.id == side.edge).unwrap();
+        let curve = &mut body.curves[edge.curve.0];
+        let p = curve.point_at(0.);
+        let q = curve.point_at(1.);
+        let uv =
+            |p: Point3| Point2::new(2.131 + (p.x + 8.) * 0.001 / 16., 3. + (p.y + 4.) * 6. / 8.);
+        side.pcurve = Some(PCurve::Nurbs2(
+            NurbsCurve2::new(1, vec![uv(p), uv(q)], vec![1.; 2], vec![0., 0., 1., 1.]).unwrap(),
+        ));
+        if p.y > 0. && q.y > 0. {
+            *curve = CurveDef::Nurbs(
+                NurbsCurve::new(
+                    2,
+                    vec![p, Point3::new(0., 1.999, 1.), q],
+                    vec![1.; 3],
+                    vec![0., 0., 0., 1., 1., 1.],
+                )
+                .unwrap(),
+            );
+        }
+    }
+    cadio_kernel::validate::validate(&body).unwrap();
+    let face = body.shells[0].faces.iter().find(|f| f.id == id).unwrap();
+    let area = mass::face_area(&body, face).unwrap();
+    assert!((area - 32.).abs() < 1e-7, "{area}");
+}
+
+#[test]
 fn a_failed_projection_does_not_count_the_whole_support() {
     let body = box_with_support(2.);
     assert!(mass::try_volume(&body).is_err());
