@@ -551,6 +551,15 @@ fn trim_projection_follows_a_meridian_all_the_way_to_the_pole() {
 
 #[test]
 fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
+    check_trimmed_cap(false);
+}
+
+#[test]
+fn meridian_creases_reach_a_pole_with_a_common_tangent_plane() {
+    check_trimmed_cap(true);
+}
+
+fn check_trimmed_cap(smooth_tip: bool) {
     use cadio_model::{Point2, Point3, Profile};
     for (n, scale) in [(3, 2.), (4, 1.25), (5, 4.)] {
         let angle = std::f64::consts::TAU / n as f64;
@@ -561,11 +570,24 @@ fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
             })
             .collect();
         let pole = Point3::new(0., 0., 4.);
-        // Continue the same planar facets past the trim at z = 1.
+        // At radius fraction r the height is 4 - 3r or 4 - 3r².
+        // Both caps meet the prism at r = 1, inside the full patch.
+        let degree = if smooth_tip { 2 } else { 1 };
         let net = rim
             .iter()
             .chain(&rim[..1])
-            .map(|p| vec![Point3::new(scale * p.x, scale * p.y, 4. - 3. * scale), pole])
+            .map(|p| {
+                let (x, y) = (scale * p.x, scale * p.y);
+                if smooth_tip {
+                    vec![
+                        Point3::new(x, y, 4. - 3. * scale * scale),
+                        Point3::new(x / 2., y / 2., 4.),
+                        pole,
+                    ]
+                } else {
+                    vec![Point3::new(x, y, 4. - 3. * scale), pole]
+                }
+            })
             .collect();
         let knots = std::iter::once(0.)
             .chain((0..=n).map(|i| i as f64 / n as f64))
@@ -573,11 +595,11 @@ fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
             .collect();
         let patch = NurbsSurface::new(
             1,
-            1,
+            degree,
             net,
-            vec![vec![1.; 2]; n + 1],
+            vec![vec![1.; degree + 1]; n + 1],
             knots,
-            vec![0., 0., 1., 1.],
+            [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
         )
         .unwrap();
         let mut body = capped_plate(Profile::polyline(&rim).unwrap(), patch);
@@ -593,9 +615,17 @@ fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
         let mesh = tessellate(&body, body.tolerance).unwrap();
         assert!(is_closed(&mesh));
         let area = 2. * n as f64 * angle.sin();
-        // A 2 mm high prism and a 3 mm high pyramid.
+        // The 2 mm prism carries a cap of mean height 1 or 1.5 mm.
+        let (height, allowance) = if smooth_tip {
+            (3.5, area * 0.001)
+        } else {
+            (3., 1e-8)
+        };
         let volume = tessellate::mesh_volume(&mesh);
-        assert!((volume - 3. * area).abs() < 1e-8, "{n} sides: {volume}");
+        assert!(
+            (volume - height * area).abs() < allowance,
+            "{n} sides: {volume}"
+        );
         assert!(
             mesh.iter()
                 .flat_map(|t| [t.a, t.b, t.c])

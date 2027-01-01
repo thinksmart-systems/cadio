@@ -28,11 +28,12 @@ pub(super) fn trimmed_disk(
     if signed_parameter_area(&disk) <= 0. {
         return None;
     }
-    // Keep a physical tip and its crease rays when the rim surrounds
+    // Keep a physical tip or a meridian crease when the rim surrounds
     // it. A smooth pole near a trim would give a fan of thin triangles.
     let steps = super::patch_steps(surface, tolerance);
-    let tip =
-        (!chart.has_tangent_plane(surface, tolerance.linear())).then_some(Point3::new(0., 0., 0.));
+    let tip = chart
+        .needs_radial_fan(surface, tolerance.linear())
+        .then_some(Point3::new(0., 0., 0.));
     let corners = tip
         .and_then(|p| super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(p)))
         .or_else(|| ring_fill(&disk, RingRows::Chordal(steps)))?;

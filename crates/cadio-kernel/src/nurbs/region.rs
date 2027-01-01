@@ -380,31 +380,48 @@ impl PolarDisk {
         })
     }
 
-    /// The first control row beside a clamped pole gives the radial
-    /// tangent directions. A common tangent plane makes the singularity
-    /// a property of the chart alone, without a tip to preserve.
-    pub fn has_tangent_plane(&self, surface: &NurbsSurface, tolerance: f64) -> bool {
+    /// A smooth pole can still terminate a crease. Preserve radial lines
+    /// at physical tips and wherever angular spans meet at a corner.
+    pub fn needs_radial_fan(&self, surface: &NurbsSurface, tolerance: f64) -> bool {
         let net = &surface.control;
         let (nu, nv) = (net.len(), net[0].len());
-        let (count, depth) = if self.along_u { (nu, nv) } else { (nv, nu) };
-        let ray = |i: usize| {
-            let at = |offset: usize| {
-                // The span points from the collapsed row towards the rim.
-                let j = if self.span.is_sign_positive() {
-                    offset
-                } else {
-                    depth - 1 - offset
-                };
-                if self.along_u { net[i][j] } else { net[j][i] }
-            };
-            at(1) - at(0)
+        let (count, depth, knots, degree) = if self.along_u {
+            (nu, nv, &surface.knots_u, surface.degree_u)
+        } else {
+            (nv, nu, &surface.knots_v, surface.degree_v)
         };
+        let at = |i: usize, j: usize| {
+            let j = if self.span.is_sign_positive() {
+                j
+            } else {
+                depth - 1 - j
+            };
+            if self.along_u { net[i][j] } else { net[j][i] }
+        };
+        // The row beside the apex gives the radial tangents.
+        let ray = |i| at(i, 1) - at(i, 0);
         let first = ray(0);
         let normal = (1..count)
             .map(|i| first.cross(ray(i)))
             .max_by(|a, b| a.dot(*a).total_cmp(&b.dot(*b)))
             .and_then(|n| n.normalized());
-        normal.is_some_and(|n| (0..count).all(|i| n.dot(ray(i)).abs() <= tolerance))
+        if !normal.is_some_and(|n| (0..count).all(|i| n.dot(ray(i)).abs() <= tolerance)) {
+            return true;
+        }
+        // Only the seam and full-multiplicity knots can break tangency.
+        // Smooth circular arcs also have repeated knots, but their two
+        // control legs are collinear on each row.
+        (0..count - 1).any(|i| {
+            if i != 0 && knots[i + 1] != knots[i + degree] {
+                return false;
+            }
+            let previous = if i == 0 { count - 2 } else { i - 1 };
+            (1..depth).any(|j| {
+                let a = at(i, j) - at(previous, j);
+                let b = at(i + 1, j) - at(i, j);
+                a.cross(b).length() > tolerance * a.length().max(b.length())
+            })
+        })
     }
 
     fn interpolate(&self, at: f64, reverse: bool) -> f64 {
