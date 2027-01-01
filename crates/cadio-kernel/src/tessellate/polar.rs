@@ -93,6 +93,41 @@ fn a_lifted_facet_needs_nonzero_area_in_the_tangent_plane() {
     }
 }
 
+#[test]
+fn a_turn_beyond_the_rim_preserves_the_disk_in_both_directions() {
+    // Only the inner pyramid is retained. The skirt beyond v = 3/8
+    // faces back up. Its normals must not veto the retained disk, even
+    // when the alternative UV strip could also close the solid.
+    let pole = Point3::new(0., 0., 2.5);
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        [(1., 0.), (0., 1.), (-1., 0.), (0., -1.), (1., 0.)]
+            .map(|(x, y)| {
+                vec![
+                    Point3::new(2. * x, 2. * y, 1.5),
+                    Point3::new(1.25 * x, 1.25 * y, 0.),
+                    pole,
+                ]
+            })
+            .to_vec(),
+        vec![vec![1.; 3]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.375, 1., 1.],
+    )
+    .unwrap();
+    let mut uv = [0., 0.25, 0.5, 0.75].map(|u| Point3::new(u, 0.5, 0.));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let rim = uv.map(|p| evaluate(&patch, p.x, p.y).0);
+        let mesh = trimmed_disk(&patch, sense, Tolerance::for_scale(4.), &rim, &uv)
+            .expect("the turn is outside the trim");
+        // The signed xy projection covers the diamond of area two.
+        let twice_area: f64 = mesh.iter().map(|t| t.area_vector().z).sum();
+        assert!((twice_area - 4. * sense.sign()).abs() < 1e-10);
+        uv.reverse();
+    }
+}
+
 /// The cached outer rim constrains only the first strip. Interior rows
 /// follow the surface's angular resolution and include its crease lines.
 pub(super) fn mesh(
