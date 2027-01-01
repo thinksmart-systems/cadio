@@ -636,6 +636,27 @@ fn rational_nurbs_two_sphere_lens_union_intersection_and_removal() {
 }
 
 #[test]
+fn a_parabolic_cap_cut_measures_the_spatial_circle() {
+    let tol = Tolerance::for_scale(100.);
+    // z = 1 - ((x - 50)^2 + (y - 50)^2) / 100 in cubic Bernstein form.
+    let q = [0.25, -1. / 12., -1. / 12., 0.25];
+    let dome = bicubic_height_patch(0., 100., 0., 100., |i, j| 1. - 100. * (q[i] + q[j]));
+    let plane = bicubic_height_patch(-10., 110., -10., 110., |_, _| 0.);
+    let stock = sculpted_nurbs_block(0., 100., 0., 100., -100., dome, tol);
+    let tool = sculpted_nurbs_block(-10., 110., -10., 110., -110., plane, tol);
+    let cap = general_fuse(&stock, &tool, BooleanOperation::Removal, tol)
+        .expect("cut the cap at its circular base")
+        .body;
+    validate(&cap).expect("valid parabolic cap");
+    // Radius 10 and mean height 1/2. Include both the disk and the curved roof.
+    let volume = mass::try_volume(&cap).expect("volume");
+    let area = mass::try_area(&cap).expect("area");
+    let curved = PI * 10000. / 6. * (1.04_f64.powf(1.5) - 1.);
+    assert!((volume - 50. * PI).abs() < tol.linear(), "{volume}");
+    assert!((area - (100. * PI + curved)).abs() < 1e-4, "{area}");
+}
+
+#[test]
 fn sculpted_nurbs_wave_blocks_union_intersection_and_removal() {
     let tol = Tolerance::default();
 

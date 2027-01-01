@@ -85,6 +85,105 @@ fn a_strip_crossing_a_short_knot_interval_uses_each_local_jacobian() {
     assert!((volume - 64.).abs() < 1e-6, "{volume}");
 }
 
+fn circular_cap(radius: f64, tol: Tolerance) -> cadio_model::Body {
+    let mut body = extrude(
+        &Profile::circle(radius),
+        Limit::offset(1.),
+        Limit::offset(1.),
+        tol,
+    )
+    .expect("circular stock");
+    body.tolerance = tol;
+    let face = body.shells[0]
+        .faces
+        .iter_mut()
+        .find(
+            |f| matches!(&body.surfaces[f.surface.0],SurfaceDef::Plane{origin,..} if origin.z>0.99),
+        )
+        .expect("top cap");
+    face.tolerance = tol;
+    for edge in &mut face.loops[0].coedges {
+        edge.pcurve = None;
+    }
+    body.surfaces[face.surface.0] = SurfaceDef::Nurbs(Box::new(NurbsSurface {
+        degree_u: 1,
+        degree_v: 1,
+        control: [-12., 12.]
+            .into_iter()
+            .map(|x| vec![Point3::new(x, -12., 1.), Point3::new(x, 12., 1.)])
+            .collect(),
+        weights: vec![vec![1.; 2]; 2],
+        knots_u: vec![0., 0., 1., 1.],
+        knots_v: vec![0., 0., 1., 1.],
+    }));
+    body
+}
+
+#[test]
+fn sampled_uv_vertices_do_not_turn_a_circular_rim_into_a_polygon() {
+    use cadio_model::{NurbsCurve2, PCurve, Point2};
+    let radius = 10.;
+    let tol = Tolerance::stated(1e-7, 1e-9, 0.01).expect("tolerance");
+    let disk = std::f64::consts::PI * radius * radius;
+    // Keep the same 3D rim. The last case also splits just one of the
+    // 32 chords, so all uniform probes still land on vertices.
+    for (count, uneven) in [
+        (31, false),
+        (32, false),
+        (33, false),
+        (64, false),
+        (96, false),
+        (128, false),
+        (32, true),
+    ] {
+        let mut body = circular_cap(radius, tol);
+        let face = body.shells[0]
+            .faces
+            .iter_mut()
+            .find(|f| matches!(body.surfaces[f.surface.0], SurfaceDef::Nurbs(_)))
+            .expect("cap");
+        for side in &mut face.loops[0].coedges {
+            let edge = body
+                .edges
+                .iter()
+                .find(|e| e.id == side.edge)
+                .expect("rim edge");
+            let curve = &body.curves[edge.curve.0];
+            let samples = [0.]
+                .into_iter()
+                .chain(uneven.then_some(1. / 256.))
+                .chain((1..=count).map(|i| f64::from(i) / f64::from(count)));
+            let points: Vec<_> = samples
+                .clone()
+                .map(|t| {
+                    let p = curve.point_at(t);
+                    Point2::new((p.x + 12.) / 24., (p.y + 12.) / 24.)
+                })
+                .collect();
+            let knots = [2.]
+                .into_iter()
+                .chain(samples.map(|t| 2. + 2. * t))
+                .chain([4.])
+                .collect();
+            let weights = vec![1.; points.len()];
+            side.pcurve = Some(PCurve::Nurbs2(
+                NurbsCurve2::new(1, points, weights, knots).expect("sampled rim"),
+            ));
+        }
+        let volume = mass::try_volume(&body).expect("volume");
+        let area = mass::try_area(&body).expect("area");
+        assert!(
+            (volume - 2. * disk).abs() < disk * tol.linear(),
+            "{count} intervals, uneven {uneven}, {volume}"
+        );
+        assert!(
+            (area - 2. * disk - 4. * std::f64::consts::PI * radius).abs()
+                < 2. * std::f64::consts::PI * radius * tol.linear(),
+            "{count} intervals, uneven {uneven}, {area}"
+        );
+    }
+}
+
 #[test]
 fn a_spatial_circle_converges_in_both_area_and_flux() {
     let radius = 10.;
@@ -92,32 +191,7 @@ fn a_spatial_circle_converges_in_both_area_and_flux() {
     let mut errors = Vec::new();
     for linear in [1e-3, 1e-7] {
         let tol = Tolerance::stated(linear, 1e-9, 0.01).unwrap();
-        let mut body = extrude(
-            &Profile::circle(radius),
-            Limit::offset(1.),
-            Limit::offset(1.),
-            tol,
-        )
-        .unwrap();
-        body.tolerance = tol;
-        let face = body.shells[0].faces.iter_mut().find(
-            |f| matches!(&body.surfaces[f.surface.0],SurfaceDef::Plane{origin,..} if origin.z>0.99),
-        ).unwrap();
-        face.tolerance = tol;
-        for edge in &mut face.loops[0].coedges {
-            edge.pcurve = None;
-        }
-        body.surfaces[face.surface.0] = SurfaceDef::Nurbs(Box::new(NurbsSurface {
-            degree_u: 1,
-            degree_v: 1,
-            control: [-12., 12.]
-                .into_iter()
-                .map(|x| vec![Point3::new(x, -12., 1.), Point3::new(x, 12., 1.)])
-                .collect(),
-            weights: vec![vec![1.; 2]; 2],
-            knots_u: vec![0., 0., 1., 1.],
-            knots_v: vec![0., 0., 1., 1.],
-        }));
+        let body = circular_cap(radius, tol);
         let area = mass::try_area(&body).unwrap();
         let volume = mass::try_volume(&body).unwrap();
         let error = (area - 2. * disk - 4. * std::f64::consts::PI * radius).abs();
