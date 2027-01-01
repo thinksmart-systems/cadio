@@ -348,8 +348,8 @@ fn rim(
         centre,
         normal,
         radius: rim_radius,
-        start,
         span,
+        ..
     }) = body.curve(edge.curve).cloned()
     else {
         return Err(refuse("a rim is a circular edge, and this one is not"));
@@ -694,6 +694,11 @@ fn rim(
     let mut occupants: Vec<Vec<Face>> = vec![Vec::new(); body.shells.len()];
     let mut blend_shell = 0usize;
     if !split_panel_rim {
+        // The single replacement circle keeps the source span's sign. Convert
+        // its direction once from the ordered edge into the cylinder frame.
+        let reversed_axis = normal.dot(axis).is_sign_negative();
+        let reversed_edge = body.edge_curve_sense(edge) == Sense::Reversed;
+        let reverse_rim = reversed_axis != reversed_edge;
         let wall_id = sink.vertex_at(wall_vertex);
         let plane_id = sink.vertex_at(plane_vertex);
         let wall_circle = sink.push_edge(
@@ -701,7 +706,7 @@ fn rim(
                 centre: torus_centre,
                 normal: circle_normal,
                 radius: rim_radius,
-                start,
+                start: seam,
                 span: full_span,
             },
             [wall_id, wall_id],
@@ -711,7 +716,7 @@ fn rim(
                 centre,
                 normal: circle_normal,
                 radius: ball_radius,
-                start,
+                start: seam,
                 span: full_span,
             },
             [plane_id, plane_id],
@@ -739,14 +744,7 @@ fn rim(
                         if group_set.contains(&coedge.edge.value()) {
                             if !inserted_rim {
                                 inserted_rim = true;
-                                let arc_span_sign = match body
-                                    .edge(coedge.edge)
-                                    .and_then(|e| body.curve(e.curve))
-                                {
-                                    Some(CurveDef::Circle { span: s, .. }) => s.signum(),
-                                    _ => full_span.signum(),
-                                };
-                                let effective_sense = if arc_span_sign * full_span.signum() < 0.0 {
+                                let effective_sense = if reverse_rim {
                                     coedge.sense.flipped()
                                 } else {
                                     coedge.sense
