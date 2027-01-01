@@ -386,26 +386,20 @@ fn solve_cyclic(
     Some(solution)
 }
 
-// Cubic interpolation can overshoot a run along a trim even if the
-// stations all lie inside it. Bound the control polygon before measuring
-// either lift. Angular coordinates may continue onto the next turn.
-fn to_plane(curve: &NurbsCurve, surface: &SurfaceDef, domain: Domain) -> Option<NurbsCurve2> {
-    let (pu, pv) = angular_periods(surface);
-    let bounded = |value: f64, low: f64, high: f64, period: Option<f64>| {
-        if period.is_some() {
-            value
-        } else {
-            value.clamp(low, high)
-        }
+// A spline evaluator stops at its knot domain. A face trim, in contrast,
+// limits the section, not its Bézier handles. Clipping those to a face
+// box changes the tangent at a grazing contact even on an analytic surface.
+fn to_plane(curve: &NurbsCurve, surface: &SurfaceDef) -> Option<NurbsCurve2> {
+    let bounds = match surface {
+        SurfaceDef::Nurbs(patch) => Some(patch.domain()),
+        _ => None,
     };
     let control = curve
         .control
         .iter()
-        .map(|point| {
-            Point2::new(
-                bounded(point.x, domain.u0, domain.u1, pu),
-                bounded(point.y, domain.v0, domain.v1, pv),
-            )
+        .map(|p| match bounds {
+            Some(([u0, u1], [v0, v1])) => Point2::new(p.x.clamp(u0, u1), p.y.clamp(v0, v1)),
+            None => Point2::new(p.x, p.y),
         })
         .collect();
     NurbsCurve2::new(
@@ -647,10 +641,8 @@ pub(super) fn fit_branch(
         ) else {
             continue;
         };
-        let (Some(pcurve_a), Some(pcurve_b)) = (
-            to_plane(&plane_a, a, domain_a),
-            to_plane(&plane_b, b, domain_b),
-        ) else {
+        let (Some(pcurve_a), Some(pcurve_b)) = (to_plane(&plane_a, a), to_plane(&plane_b, b))
+        else {
             continue;
         };
         let pcurve_a = PCurve::Nurbs2(pcurve_a);
