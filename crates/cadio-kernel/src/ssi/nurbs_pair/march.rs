@@ -240,24 +240,16 @@ fn nurbs_curvature_step(
     let (na, ka) = kappa(surf_a, domain_a, period_a, params.get(U_A), params.get(V_A));
     let (nb, kb) = kappa(surf_b, domain_b, period_b, params.get(U_B), params.get(V_B));
     let k = ka.abs().max(kb.abs());
-    let surface_step = if k.is_finite() && k > 0.0 {
+    if k.is_finite() && k > 0.0 {
         let chord = (8.0 * tolerance.linear() / k).sqrt();
-        chord.max(base_step.min(1.0 / (256.0 * k)))
-    } else {
-        f64::INFINITY
-    };
-
-    // The section can turn much faster than either support. Its curvature
-    // vector projects onto the two unit normals as the signed ka and kb.
-    // Bound the chord sagitta (curvature * step² / 8) to a quarter of the
-    // seed reach, leaving room for the closing chord and Newton correction.
-    let sine = na.cross(nb).length();
-    let bend = (nb * ka - na * kb).length();
-    if sine > tolerance.angular() && bend > 0.0 {
-        let curvature = bend / sine;
+        let surface_step = chord.max(base_step.min(1.0 / (256.0 * k)));
+        // The section can turn much faster than either support. Its curvature
+        // projects onto the normals as ka and kb. Keep chord sagitta (k ds² / 8)
+        // within a quarter of the seed reach, including near the closing chord.
+        let curvature = section_magnitude(na, ka, nb, kb);
         surface_step.min((2.0 * coverage / curvature).sqrt())
     } else {
-        surface_step
+        f64::INFINITY
     }
 }
 
@@ -378,14 +370,14 @@ fn correct_nurbs_holding(
     };
     let mut params = start;
     for _ in 0..16 {
-        let (residual, cols, _, _) = nurbs_agreement(
+        let (residual, cols, a, b) = nurbs_agreement(
             surf_a, domain_a, period_a, surf_b, domain_b, period_b, params,
         );
         let len = residual.length();
         if !len.is_finite() {
             return None;
         }
-        if len <= target {
+        if len.max(section_offset(a.point, &a, &b)) <= target {
             return Some(params);
         }
         let mut mat = vec![vec![0.0; 3]; 3];
@@ -998,7 +990,8 @@ pub(super) fn fit_nurbs_branch(
             return Err(SsiError::Fitting("synchronized cubic spline solve failed"));
         };
         let ts = chord_params_nurbs(&anchors);
-        let mut worst_overall = branch.max_error;
+        let mut max_error = branch.max_error;
+        let mut worst_overall = max_error;
         let mut bad_spans: Vec<usize> = Vec::new();
         let active_goal = if anchors.len() > MAX_FIT_ANCHORS / 2 {
             target
@@ -1012,15 +1005,9 @@ pub(super) fn fit_nurbs_branch(
             let mut span_err = 0.0_f64;
             for frac in [0.2, 0.4, 0.5, 0.6, 0.8] {
                 let t = t0 + (t1 - t0) * frac;
-                let err = point_disagreement(
-                    &branch.curve_3d,
-                    &branch.pcurve_a,
-                    &branch.pcurve_b,
-                    surf_a,
-                    surf_b,
-                    t,
-                );
-                span_err = span_err.max(err);
+                let (gap, offset) = fit_errors(&branch, surf_a, surf_b, t);
+                max_error = max_error.max(gap);
+                span_err = span_err.max(gap).max(offset);
             }
             worst_overall = worst_overall.max(span_err);
             if span_err > active_goal * 0.85 {
@@ -1044,7 +1031,7 @@ pub(super) fn fit_nurbs_branch(
             )
         {
             return Ok(SsiBranch {
-                max_error: worst_overall,
+                max_error,
                 ..branch
             });
         }
@@ -1202,22 +1189,19 @@ fn try_build_synchronized(
     })
 }
 
-fn point_disagreement(
-    curve_3d: &NurbsCurve,
-    pcurve_a: &PCurve,
-    pcurve_b: &PCurve,
-    surf_a: &SurfaceDef,
-    surf_b: &SurfaceDef,
-    t: f64,
-) -> f64 {
-    let p = curve_3d.point_at(t);
-    let pa = pcurve_a.point_at(t);
-    let pb = pcurve_b.point_at(t);
-    let on_a = surf_a.eval(pa.x, pa.y).point;
-    let on_b = surf_b.eval(pb.x, pb.y).point;
-    p.distance(on_a)
-        .max(p.distance(on_b))
-        .max(on_a.distance(on_b))
+/// Report the measured curve disagreement separately from the estimated
+/// displacement of the section. Both constrain refinement.
+fn fit_errors(branch: &SsiBranch, surf_a: &SurfaceDef, surf_b: &SurfaceDef, t: f64) -> (f64, f64) {
+    let p = branch.curve_3d.point_at(t);
+    let pa = branch.pcurve_a.point_at(t);
+    let pb = branch.pcurve_b.point_at(t);
+    let a = surf_a.eval(pa.x, pa.y);
+    let b = surf_b.eval(pb.x, pb.y);
+    let gap = p
+        .distance(a.point)
+        .max(p.distance(b.point))
+        .max(a.point.distance(b.point));
+    (gap, section_offset(p, &a, &b))
 }
 
 /// Project `point` onto `curve` starting at parameter `t0` via 3 Gauss–Newton steps so tangential
@@ -1285,15 +1269,8 @@ fn failing_trace_spans(
     let checks = (anchors.len() * 4).clamp(64, 512);
     for k in 0..=checks {
         let t = k as f64 / checks as f64;
-        if point_disagreement(
-            &branch.curve_3d,
-            &branch.pcurve_a,
-            &branch.pcurve_b,
-            surf_a,
-            surf_b,
-            t,
-        ) > target * 0.85
-        {
+        let (gap, offset) = fit_errors(branch, surf_a, surf_b, t);
+        if gap.max(offset) > target * 0.85 {
             let span = ts
                 .partition_point(|&v| v <= t)
                 .saturating_sub(1)

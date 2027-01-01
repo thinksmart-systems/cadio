@@ -571,6 +571,34 @@ fn shallow_bowl_sections_keep_two_nearby_circles() {
     check_bowl_sections(&pair, radius * radius * 0.5, &[-d, d]);
 }
 
+#[test]
+fn a_shallow_bowl_and_dome_meet_on_the_spatial_circle_in_either_order() {
+    // z = ±(x² + y² - r²)/8. Near tangency, two fitted points can agree
+    // closely in height yet miss the circle by several linear tolerances.
+    let radius: f64 = 0.004;
+    let offset = radius.powi(2) / 8.;
+    let lower = SurfaceDef::nurbs(shifted(&parabola(0.25), 0., 0., -offset));
+    let mut dome = shifted(&parabola(-0.25), 0., 0., offset);
+    let tolerance = Tolerance::for_scale(4.);
+    let domain = Domain::new(0., 1., 0., 1.);
+    for _ in 0..2 {
+        let upper = SurfaceDef::nurbs(dome.clone());
+        for (a, b) in [(&lower, &upper), (&upper, &lower)] {
+            let found =
+                branches(intersect_surfaces(a, domain, b, domain, tolerance).expect("circle"));
+            assert_eq!(found.len(), 1);
+            let branch = &found[0];
+            assert!(branch.closed);
+            check_branch(branch, a, b, tolerance, 4.);
+            for i in 0..=SAMPLES {
+                let p = branch.curve_3d.point_at(i as f64 / SAMPLES as f64);
+                assert!((p.x.hypot(p.y) - radius).hypot(p.z) <= tolerance.linear());
+            }
+        }
+        dome.control.reverse();
+    }
+}
+
 /// Two free-form patches whose loop is cut by one patch's trim: the branch ends on that trim.
 #[test]
 fn a_patch_trim_ends_a_two_patch_loop() {
