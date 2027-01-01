@@ -561,7 +561,13 @@ fn meridian_creases_reach_a_pole_with_a_common_tangent_plane() {
 
 fn check_trimmed_cap(smooth_tip: bool) {
     use cadio_model::{Point2, Point3, Profile};
-    for (n, scale, splits) in [(3, 2., 0), (4, 1.25, 0), (5, 4., 0), (3, 2., 600)] {
+    for (n, scale, splits, closing) in [
+        (3, 2., 0, 0),
+        (4, 1.25, 0, 0),
+        (5, 4., 0, 0),
+        (3, 2., 0, 600),
+        (5, 2., 120, 120),
+    ] {
         let angle = std::f64::consts::TAU / n as f64;
         let rim: Vec<_> = (0..n)
             .map(|i| {
@@ -602,13 +608,17 @@ fn check_trimmed_cap(smooth_tip: bool) {
             [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
         )
         .expect("valid polar patch");
-        // Subdividing just the closing edge changes the sampling density,
-        // not the patch, the crease directions or the solid it encloses.
-        let mut boundary = rim.clone();
-        let (a, b) = (rim[n - 1], rim[0]);
-        for i in 1..=splits {
-            let t = f64::from(i) / f64::from(splits + 1);
-            boundary.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+        // Refine one edge or the entire rim. A crease between dense
+        // neighbours must survive even when it misses a regular spoke.
+        let mut boundary = Vec::new();
+        for i in 0..n {
+            let (a, b) = (rim[i], rim[(i + 1) % n]);
+            boundary.push(a);
+            let splits = if i + 1 == n { closing } else { splits };
+            for j in 1..=splits {
+                let t = f64::from(j) / f64::from(splits + 1);
+                boundary.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            }
         }
         let mut body = capped_plate(
             Profile::polyline(&boundary).expect("closed polygonal rim"),
@@ -628,6 +638,16 @@ fn check_trimmed_cap(smooth_tip: bool) {
         for t in &mesh {
             if t.a.z.min(t.b.z).min(t.c.z) >= 1. - 1e-8 {
                 assert!((t.b - t.a).cross(t.c - t.a).z > 0., "folded cap");
+                // All three vertices must lie in one sector of the original cap.
+                assert!(
+                    (0..n).any(|i| {
+                        let (a, b) = (rim[i], rim[(i + 1) % n]);
+                        [t.a, t.b, t.c].iter().all(|p| {
+                            a.x * p.y - a.y * p.x >= -1e-8 && p.x * b.y - p.y * b.x >= -1e-8
+                        })
+                    }),
+                    "triangle across a crease: {n} {splits} {t:?}"
+                );
             }
         }
         let area = 2. * n as f64 * angle.sin();
@@ -640,7 +660,7 @@ fn check_trimmed_cap(smooth_tip: bool) {
         let volume = tessellate::mesh_volume(&mesh);
         assert!(
             (volume - height * area).abs() < allowance,
-            "{n} sides, {splits} subdivisions: {volume}"
+            "{n} sides, subdivisions {splits}/{closing}: {volume}"
         );
         assert!(
             mesh.iter()
