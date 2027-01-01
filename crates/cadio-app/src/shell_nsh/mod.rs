@@ -217,11 +217,12 @@ fn WorkbenchRoot(props: LaunchProps, _cx: Scope<NoEvent>) -> impl IntoElement {
             bar.height = Some(px(crate::theme::APP_BAR_HEIGHT));
             attributes.title_bar = Some(bar);
         }
+        let (width, height) = initial_size();
         nsh_core::element::desktop::window()
             .id("main")
             .kind(nsh_core::desktop::WindowKind::Normal)
             .title("Cadio")
-            .default_size(nsh_core::geometry::size(px(1440.), px(900.)))
+            .default_size(nsh_core::geometry::size(px(width), px(height)))
             .attributes(attributes)
             .on_close_press(move |_| close())
             .content(move || native_workbench(state.clone(), changed))
@@ -240,6 +241,19 @@ const CADIO_BACKGROUND_ENV: &str = "CADIO_NSH_BACKGROUND";
 ))]
 fn background_launch_requested() -> bool {
     nsh_ui_sdk::is_background_launch_requested(Some(CADIO_BACKGROUND_ENV))
+}
+
+#[cfg(all(feature = "nsh", any(target_os = "macos", target_os = "windows")))]
+fn initial_size() -> (f32, f32) {
+    if background_launch_requested()
+        && viewport::glint_trace::enabled()
+        && let Ok(size) = std::env::var("CADIO_GLINT_WINDOW")
+        && let Some((w, h)) = size.split_once('x')
+        && let (Ok(w @ 640..=4608), Ok(h @ 480..=2880)) = (w.parse::<u32>(), h.parse::<u32>())
+    {
+        return (w as f32, h as f32);
+    }
+    (1440., 900.)
 }
 
 /// Options controlling native desktop launch.

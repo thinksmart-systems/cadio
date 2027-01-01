@@ -20,7 +20,7 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::studio_rt_offload::{HwOffloadWorker, OffloadJob, should_use_hw_offload};
-use super::{Geometry, MAX_PROGRESSIVE_RT_SPP, Snapshot};
+use super::{Geometry, MAX_PROGRESSIVE_RT_SPP, Snapshot, glint_trace as trace};
 use crate::{gpu, session::CaptureStyle};
 
 /// Target GPU frame duration (160 ms) for direct same-device progressive Studio RT batches:
@@ -534,10 +534,22 @@ impl StudioRtViewport {
                 waker: self.waker.clone(),
             };
             self.offload_job_gen = worker.submit(job);
+            trace::event(
+                "job",
+                || json!({"generation":self.offload_job_gen,"state":trace::pose(snapshot)}),
+            );
             self.active_rt_key = Some(rt_key);
         }
 
+        let mut uploaded = None;
         if let Some(ready) = worker.take_ready_for_scene(scene_epoch) {
+            uploaded = Some((
+                ready.generation,
+                ready.spp,
+                ready.interactive,
+                ready.rgba.len(),
+                [ready.width, ready.height],
+            ));
             let t_up = trace_rt_enabled().then(Instant::now);
             worker.upload_frame(frame.device(), frame.queue(), &ready);
             if let Some(t0) = t_up {
@@ -573,6 +585,13 @@ impl StudioRtViewport {
         if self.presented_scene_epoch == scene_epoch {
             let device = frame.device().clone();
             if worker.encode_present(&device, frame.encoder(), target, format) {
+                trace::encoded(frame, || match uploaded {
+                    Some((generation, spp, moving, bytes, size)) => {
+                        json!({"path":"offload","generation":generation,
+                        "spp":spp,"moving":moving,"upload_bytes":bytes,"internal":size})
+                    }
+                    None => json!({"path":"repeat"}),
+                });
                 return true;
             }
         }
@@ -602,7 +621,7 @@ impl StudioRtViewport {
             return false;
         };
         let trace_rt = trace_rt_enabled();
-        let t_frame = trace_rt.then(Instant::now);
+        let t_frame = (trace_rt || trace::enabled()).then(Instant::now);
         let (phys_w, phys_h) = (frame.width(), frame.height());
         let hw_direct = !section_plane_active(snapshot.view.plane)
             && frame
@@ -698,6 +717,7 @@ impl StudioRtViewport {
                 }
                 if self.in_flight.load(Ordering::SeqCst) {
                     tracer.encode_present(frame.encoder(), target, format);
+                    trace::encoded(frame, || json!({"path":"repeat"}));
                     return true;
                 }
             }
@@ -709,6 +729,12 @@ impl StudioRtViewport {
                 return false;
             };
             tracer.encode_present(frame.encoder(), target, format);
+            trace::encoded(frame, || {
+                json!({"path":"direct","state":trace::pose(snapshot),
+            "stats":trace::stats(tracer),"internal":[width,height],"spp":1,
+            "moving":true,"history":history_frames,"renderer_readback_bytes":0,
+            "scene_ms":scene_ms,"encode_ns":t_frame.map(|t| t.elapsed().as_nanos())})
+            });
             self.active_rt_key = Some(rt_key);
             self.presented_scene_epoch = scene_epoch;
             frame.emit(
@@ -745,6 +771,7 @@ impl StudioRtViewport {
 
         if !paint_changed && !resized && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
             tracer.encode_present(frame.encoder(), target, format);
+            trace::encoded(frame, || json!({"path":"repeat"}));
             return true;
         }
 
@@ -756,6 +783,7 @@ impl StudioRtViewport {
                 .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG)
             {
                 tracer.encode_present(frame.encoder(), target, format);
+                trace::encoded(frame, || json!({"path":"repeat"}));
                 return true;
             }
             // Watchdog expired: advance `active_gen` so the late `on_gpu_done` callback from the
@@ -796,6 +824,12 @@ impl StudioRtViewport {
         };
 
         tracer.encode_present(frame.encoder(), target, format);
+        trace::encoded(frame, || {
+            json!({"path":"direct","state":trace::pose(snapshot),
+            "stats":trace::stats(tracer),"internal":[width,height],"spp":sample_count,
+            "moving":false,"history":0,"renderer_readback_bytes":0,
+            "scene_ms":scene_ms,"encode_ns":t_frame.map(|t| t.elapsed().as_nanos())})
+        });
         self.active_rt_key = Some(rt_key);
         self.presented_scene_epoch = scene_epoch;
 

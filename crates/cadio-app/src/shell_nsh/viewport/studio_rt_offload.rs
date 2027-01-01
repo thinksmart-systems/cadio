@@ -537,6 +537,13 @@ fn worker_loop(
                 }
                 continue;
             };
+            super::glint_trace::event("readback", || {
+                serde_json::json!({
+                    "generation":job.generation, "stats":super::glint_trace::stats(tr),
+                    "spp":1, "moving":true, "readback_bytes":rgba.len(),
+                    "scene_ms":scene_ms, "render_readback_us":elapsed_us
+                })
+            });
             if trace_rt {
                 let backend = tr.backend_name();
                 eprintln!(
@@ -664,6 +671,13 @@ fn worker_loop(
             last_batch_spp = batch_spp.max(1);
             current_spp = sample_count;
 
+            super::glint_trace::event("readback", || {
+                serde_json::json!({
+                    "generation":job.generation, "stats":super::glint_trace::stats(tr),
+                    "spp":sample_count, "moving":false, "readback_bytes":rgba.len(),
+                    "scene_ms":scene_ms, "render_readback_us":elapsed_us
+                })
+            });
             if trace_rt {
                 let backend = tr.backend_name();
                 tracing::debug!(

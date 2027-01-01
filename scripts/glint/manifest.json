@@ -1,0 +1,38 @@
+{
+  "version":1, "warmup_s":600, "duration_s":60, "runs":2, "input_hz":120,
+  "devices":{
+    "metal":{"gpu":"Apple M4 Max","os":"macOS","api":"Metal"},
+    "dx12":{"gpu":"GeForce RTX 5090","os":"Windows","api":"DX12"}
+  },
+  "drawable":[3840,2160], "refresh_hz_exclusive_min":60,
+  "camera":{"view":"iso","fit":true,"fov_y_deg":35,"aperture":0,
+            "orbit_delta_rad":[0.002,0.0006],"pitch_reverse_each":300},
+  "studio":{"lighting":"built-in","materials":"document","packs":[],"mode":"rt",
+            "background_rgb":[0.5,0.5,0.5],"reference_seeds":[1073741824,2147483648,3221225472],"n":512},
+  "samples":{"first":60,"stride":120,"additional_event_offsets":[-1,0,1,2,3,4,5]},
+  "limits":{"poses":3600,"p95_ms":16.7,"p99_ms":33.3,"p95_latency_ms":50,
+            "reference":0.002,"moving":0.04,"settled":0.02,"contrast":0.8,
+            "ghost":0.05,"release_ms":250,"releases":100,"picks":100,"displacement_px":1},
+  "cases":{
+    "engine":{"file":"examples/showcase/radial_5_aircraft_engine.rs","projection":"perspective",
+      "paths":["orbit","crank","coupled"],"parameter":["crank_deg",0,720],
+      "pick":["radial5/prop_spinner#1",0],"regions":{"fins":[1610,200,2230,560],"highlight":[1730,780,2110,1260],"shadow":[1430,1420,2410,1840]}},
+    "joint":{"file":"examples/verified-edits/robot_joint.cadio","projection":"perspective",
+      "paths":["orbit","flange","reveal"],
+      "reveal":{"0":["doc.set_hidden",{"id":"f38","hidden":false}],"3600":["doc.set_hidden",{"id":"f38","hidden":true}]},"parameter":["flange_offset",0,-6],
+      "controls":{"clear":"clear_acrylic","frosted":"frosted_acrylic","opaque":"slate","absent":null},
+      "cover":"f38","mirror_mm":[48,5,20,1,38,40],"target_mm":[48,-26,14,4,4,12],"pick":["f38",0],"uncovered_pick":["f37",0],
+      "regions":{"glass":[1430,530,2260,1090],"reveal":[1720,710,2130,1040],"mirror":[2380,690,2820,1340]},"event":3600},
+    "coilover":{"file":"examples/showcase/coilover_shock_absorber.rs","projection":"orthographic",
+      "paths":["travel","orbit"],"parameter":["travel_mm",0,38],"overtravel":70,
+      "pick":["coilover_shock_absorber/coil_spring#1",0],"regions":{"spring":[1600,640,2260,1540],"piston":[1820,355,2030,790]}},
+    "calibration":{"file":"scripts/glint/calibration.cadio","projection":"orthographic","paths":["orbit","section"],
+      "section":{"0":["view.section",{"enabled":true,"axis":"z","offset":4,"flip":false}],
+                 "3600":["view.section",{"enabled":true,"axis":"z","offset":4,"flip":true}]},"event":3600,
+      "pick":["f2",0],"regions":{"fins":[1730,1050,2280,1580],"tapers":[900,330,2880,1490],"bore":[1770,920,2070,1240]}},
+    "enclosure":{"file":"scripts/glint/enclosure.cadio","projection":"perspective","paths":["orbit"],
+      "controls":{"open":"f6","sealed":"slate","furnace":"unit white"},
+      "mirror":"f7","emitters":["f11","f12","f13","f14","f15","f16","f17","f18"],"switch_radiance":[1,0],
+      "pick":["f7",0],"regions":{"glass":[1950,655,2410,1300],"mirror":[1230,430,1830,1000],"reveal":[1500,670,2270,1450]},"event":3600}
+  }
+}
