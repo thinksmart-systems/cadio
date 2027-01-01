@@ -9,6 +9,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "crates/**"
+      - "vendor/nsh/**"
       - "examples/gallery/**"
       - "fixtures/exchange/assembly-two-plates.step"
       - "scripts/build-web-nsh.py"

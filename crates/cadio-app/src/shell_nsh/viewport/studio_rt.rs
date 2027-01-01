@@ -1,8 +1,9 @@
-//! Progressive Studio RT viewport controller with GPU-paced adaptive batching and automatic
-//! cross-device hardware ray-query offload when the shell swapchain device omits experimental RT.
+//! Progressive Studio RT viewport controller. Native GPU views negotiate ray queries
+//! on the host device. Compatibility hosts can still use the older worker.
 //!
 //! Keeps [`super::ModelRenderer`] thin and below the 1,500-line file-size ratchet while
 //! eliminating per-frame scene/material cloning and `set_timeout(16ms)` round-trip stalls.
+mod device;
 
 use std::{
     collections::BTreeMap,
@@ -55,6 +56,13 @@ pub(super) fn trace_rt_enabled() -> bool {
 fn rt_full_res_enabled() -> bool {
     static FULL_RES: OnceLock<bool> = OnceLock::new();
     *FULL_RES.get_or_init(|| std::env::var("CADIO_RT_FULL_RES").as_deref() == Ok("1"))
+}
+
+fn host_ray_query(device: &wgpu::Device) -> bool {
+    device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        && std::env::var("CADIO_RT_FORCE_SW").as_deref() != Ok("1")
 }
 
 fn interactive_raster_forced() -> bool {
@@ -211,6 +219,7 @@ impl CameraPoseKey {
 /// Viewport-side state driving progressive Studio RT convergence on the NSH render thread.
 pub(super) struct StudioRtViewport {
     backend: RtBackend,
+    cpu_adapter: bool,
     waker: Option<GpuWaker>,
     active_rt_key: Option<RtViewKey>,
     scene_epoch_key: Option<SceneEpochKey>,
@@ -236,6 +245,7 @@ impl StudioRtViewport {
     pub(super) fn new() -> Self {
         Self {
             backend: RtBackend::Uninitialized,
+            cpu_adapter: false,
             waker: None,
             active_rt_key: None,
             scene_epoch_key: None,
@@ -263,6 +273,7 @@ impl StudioRtViewport {
         // previous GPU device before storing the new waker.
         self.backend = RtBackend::Uninitialized;
         self.reset();
+        self.cpu_adapter = cx.device().adapter_info().device_type == wgpu::DeviceType::Cpu;
         self.waker = Some(cx.waker());
     }
 
@@ -273,32 +284,22 @@ impl StudioRtViewport {
         device: &wgpu::Device,
         snapshot: &Snapshot,
     ) -> bool {
-        let hw_available = match &self.backend {
+        // The window adapter may be a software presenter for a hardware Vulkan worker.
+        let (hw_available, cpu_adapter) = match &self.backend {
             #[cfg(not(target_arch = "wasm32"))]
-            RtBackend::HwOffload(worker) => worker.is_alive(),
-            RtBackend::Direct(_) => device
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
-            RtBackend::Uninitialized => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    device
-                        .features()
-                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-                        || (self.waker.is_some() && should_use_hw_offload(device))
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    device
-                        .features()
-                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-                }
+            RtBackend::HwOffload(worker) => (worker.is_alive(), gpu::is_software_adapter()),
+            #[cfg(not(target_arch = "wasm32"))]
+            RtBackend::Uninitialized if self.waker.is_some() && should_use_hw_offload(device) => {
+                (true, gpu::is_software_adapter())
+            }
+            RtBackend::Uninitialized | RtBackend::Direct(_) => {
+                (host_ray_query(device), self.cpu_adapter)
             }
         };
         interactive_orbit_allowed(
             hw_available,
             section_plane_active(snapshot.view.plane),
-            gpu::is_software_adapter(),
+            cpu_adapter,
             interactive_raster_forced(),
         )
     }
@@ -411,18 +412,9 @@ impl StudioRtViewport {
                 self.backend = RtBackend::HwOffload(Box::new(worker));
             }
             if matches!(self.backend, RtBackend::Uninitialized) {
-                let hw_direct = !clip_active
-                    && frame
-                        .device()
-                        .features()
-                        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+                let hw_direct = !clip_active && host_ray_query(frame.device());
                 let (w, h) = interactive_rt_dimensions(phys_w, phys_h, scale, hw_direct);
-                let tracer = gpu::pathtrace::StudioPathTracer::on_device(
-                    frame.device().clone(),
-                    frame.queue().clone(),
-                    w,
-                    h,
-                );
+                let tracer = gpu::pathtrace::StudioPathTracer::for_viewport(frame, w, h);
                 self.backend = RtBackend::Direct(Box::new(tracer));
             }
         }
@@ -431,18 +423,9 @@ impl StudioRtViewport {
         // failure), fall back transparently to same-device Studio RT on this render.
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(&self.backend, RtBackend::HwOffload(worker) if !worker.is_alive()) {
-            let hw_direct = !clip_active
-                && frame
-                    .device()
-                    .features()
-                    .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            let hw_direct = !clip_active && host_ray_query(frame.device());
             let (w, h) = interactive_rt_dimensions(phys_w, phys_h, scale, hw_direct);
-            let tracer = gpu::pathtrace::StudioPathTracer::on_device(
-                frame.device().clone(),
-                frame.queue().clone(),
-                w,
-                h,
-            );
+            let tracer = gpu::pathtrace::StudioPathTracer::for_viewport(frame, w, h);
             self.backend = RtBackend::Direct(Box::new(tracer));
             self.active_rt_key = None;
             self.encoded = None;
@@ -624,11 +607,8 @@ impl StudioRtViewport {
         let trace_rt = trace_rt_enabled();
         let t_frame = (trace_rt || trace::enabled()).then(Instant::now);
         let (phys_w, phys_h) = (frame.width(), frame.height());
-        let hw_direct = !section_plane_active(snapshot.view.plane)
-            && frame
-                .device()
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let hw_direct =
+            !section_plane_active(snapshot.view.plane) && host_ray_query(frame.device());
         let (width, height) = if interactive_orbit {
             interactive_orbit_rt_dimensions(phys_w, phys_h)
         } else {
@@ -719,6 +699,7 @@ impl StudioRtViewport {
                 if self.in_flight.load(Ordering::SeqCst) {
                     tracer.encode_present(frame.encoder(), target, format);
                     trace::encoded(frame, || json!({"path":"repeat"}));
+                    device::report(frame, tracer, None);
                     return true;
                 }
             }
@@ -736,6 +717,7 @@ impl StudioRtViewport {
             "moving":true,"history":history_frames,"renderer_readback_bytes":0,
             "scene_ms":scene_ms,"encode_ns":t_frame.map(|t| t.elapsed().as_nanos())})
             });
+            device::report(frame, tracer, Some((true, snapshot.epoch)));
             self.active_rt_key = Some(rt_key);
             self.texture_scene_epoch = scene_epoch;
             self.encoded = Some(snapshot.clone());
@@ -774,6 +756,7 @@ impl StudioRtViewport {
         if !paint_changed && !resized && tracer.sample_count() >= MAX_PROGRESSIVE_RT_SPP {
             tracer.encode_present(frame.encoder(), target, format);
             trace::encoded(frame, || json!({"path":"repeat"}));
+            device::report(frame, tracer, None);
             return true;
         }
 
@@ -786,6 +769,7 @@ impl StudioRtViewport {
             {
                 tracer.encode_present(frame.encoder(), target, format);
                 trace::encoded(frame, || json!({"path":"repeat"}));
+                device::report(frame, tracer, None);
                 return true;
             }
             // Watchdog expired: advance `active_gen` so the late `on_gpu_done` callback from the
@@ -836,6 +820,7 @@ impl StudioRtViewport {
         self.texture_scene_epoch = scene_epoch;
         self.encoded = Some(snapshot.clone());
 
+        device::report(frame, tracer, Some((false, snapshot.epoch)));
         let has_waker = self.waker.is_some();
         frame.emit(
             "rt_progress",

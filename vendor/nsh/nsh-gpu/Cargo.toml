@@ -1,0 +1,59 @@
+# NSH 0.11.0 published manifest, with dev targets omitted. See ../README.md.
+[package]
+edition = "2024"
+rust-version = "1.97"
+name = "nsh-gpu"
+version = "0.11.0"
+publish = false
+build = "../build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "GPU views: the renderers an app writes with wgpu to draw a view's box every frame, on a thread of their own."
+homepage = "https://nsh.dev"
+license = "Apache-2.0"
+repository = "https://github.com/longbridge/nsh"
+
+[features]
+ray-query = []
+
+[lib]
+name = "nsh_gpu"
+path = "../lib.rs"
+
+[dependencies]
+serde_json = { version = "1" }
+nsh-core = { version = "=0.11.0" }
+
+[dependencies.wgpu]
+version = "30"
+features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"]
+default-features = false
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3.106", features = ["Window", "HtmlCanvasElement"] }
+wasm-bindgen-futures = { version = "0.4.79" }
+wasm-bindgen = { version = "0.2.129" }
+log = { version = "0.4" }
+js-sys = { version = "0.3.106" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.wgpu]
+version = "30"
+features = [
+    "std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles", "webgpu",
+    "fragile-send-sync-non-atomic-wasm",
+]
+default-features = false
+
+[build-dependencies]
+diffy = "0.4"
+flate2 = "1"
+sha2 = "0.10"
+tar = { version = "0.4.47", default-features = false }
+
+[lints.rust]
+missing_docs = "warn"
+private_interfaces = "deny"
+unreachable_pub = "deny"

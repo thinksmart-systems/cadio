@@ -1,5 +1,7 @@
 //! Opt-in diagnostics for a single private benchmark window. A GPU fence never
 //! implies that the compositor displayed that texture.
+mod marker;
+
 use super::{GpuFrame, Snapshot};
 use crate::{gpu::pathtrace::StudioPathTracer, time::Instant};
 use serde_json::{Value, json};
@@ -80,11 +82,12 @@ pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) 
         return;
     }
     let id = FRAME.fetch_add(1, Relaxed) + 1;
+    marker::draw(frame, id);
     event("encode", || {
         let adapter = frame.device().adapter_info();
         json!({"frame":id,"host_ns":frame.time().as_nanos(),"adapter":adapter.name,
                "api":format!("{:?}",adapter.backend),"driver":adapter.driver_info,"drawable":[frame.width(),frame.height()],"scale":frame.scale(),
-               "host_readback":null,"debug":cfg!(debug_assertions),"source":source()})
+               "host_readback":frame.readback(),"debug":cfg!(debug_assertions),"source":source()})
     });
     frame.on_gpu_done(move || event("gpu_done", || json!({"frame":id})));
 }
