@@ -757,7 +757,8 @@ fn find_seeds(
 fn on_trim(p: Params, a: &SurfaceDef, da: Domain, b: &SurfaceDef, db: Domain) -> bool {
     (0..4).any(|i| {
         let bound = limits(i, a, da, b, db);
-        !wraps(bound) && (p.get(i) == bound.low || p.get(i) == bound.high)
+        !wraps(bound)
+            && (p.get(i) <= bound.low + slack(bound) || p.get(i) >= bound.high - slack(bound))
     })
 }
 

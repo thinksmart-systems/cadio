@@ -577,7 +577,6 @@ fn a_plane_through_the_poles_keeps_its_cut_in_either_order() {
 // Subtract the two sphere equations to obtain the section plane, then
 // measure position and coverage on the resulting semicircle in both orders.
 fn check_semicircle(centre: Point3, scale: f64, d: f64, degrees: f64) {
-    use cadio_kernel::ssi::{SsiOutcome, intersect_surfaces};
     let (s, c) = degrees.to_radians().sin_cos();
     let sphere = SurfaceDef::sphere(centre, 3. * scale);
     let cap = SurfaceDef::Nurbs(Box::new(hemisphere_at(
@@ -590,7 +589,28 @@ fn check_semicircle(centre: Point3, scale: f64, d: f64, degrees: f64) {
     let cd = Domain::new(0., 1., 0., 1.);
     let x = (9. + d * d - 2.25) / (2. * d);
     let radius = scale * (9. - x * x).sqrt();
-    for (a, da, b, db) in [(&sphere, sd, &cap, cd), (&cap, cd, &sphere, sd)] {
+    check_upper_arc(
+        (&sphere, sd),
+        (&cap, cd),
+        centre + vector(scale * x * c, scale * x * s, 0.),
+        vector(c, s, 0.),
+        radius,
+        tol,
+    );
+}
+
+/// Both lifts must cover the same semicircle exactly once, even when
+/// a trace ends at a singularity of one chart.
+fn check_upper_arc(
+    left: (&SurfaceDef, Domain),
+    right: (&SurfaceDef, Domain),
+    centre: Point3,
+    normal: Vector3,
+    radius: f64,
+    tol: Tolerance,
+) {
+    use cadio_kernel::ssi::{SsiOutcome, intersect_surfaces};
+    for ((a, da), (b, db)) in [(left, right), (right, left)] {
         let SsiOutcome::Transverse { branches } =
             intersect_surfaces(a, da, b, db, tol).expect("transverse cut")
         else {
@@ -604,15 +624,14 @@ fn check_semicircle(centre: Point3, scale: f64, d: f64, degrees: f64) {
             let mut sweep = 0.;
             check_section(&branch, a, b, tol, |p| {
                 let q = p - centre;
-                let y = q.y * c - q.x * s;
+                let y = q.y * normal.x - q.x * normal.y;
                 let angle = q.z.abs().atan2(y);
                 low = low.min(angle);
                 high = high.max(angle);
                 if let Some(prev) = last.replace(angle) {
                     sweep += (angle - prev).abs();
                 }
-                q.z >= -tol.linear()
-                    && (q.x * c + q.y * s - scale * x).hypot(y.hypot(q.z) - radius) <= tol.linear()
+                q.z >= -tol.linear() && q.dot(normal).hypot(y.hypot(q.z) - radius) <= tol.linear()
             });
             assert!(
                 (sweep - (high - low)).abs() * radius <= tol.linear(),
@@ -630,6 +649,54 @@ fn check_semicircle(centre: Point3, scale: f64, d: f64, degrees: f64) {
             end = high;
         }
         assert!((PI - end).abs() * radius <= tol.linear(), "incomplete arc");
+    }
+}
+
+#[test]
+fn a_plane_cut_on_the_seam_runs_all_the_way_to_the_pole() {
+    let centre = Point3::new(0., 3., 0.);
+    let normal = vector(0., 1., 0.);
+    let plane = SurfaceDef::Plane {
+        origin: centre,
+        normal,
+    };
+    for radius in [0.75, 1., 1.5] {
+        let cap = SurfaceDef::Nurbs(Box::new(hemisphere_at(radius, true, centre)));
+        check_upper_arc(
+            (&plane, Domain::new(-3., 3., -3., 3.)),
+            (&cap, Domain::new(0., 1., 0., 1.)),
+            centre,
+            normal,
+            radius,
+            Tolerance::for_scale(20.),
+        );
+    }
+}
+
+#[test]
+fn an_offset_cut_passes_the_pole_without_snapping_to_it() {
+    let centre = Point3::new(-4.8, 1.35, -0.75);
+    let normal = vector(0., -1., 0.);
+    // The section crosses a full-multiplicity support knot near the
+    // tip. Its image in the chart turns sharply but the arc stays smooth.
+    for (radius, offset) in [(1.9_f64, 0.004_f64), (1.5, -0.0005)] {
+        let origin = centre + vector(0., offset, 0.);
+        let plane = SurfaceDef::Plane { origin, normal };
+        // Degree elevation preserves the surface while changing the
+        // multiplicity of each internal break from two to three.
+        let patch = hemisphere_at(radius, true, centre);
+        let elevated = cadio_kernel::nurbs_ops::elevate_surface_degree_u(&patch, 1).unwrap();
+        for support in [patch, elevated] {
+            let cap = SurfaceDef::Nurbs(Box::new(support));
+            check_upper_arc(
+                (&plane, Domain::new(-3., 3., -3., 3.)),
+                (&cap, Domain::new(0., 1., 0., 1.)),
+                origin,
+                normal,
+                (radius.powi(2) - offset.powi(2)).sqrt(),
+                Tolerance::for_scale(20.),
+            );
+        }
     }
 }
 
