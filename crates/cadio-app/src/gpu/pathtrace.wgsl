@@ -3,6 +3,11 @@
 // All three compute entry points use `@workgroup_size(8, 8, 1)` and stay strictly within
 // `wgpu::Limits::downlevel_defaults()` (<= 4 storage buffers and <= 4 storage textures per stage).
 
+// Only the offline reference pipeline specializes this entry point.
+override REFERENCE: bool = false;
+var<private> reference_counter: vec3<u32>;
+var<private> invalid_reference: bool;
+
 const PI: f32 = 3.14159265359;
 const TWO_PI: f32 = 6.28318530718;
 const INV_PI: f32 = 0.31830988618;
@@ -160,6 +165,20 @@ fn pcg_next(state: ptr<function, u32>) -> u32 {
 }
 
 fn rand01(state: ptr<function, u32>) -> f32 {
+    if REFERENCE {
+        // PCG3D (Jarzynski & Olano). Counter = (pixel, permuted sample, draw).
+        // No overlapping subsequences when paths consume different numbers of random draws.
+        var v = reference_counter * 1664525u + vec3<u32>(1013904223u);
+        reference_counter.z += 1u;
+        v.x += v.y * v.z;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v ^= v >> vec3<u32>(16u);
+        v.x += v.y * v.z;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        return f32(v.x >> 8u) * (1.0 / 16777216.0);
+    }
     return f32(pcg_next(state)) * (1.0 / 4294967296.0);
 }
 
@@ -836,6 +855,8 @@ fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
                 if stack_ptr < 32u {
                     stack[stack_ptr] = far_idx;
                     stack_ptr = stack_ptr + 1u;
+                } else if REFERENCE {
+                    invalid_reference = true;
                 }
             } else {
                 next_internal = far_idx;
@@ -956,6 +977,8 @@ fn intersect_bvh_occluded(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> b
                     if stack_ptr < 32u {
                         stack[stack_ptr] = node.right_idx;
                         stack_ptr = stack_ptr + 1u;
+                    } else if REFERENCE {
+                        invalid_reference = true;
                     }
                 } else {
                     next_internal = node.right_idx;
@@ -1007,7 +1030,11 @@ fn trace_shadow_transmittance(
         med_depth = 1u;
     }
 
-    for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
+    for (var step: u32 = 0u; REFERENCE || step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
+        if REFERENCE && step >= 1024u {
+            invalid_reference = true;
+            break;
+        }
         let hit = intersect_bvh(cur_origin, dir, remaining);
         if !hit.hit {
             return transmittance;
@@ -1037,6 +1064,7 @@ fn trace_shadow_transmittance(
             transmittance = transmittance
                 * clamp(mat.attenuation_color, vec3<f32>(0.05), vec3<f32>(1.0));
         } else if front_face {
+            if REFERENCE && med_depth >= 4u { invalid_reference = true; }
             if med_depth < 4u {
                 med_stack[med_depth] = medium_absorption_coeff(
                     mat.attenuation_color,
@@ -1048,7 +1076,7 @@ fn trace_shadow_transmittance(
             med_depth = med_depth - 1u;
         }
 
-        if max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
+        if !REFERENCE && max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
             return vec3<f32>(0.0);
         }
         let advance = hit.t + ray_eps;
@@ -1103,6 +1131,10 @@ fn intersect_ground(origin: vec3<f32>, dir: vec3<f32>, world_up: vec3<f32>) -> f
     return select(-1.0, t, t > T_MIN);
 }
 
+fn indirect(value: vec3<f32>) -> vec3<f32> {
+    return select(clamp(value, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP)), value, REFERENCE);
+}
+
 // --- Primary Pass: Progressive Monte Carlo Path Tracer ---
 @compute @workgroup_size(8, 8, 1)
 fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1112,6 +1144,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    // Reserved lane carries constant incident radiance for analytic controls only.
+    let furnace = REFERENCE && pt.scene_center.w > 0.0;
     let sample_idx = pt.dims.z;
     let batch_spp = max(pt.batch_info.x, 1u);
     let z_up = pt.cam_up.w > 0.5;
@@ -1124,7 +1158,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
 
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
-    let use_gbuf = pt.batch_info.y != 0u;
+    let use_gbuf = !REFERENCE && pt.batch_info.y != 0u;
     var primary_q: GbufQuery;
     primary_q.kind = 0u;
     primary_q.hit = miss_hit();
@@ -1183,6 +1217,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cur_sample = sample_idx + s;
         var rng = wang_hash(gid.x + gid.y * width + cur_sample * 1664525u + 1013904223u);
 
+        if REFERENCE {
+            reference_counter = vec3<u32>(gid.x + gid.y * width, wang_hash(pt.batch_info.w + cur_sample), 0u);
+        }
+
         // Subpixel jitter for anti-aliasing
         let jx = rand01(&rng);
         let jy = rand01(&rng);
@@ -1224,7 +1262,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var glossy_bounces: u32 = 0u;
         var transmission_bounces: u32 = 0u;
 
-        for (var bounce: u32 = 0u; bounce < MAX_TOTAL_BOUNCES; bounce = bounce + 1u) {
+        for (var bounce: u32 = 0u; REFERENCE || bounce < MAX_TOTAL_BOUNCES; bounce = bounce + 1u) {
+            // Roulette terminates reference paths. Safety limits invalidate the entire run.
+            if REFERENCE && bounce >= 1024u {
+                invalid_reference = true;
+                break;
+            }
             var hit = miss_hit();
             var gbuf_hit_pos = vec3<f32>(0.0);
             var use_gbuf_hit_pos = false;
@@ -1254,7 +1297,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let fade = clamp(1.0 - smoothstep(max_r * 0.35, max_r, dist), 0.0, 1.0);
 
                 if bounce == 0u {
-                    if fade <= 1.0e-4 {
+                    if !REFERENCE && fade <= 1.0e-4 {
                         guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                         surface_id = 0.0;
                         motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -1298,13 +1341,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let w_bsdf = select(
                         p2 / max(p2 + q2, 1.0e-12),
                         1.0,
-                        prev_is_delta || prev_bsdf_pdf <= 0.0,
+                        REFERENCE || prev_is_delta || prev_bsdf_pdf <= 0.0,
                     );
                     let env_col = studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf;
                     let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
                         + env_col * (1.0 - fade);
                     let contribution = throughput * floor_bounce;
-                    radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
+                    radiance += indirect(contribution);
                     break;
                 }
             }
@@ -1323,15 +1366,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let w_bsdf = select(
                         p2 / max(p2 + q2, 1.0e-12),
                         1.0,
-                        prev_is_delta || prev_bsdf_pdf <= 0.0,
+                        REFERENCE || prev_is_delta || prev_bsdf_pdf <= 0.0,
                     );
-                    let env_col = clamp(
-                        studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf,
-                        vec3<f32>(0.0),
-                        vec3<f32>(INDIRECT_CLAMP),
-                    );
+                    let studio = studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf;
+                    let env_col = select(indirect(studio), vec3<f32>(pt.scene_center.w), furnace);
                     let contribution = throughput * env_col;
-                    radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
+                    radiance += indirect(contribution);
                 }
                 break;
             }
@@ -1361,7 +1401,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             path_len = path_len + hit.t;
             let mat = materials[hit.material_index];
             var micro = MicroSurface(mat.base_color, clamp(mat.roughness, 0.015, 1.0), n);
-            if bounce <= 1u {
+            if REFERENCE || bounce <= 1u {
                 let footprint = pixel_footprint(path_len);
                 micro = eval_micro_surface(hit_pos, n, geom_n, mat, footprint);
             }
@@ -1399,13 +1439,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let opaque_weight = 1.0 - p_dielectric;
 
             let f0 = mix(vec3<f32>(0.04), base_color, mat.metallic);
-            let fresnel = fresnel_schlick(ndotv, f0);
+            let fresnel = select(fresnel_schlick(ndotv, f0), vec3<f32>(0.0), furnace);
             let f_max = max(fresnel.x, max(fresnel.y, fresnel.z));
-            let p_spec_opaque = clamp(
+            let p_spec_opaque = select(clamp(
                 f_max * (0.55 + 0.45 * mat.metallic) + 0.20 * mat.metallic,
                 0.08,
                 0.96,
-            );
+            ), 0.0, furnace);
             let eta_diel = select(mat.ior, 1.0 / mat.ior, front_face || mat.thin_walled >= 0.5);
             let f_diel_v = fresnel_dielectric(ndotv, eta_diel);
 
@@ -1416,7 +1456,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Next Event Estimation: evaluate unoccluded BSDF + softbox contribution BEFORE tracing
             // the shadow ray so glossy/metallic rays pointing away from the specular lobe skip BVH
             // occlusion traversal completely when their unoccluded contribution is < 1e-3.
-            if front_face || t_weight <= 0.0 {
+            // Reference samples only the BSDF, with unit MIS weight on environment hits.
+            // The real-time shadow approximation and small-contribution cull cannot bias it.
+            if !REFERENCE && (front_face || t_weight <= 0.0) {
                 let wi_nee = sample_softbox_dir(&rng);
                 let ndotl_nee = dot(n, wi_nee);
                 if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
@@ -1514,20 +1556,20 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             // BSDF continuation sampling: Clearcoat -> Unified Walter 2007 Dielectric -> Opaque.
             if coat_weight > 0.0 && rand01(&rng) < f_coat_v {
-                if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                if !REFERENCE && glossy_bounces >= MAX_GLOSSY_BOUNCES {
                     break;
                 }
                 glossy_bounces = glossy_bounces + 1u;
                 let h = sample_ggx_vndf(n, wo, coat_alpha, rand01(&rng), rand01(&rng));
                 let wi = reflect(-wo, h);
                 let ndotl = dot(n, wi);
-                if ndotl <= 1.0e-4 {
+                if ndotl <= select(1.0e-4, 0.0, REFERENCE) {
                     break;
                 }
                 let vdoth = max(dot(wo, h), 1.0e-4);
                 let f_coat_h = fresnel_dielectric(vdoth, 1.0 / 1.5) * coat_weight;
                 let weight = (f_coat_h * g1_smith_ggx(ndotl, coat_alpha)) / max(f_coat_v, 1.0e-4);
-                throughput = throughput * clamp(weight, 0.0, 8.0);
+                throughput = throughput * select(clamp(weight, 0.0, 8.0), weight, REFERENCE);
                 ray_origin = hit_pos + geom_n * ray_eps;
                 let wi_dir = normalize(wi);
                 ray_dir = wi_dir;
@@ -1537,7 +1579,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     / (4.0 * ndotv);
                 prev_bsdf_pdf = bsdf_mix_pdf(wo, wi_dir, n, alpha, p_spec_eff, p_diff_eff)
                     + f_coat_v * pdf_coat;
-            } else if p_dielectric > 0.0 && (p_dielectric >= 0.9999 || rand01(&rng) < p_dielectric) {
+            } else if p_dielectric > 0.0 && ((!REFERENCE && p_dielectric >= 0.9999) || rand01(&rng) < p_dielectric) {
                 // Unified Walter 2007 GGX Microfacet Reflection + Transmission (BTDF).
                 let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
                 let h_oriented = select(-h, h, dot(wo, h) >= 0.0);
@@ -1546,19 +1588,19 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 if rand01(&rng) < f_diel {
                     if !front_face {
-                        if transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
+                        if !REFERENCE && transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
                             break;
                         }
                         transmission_bounces = transmission_bounces + 1u;
                     } else {
-                        if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                        if !REFERENCE && glossy_bounces >= MAX_GLOSSY_BOUNCES {
                             break;
                         }
                         glossy_bounces = glossy_bounces + 1u;
                     }
                     let wi = reflect(-wo, h_oriented);
                     let ndotl = dot(n, wi);
-                    if ndotl <= 1.0e-4 {
+                    if ndotl <= select(1.0e-4, 0.0, REFERENCE) {
                         break;
                     }
                     let weight = g1_smith_ggx(ndotl, alpha);
@@ -1582,7 +1624,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         prev_bsdf_pdf = pdf_r;
                     }
                 } else {
-                    if transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
+                    if !REFERENCE && transmission_bounces >= MAX_TRANSMISSION_BOUNCES {
                         break;
                     }
                     transmission_bounces = transmission_bounces + 1u;
@@ -1616,12 +1658,16 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 -eta_diel * wo + (eta_diel * cos_oh - cos_t) * h_oriented,
                             );
                             let ndotl_t = -dot(n, wi);
-                            if ndotl_t <= 1.0e-4 {
+                            if ndotl_t <= select(1.0e-4, 0.0, REFERENCE) {
                                 break;
                             }
                             let weight = g1_smith_ggx(ndotl_t, alpha);
                             throughput = throughput * clamp(weight, 0.0, 1.0);
                             if front_face {
+                                if REFERENCE && med_depth >= 4u {
+                                    invalid_reference = true;
+                                    break;
+                                }
                                 if med_depth < 4u {
                                     med_stack[med_depth] = medium_absorption_coeff(
                                         mat.attenuation_color,
@@ -1640,7 +1686,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 let xi = rand01(&rng);
                 if xi < p_spec_opaque {
-                    if glossy_bounces >= MAX_GLOSSY_BOUNCES {
+                    if !REFERENCE && glossy_bounces >= MAX_GLOSSY_BOUNCES {
                         break;
                     }
                     glossy_bounces = glossy_bounces + 1u;
@@ -1648,14 +1694,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let h = sample_ggx_vndf(n, wo, alpha, rand01(&rng), rand01(&rng));
                     let wi = reflect(-wo, h);
                     let ndotl = dot(n, wi);
-                    if ndotl <= 1.0e-4 {
+                    if ndotl <= select(1.0e-4, 0.0, REFERENCE) {
                         break;
                     }
                     let vdoth = max(dot(wo, h), 1.0e-4);
                     let f_h = fresnel_schlick(vdoth, f0);
                     // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
                     let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec_opaque, 1.0e-4);
-                    throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
+                    throughput = throughput * select(clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0)), weight, REFERENCE);
                     ray_origin = hit_pos + geom_n * ray_eps;
                     let wi_dir = normalize(wi);
                     ray_dir = wi_dir;
@@ -1670,14 +1716,14 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     prev_bsdf_pdf = pdf_r;
                 } else {
-                    if diffuse_bounces >= MAX_DIFFUSE_BOUNCES {
+                    if !REFERENCE && diffuse_bounces >= MAX_DIFFUSE_BOUNCES {
                         break;
                     }
                     diffuse_bounces = diffuse_bounces + 1u;
                     // Lambertian diffuse GI bounce
                     let wi = sample_cosine_hemisphere(n, rand01(&rng), rand01(&rng));
                     let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic);
-                    throughput = throughput * (base_color * kd / max(1.0 - p_spec_opaque, 0.05));
+                    throughput = throughput * (base_color * kd / max(1.0 - p_spec_opaque, select(0.05, 0.0, REFERENCE)));
                     ray_origin = hit_pos + geom_n * ray_eps;
                     ray_dir = wi;
                     prev_is_delta = false;
@@ -1694,7 +1740,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             // Unbiased Russian roulette termination once past the first opaque scatter.
-            if bounce >= 3u || (diffuse_bounces + glossy_bounces) >= 1u {
+            if bounce >= 3u || (!REFERENCE && (diffuse_bounces + glossy_bounces) >= 1u) {
                 let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.08, 0.90);
                 if rand01(&rng) > survive {
                     break;
@@ -1704,7 +1750,11 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         // Clamp extreme fireflies on primary radiance
-        radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(20.0));
+        if !REFERENCE {
+            radiance = clamp(radiance, vec3<f32>(0.0), vec3<f32>(20.0));
+        } else if any(radiance < vec3<f32>(0.0)) || any(bitcast<vec3<u32>>(abs(radiance)) >= vec3<u32>(0x7f800000u)) {
+            invalid_reference = true;
+        }
         let sample_lum = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
         lum_sq_sum = lum_sq_sum + sample_lum * sample_lum;
         radiance_sum = radiance_sum + radiance;
@@ -1723,7 +1773,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let fresh_frame = pt.batch_info.w != 0u || sample_idx == 0u;
+    let fresh_frame = (!REFERENCE && pt.batch_info.w != 0u) || sample_idx == 0u;
     var accumulated: vec4<f32>;
     if fresh_frame {
         accumulated = vec4<f32>(
@@ -1732,6 +1782,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
     } else {
         let prev = textureLoad(accum_in, coord, 0);
+        if REFERENCE && prev.a < 0.0 { invalid_reference = true; }
         let total = f32(sample_idx + batch_spp);
         let prev_n = f32(sample_idx);
         accumulated = vec4<f32>(
@@ -1759,6 +1810,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    if REFERENCE && invalid_reference { accumulated.a = -1.0; }
     textureStore(accum_out, coord, accumulated);
     textureStore(guide_out, coord, out_guide);
     textureStore(albedo_out, coord, vec4<f32>(out_albedo, out_surface_id));
