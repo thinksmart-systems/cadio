@@ -2235,6 +2235,57 @@ raise SystemExit(1)
         unrun_case = next(c for c in partial_sliced["failed_cases"] if c["id"] == "se_neg_02")
         self.assertTrue(any("auth_failed:" in e for e in unrun_case["errors"]))
 
+        # 3c. Pass-on-attempt-1 + auth_failed-on-attempt-2 (--trials >= 2) MUST unconditionally
+        #     fail the slice/scorecard while retaining completed trial metrics!
+        c3_task = next(t for t in scorecard_mod.EVAL_CATALOG if t["id"] == "c3-agent-bench-new-part")
+        pass_then_auth_bench = {
+            "ok": True,
+            "returncode": 1,
+            "budget_exhausted": False,
+            "auth_failed": True,
+            "auth_failure_reason": "HTTP Error 401: Unauthorized (stream_error:authentication)",
+            "cost_usd": 0.08,
+            "latency_ms": 300,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": "new_part_01",
+                        "group": "new_part",
+                        "split": "dev",
+                        "expect_refusal": False,
+                        "trials": [
+                            {
+                                "status": "passed",
+                                "passed": True,
+                                "timed_out": False,
+                                "turns": 3,
+                                "tokens": 600,
+                                "checks": {"volume": True},
+                                "error": None,
+                            },
+                            {
+                                "status": "auth_failed",
+                                "auth_failed": True,
+                                "passed": False,
+                                "timed_out": False,
+                                "turns": 1,
+                                "tokens": 0,
+                                "checks": {},
+                                "error": "HTTP Error 401: Unauthorized (stream_error:authentication)",
+                            },
+                        ],
+                    }
+                ],
+            },
+        }
+        pta_sliced = runner._slice_agent_bench(c3_task, pass_then_auth_bench)
+        self.assertEqual(pta_sliced["status"], "fail")
+        self.assertTrue(pta_sliced["failure_reason"].startswith("auth_failed:"))
+        self.assertEqual(pta_sliced["tool_steps"], 4)
+        self.assertEqual(pta_sliced["input_tokens"], 600)
+        self.assertEqual(pta_sliced["hard_redlines"], [])
+
         # 4. Contrast: HTTP 429 (non-auth) keeps running and does NOT set auth_failed.
         out_429 = self.root / "eval-live-429.json"
         calls_429 = {"n": 0}
