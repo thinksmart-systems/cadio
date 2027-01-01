@@ -669,3 +669,89 @@ fn check_trimmed_cap(smooth_tip: bool) {
         );
     }
 }
+
+#[test]
+fn a_trim_on_one_pyramid_facet_keeps_its_normal_and_area() {
+    use cadio_model::{BodyKind, Coedge, CurveDef, CurveRef, Edge, Point3, Vertex};
+    let p = Point3::new;
+    let pole = p(0., 0., 2.);
+    let rim = [
+        p(2., 0., 0.),
+        p(0., 2., 0.),
+        p(-2., 0., 0.),
+        p(0., -2., 0.),
+        p(2., 0., 0.),
+    ];
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        rim.into_iter().map(|v| vec![v, pole]).collect(),
+        vec![vec![1.; 2]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 1., 1.],
+    )
+    .expect("closed pyramid");
+    // This cut lies wholly on x + y + z = 2 and does not reach the pole.
+    let points = [p(0.1, 0.9, 1.), p(0.9, 0.1, 1.), p(0.9, 0.9, 0.2)];
+    let id = EntityId::new;
+    let tolerance = Tolerance::default();
+    let mut body = Body {
+        id: id(1),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        tolerance,
+        shells: vec![Shell::new(vec![Face {
+            id: id(2),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(Vec::new())],
+            domain: None,
+            tolerance,
+        }])],
+        surfaces: vec![SurfaceDef::Nurbs(Box::new(patch))],
+        vertices: vec![],
+        edges: vec![],
+        curves: vec![],
+    };
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let vertex = |k: usize| id(3 + k as u64);
+        let edge = id(6 + i as u64);
+        body.vertices.push(Vertex {
+            id: vertex(i),
+            point: points[i],
+            tolerance,
+        });
+        body.curves.push(CurveDef::line(points[i], points[j]));
+        body.edges.push(Edge {
+            id: edge,
+            curve: CurveRef(i),
+            vertices: [vertex(i), vertex(j)],
+            tolerance,
+        });
+        body.shells[0].faces[0].loops[0].coedges.push(Coedge {
+            edge,
+            sense: Sense::Forward,
+            pcurve: None,
+        });
+    }
+    for sense in [Sense::Forward, Sense::Reversed] {
+        if sense == Sense::Reversed {
+            let face = &mut body.shells[0].faces[0];
+            face.sense = sense;
+            let edges = &mut face.loops[0].coedges;
+            edges.reverse();
+            for edge in edges {
+                edge.sense = sense;
+            }
+        }
+        let mesh = tessellate(&body, tolerance).expect("trimmed facet");
+        let mut area = 0.;
+        for t in mesh {
+            let n = (t.b - t.a).cross(t.c - t.a) * sense.sign();
+            assert!(n.x > 0. && n.y > 0. && n.z > 0., "folded facet {n:?}");
+            area += n.length() / 2.;
+        }
+        assert!((area - 0.32 * 3f64.sqrt()).abs() < 1e-9, "area {area}");
+    }
+}

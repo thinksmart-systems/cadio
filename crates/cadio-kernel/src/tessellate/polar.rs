@@ -45,15 +45,22 @@ pub(super) fn trimmed_disk(
                 evaluate(surface, u, v).0
             })
     };
-    Some(
-        corners
-            .into_iter()
-            .map(|t| {
-                let [a, b, c] = t.map(lift);
-                Triangle { a, b, c }
-            })
-            .collect(),
-    )
+    corners
+        .into_iter()
+        .map(|t| {
+            let [a, b, c] = t.map(lift);
+            // Straight chords in the disk need not stay straight on the
+            // surface. Reusing the exact boundary can then fold a strip.
+            // Check the lifted facet against the surface at its disk
+            // centroid and leave the whole trim to UV if it turns over.
+            let mean = |values: [f64; 3]| values.iter().sum::<f64>() / 3.;
+            let (u, v) = chart.uv((mean(t.map(|p| p.x)), mean(t.map(|p| p.y))));
+            let (_, du, dv) = evaluate(surface, u, v);
+            let triangle = Triangle { a, b, c };
+            let facing = triangle.area_vector().dot(du.cross(dv)) * sense.sign();
+            (facing > 0.).then_some(triangle)
+        })
+        .collect()
 }
 
 /// The cached outer rim constrains only the first strip. Interior rows
