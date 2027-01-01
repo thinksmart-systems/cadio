@@ -345,16 +345,18 @@ impl Session {
     /// Zero-copy shared scene snapshot: unchanged static entities reuse their `Arc<SceneEntity>`
     /// across motion frames without cloning tens of thousands of face rings.
     pub fn scene_shared(&self) -> Arc<Vec<Arc<SceneEntity>>> {
-        self.ensure_cached_scene().0
+        self.scene_with_rt_shared().0
     }
 
     /// Two-level per-definition instanced Studio RT scene snapshot sharing unique `Arc<Body>`
     /// display definitions across placed occurrences for sub-millisecond TLAS updates.
     pub fn rt_scene_shared(&self) -> Arc<RtScene> {
-        self.ensure_cached_scene().1
+        self.scene_with_rt_shared().1
     }
 
-    fn ensure_cached_scene(&self) -> (Arc<Vec<Arc<SceneEntity>>>, Arc<RtScene>) {
+    /// The ID pass and the tracer must use the same visible occurrences and transforms.
+    /// Freeze both views of the scene under a single cache lookup.
+    pub(crate) fn scene_with_rt_shared(&self) -> (Arc<Vec<Arc<SceneEntity>>>, Arc<RtScene>) {
         let _guard = crate::trace::Guard::new(crate::trace::start(), "scene");
         let key = self.scene_key();
         let mut cache = self.scene_cache.borrow_mut();

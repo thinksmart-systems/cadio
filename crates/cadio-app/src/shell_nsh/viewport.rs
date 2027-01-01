@@ -35,6 +35,7 @@ mod direct_callout;
 pub(in crate::shell_nsh) mod direct_gizmo;
 pub(super) mod glint_trace;
 pub(in crate::shell_nsh) mod joint_gizmo;
+mod mailbox;
 mod pin;
 mod studio_rt;
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +49,7 @@ use diagnostics::{
     software_viewport_image, source_tint, viewport_status_caption,
 };
 pub(super) use diagnostics::{displayed_scene, displayed_scene_shared};
+use mailbox::Mailbox;
 
 struct Geometry {
     key: u64,
@@ -68,6 +70,7 @@ impl Geometry {
 #[derive(Clone, PartialEq)]
 struct CameraView {
     tab: u64,
+    document: u64,
     scene: u64,
     review: u64,
     previews: [u64; 4],
@@ -122,6 +125,7 @@ impl Snapshot {
                 s.geometry.key == key
                     && s.geometry.reference == reference
                     && s.view.tab == tab
+                    && s.view.document == wb.document_generation()
                     && s.view.review == review.generation
                     && s.view.previews == previews
             })
@@ -147,6 +151,7 @@ impl Snapshot {
             });
         let view = CameraView {
             tab,
+            document: wb.document_generation(),
             scene: key,
             review: review.generation,
             previews,
@@ -355,14 +360,6 @@ struct PickRequest {
     pin: bool,
 }
 
-struct Mailbox {
-    snapshot: Arc<Snapshot>,
-    clicks: Vec<PickRequest>,
-    hover: Option<PickRequest>,
-    serial: u64,
-    interacting: bool,
-}
-
 type SharedFrame = Arc<Mutex<Mailbox>>;
 
 struct CachedMesh {
@@ -397,6 +394,10 @@ impl GpuRenderer for ModelRenderer {
         self.mesh = None;
         self.last_paint = None;
         self.last_materials_rev = None;
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate();
         self.studio_rt.prepare(cx);
     }
 
@@ -417,11 +418,18 @@ impl ModelRenderer {
         .entered();
         crate::trace::frame_gap();
         let _encode = crate::trace::Guard::new(crate::trace::start(), "native viewport encode");
-        let (snapshot, requests, interacting) = {
+        let (snapshot, requests, interacting, submission) = {
             let mut mailbox = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let submission =
+                mailbox.begin_frame([frame.width(), frame.height(), frame.scale().to_bits()]);
             let mut requests = std::mem::take(&mut mailbox.clicks);
             requests.extend(mailbox.hover.take());
-            (mailbox.snapshot.clone(), requests, mailbox.interacting)
+            (
+                mailbox.snapshot.clone(),
+                requests,
+                mailbox.interacting,
+                submission,
+            )
         };
         let (width, height) = (frame.width(), frame.height());
         let renderer = self.renderer.get_or_insert_with(|| {
@@ -446,6 +454,17 @@ impl ModelRenderer {
         let Some(matrix) = camera.view_projection(vp) else {
             return;
         };
+        for (request, source) in requests {
+            if let Some(event) = pin::resolve_pick(
+                renderer,
+                &mut self.mesh,
+                request,
+                &source,
+                snapshot.view.filter,
+            ) {
+                frame.emit("pick", event);
+            }
+        }
         let geometry = &snapshot.geometry;
         let paint_key = (
             snapshot.paint_revision,
@@ -589,46 +608,27 @@ impl ModelRenderer {
                 || json!({"path":"raster","state":glint_trace::pose(&snapshot)}),
             );
         }
-        if !requests.is_empty()
-            && self
-                .mesh
-                .as_ref()
-                .is_none_or(|m| !Arc::ptr_eq(&m.geometry, geometry))
-        {
-            let lod = MeshLodKey::from(camera, vp);
-            let density = gpu::Renderer::density_shared(&geometry.scene, camera, vp);
-            let edges = gpu::Renderer::edge_density_shared(&geometry.scene, camera, vp);
-            self.mesh = Some(CachedMesh {
-                geometry: geometry.clone(),
-                lod,
-                density,
-                edges,
-                mesh: renderer.upload_studio_shared(
-                    &geometry.scene,
-                    camera,
-                    vp,
-                    geometry.reference,
-                ),
-            });
+        if snapshot.render_mode == RenderMode::StudioRt {
+            let encoded = if presented_rt {
+                self.studio_rt.encoded_snapshot().cloned()
+            } else {
+                Some(snapshot.clone())
+            };
+            if let Some(encoded) = encoded {
+                let mailbox = Arc::downgrade(&self.shared);
+                frame.on_gpu_done(move || {
+                    if let Some(shared) = mailbox.upgrade() {
+                        shared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .complete(submission, encoded);
+                    }
+                });
+            }
         }
-        let Some(cached) = self.mesh.as_ref() else {
-            return;
-        };
-        let mesh = &cached.mesh;
         if self.first {
             frame.emit("ready", json!({"width":width,"height":height,"entities":geometry.ids.len(),"format":format!("{format:?}")}));
             self.first = false;
-        }
-        if !requests.is_empty() {
-            renderer.set_section_plane(snapshot.view.plane);
-        }
-        for request in requests.into_iter().filter(|r| r.epoch == snapshot.epoch) {
-            let pixel = pick_pixel(request.point, snapshot.view.bounds, [width, height]);
-            let hit = pixel
-                .filter(|_| snapshot.view.filter.allows(PickKind::Face))
-                .and_then(|[x, y]| renderer.pick_entity(mesh, matrix, x, y))
-                .map(|hit| (hit.entity_id.to_string(), hit.face_index));
-            frame.emit("pick", json!({"request":request,"hit":hit}));
         }
     }
 }
@@ -690,24 +690,10 @@ impl Interaction {
             );
             return;
         }
-        {
-            let mut m = self.frame.lock().unwrap_or_else(|e| e.into_inner());
-            m.serial = m.serial.wrapping_add(1);
-            let r = PickRequest {
-                point,
-                click,
-                additive: shift && !pin_mode,
-                pin: pin_mode && click,
-                epoch: m.snapshot.epoch,
-                serial: m.serial,
-            };
-            if click {
-                m.hover = None;
-                m.clicks.push(r);
-            } else {
-                m.hover = Some(r);
-            }
-        }
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue_pick(point, click, shift, pin_mode);
         self.wake.update(|n| *n = n.wrapping_add(1));
     }
 
@@ -756,16 +742,17 @@ impl Interaction {
         else {
             return;
         };
-        let (view, geometry) = {
+        let view = {
             let m = self.frame.lock().unwrap_or_else(|e| e.into_inner());
-            if m.snapshot.epoch != request.epoch || (!request.click && request.serial != m.serial) {
+            if m.pick_epoch != request.epoch || (!request.click && request.serial != m.serial) {
                 return;
             }
-            (m.snapshot.view.clone(), m.snapshot.geometry.clone())
+            m.snapshot.view.clone()
         };
         let hit = serde_json::from_value::<Option<(String, u32)>>(event.data["hit"].clone())
             .unwrap_or_default();
-        pin::dispatch_pick_result(&self.state, self.changed, request, &view, &geometry, hit);
+        let edge = serde_json::from_value(event.data["edge"].clone()).unwrap_or_default();
+        pin::dispatch_pick_result(&self.state, self.changed, request, &view, edge, hit);
     }
 }
 
@@ -811,13 +798,7 @@ pub(super) fn viewport(
         let wb = state.borrow();
         Snapshot::new(&wb, [0.; 2], None)
     };
-    let frame = Arc::new(Mutex::new(Mailbox {
-        snapshot: Arc::new(first),
-        clicks: vec![],
-        hover: None,
-        serial: 0,
-        interacting: false,
-    }));
+    let frame = Arc::new(Mutex::new(Mailbox::new(Arc::new(first))));
     let source = renderer_source({
         let frame = frame.clone();
         let device_opened = device_opened.clone();
@@ -911,7 +892,10 @@ pub(super) fn viewport(
             || !Arc::ptr_eq(&next.geometry, &old.geometry)
         {
             glint_trace::event("snapshot", || glint_trace::pose(&next));
-            old_frame.lock().unwrap_or_else(|e| e.into_inner()).snapshot = Arc::new(next);
+            old_frame
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .publish(Arc::new(next));
         }
         revision
     });

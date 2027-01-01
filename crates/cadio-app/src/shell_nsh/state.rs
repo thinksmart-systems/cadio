@@ -278,6 +278,10 @@ impl Workbench {
         self.tabs[self.active].id
     }
 
+    pub(super) fn document_generation(&self) -> u64 {
+        self.tabs[self.active].document_generation
+    }
+
     pub(super) fn review(&self) -> &super::review::ReviewPanel {
         &self.tabs[self.active].review
     }
@@ -1461,15 +1465,7 @@ impl Workbench {
                     | "select.box"
             )
         {
-            if matches!(id, "select.face" | "select.at") {
-                self.typed_pick(policy)?;
-            }
-            if !self.session().view().selection().picks().is_empty() {
-                self.focus_create = false;
-            }
-            self.sync_gizmo_selection();
-            self.sync_typed_selection(policy)?;
-            self.sync_task_slot();
+            self.finish_selection(matches!(id, "select.face" | "select.at"), policy)?;
         }
         result
     }

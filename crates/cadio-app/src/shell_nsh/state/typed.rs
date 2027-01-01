@@ -287,7 +287,40 @@ impl Workbench {
         self.task_generation = self.task_generation.wrapping_add(1);
         Ok(())
     }
-    pub(super) fn typed_pick(&mut self, policy: Option<&Policy>) -> Result<(), CommandError> {
+    /// Keep edge identity from the GPU frame's companion edge query. Re-running select.at
+    /// here could pick a different occurrence from an already advanced camera or assembly.
+    pub(in crate::shell_nsh) fn select_frame_edge(
+        &mut self,
+        pick: cadio_viewer::Pick,
+        click: Option<bool>,
+    ) -> Result<(), CommandError> {
+        let selection = self.session_mut().view_mut().selection_mut();
+        selection.hover(Some(pick));
+        if let Some(additive) = click {
+            selection.click(additive);
+            self.finish_selection(true, sdk_agent::active_sdk_policy().as_deref())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_selection(
+        &mut self,
+        pointer: bool,
+        policy: Option<&Policy>,
+    ) -> Result<(), CommandError> {
+        if pointer {
+            self.typed_pick(policy)?;
+        }
+        if !self.session().view().selection().picks().is_empty() {
+            self.focus_create = false;
+        }
+        self.sync_gizmo_selection();
+        self.sync_typed_selection(policy)?;
+        self.sync_task_slot();
+        Ok(())
+    }
+
+    fn typed_pick(&mut self, policy: Option<&Policy>) -> Result<(), CommandError> {
         let Some(w) = self.typed.mate_wizard.as_ref() else {
             return Ok(());
         };

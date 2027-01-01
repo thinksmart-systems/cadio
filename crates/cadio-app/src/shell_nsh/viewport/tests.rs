@@ -199,3 +199,140 @@ fn gpu_fallback_distinguishes_missing_device_from_active_compile_and_ready_super
         "Studio RT · 16/64 spp"
     );
 }
+
+#[test]
+fn glint_picks_retain_the_completed_pose_through_delays_and_reject_incompatible_frames() {
+    let mut wb = Workbench::new();
+    wb.call("doc.create_body", json!({})).unwrap();
+    wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
+    let size = [800., 600.];
+    let grid = [1600, 1200, 2f32.to_bits()];
+    let a = Arc::new(Snapshot::new(&wb, size, None));
+    let mut mailbox = Mailbox::new(a.clone());
+    let first = mailbox.begin_frame(grid);
+    mailbox.complete(first, a.clone());
+
+    wb.call("view.orbit", json!({"yaw":0.4,"pitch":0.2}))
+        .unwrap();
+    let b = Arc::new(Snapshot::new(&wb, size, Some(&a)));
+    mailbox.publish(b.clone());
+    let delayed = mailbox.begin_frame(grid);
+    let redraw = mailbox.begin_frame(grid);
+    // Re-encoding the old texture while B is pending must not label it with B's camera.
+    mailbox.complete(redraw, a.clone());
+    let picked = mailbox.pick_source().unwrap();
+    assert_eq!(picked.view.camera, a.view.camera);
+    assert_ne!(picked.view.camera, b.view.camera);
+    let latest = mailbox.begin_frame(grid);
+    mailbox.complete(latest, b.clone());
+    mailbox.complete(delayed, a.clone());
+    assert!(Arc::ptr_eq(&mailbox.pick_source().unwrap(), &b));
+
+    let old_size = mailbox.begin_frame(grid);
+    let resized = mailbox.begin_frame([800, 600, 1f32.to_bits()]);
+    mailbox.complete(old_size, b.clone());
+    assert!(mailbox.pick_source().is_none());
+    wb.call("doc.create_body", json!({})).unwrap();
+    let edited = Arc::new(Snapshot::new(&wb, size, Some(&b)));
+    mailbox.publish(edited);
+    mailbox.complete(resized, b);
+    assert!(mailbox.pick_source().is_none());
+}
+
+#[test]
+fn glint_pending_placement_picks_the_old_occurrence_until_the_next_completion() {
+    let Some(mut renderer) = gpu::Renderer::new(640, 480) else {
+        eprintln!("GPU ID pass unavailable");
+        return;
+    };
+    let mut wb = Workbench::new();
+    wb.resize_viewport(320., 240.);
+    wb.call(
+        "doc.create_body",
+        json!({"width":8., "height":8., "above":4., "below":4.}),
+    )
+    .unwrap();
+    for x in [-16., 16.] {
+        wb.call(
+            "doc.occurrence",
+            json!({"definition":"f1","x":x,"y":0.,"z":0.}),
+        )
+        .unwrap();
+    }
+    wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
+    let camera = wb.session_mut().view_mut().camera_mut();
+    *camera = CameraState::new(cadio_viewer::Vec3::ZERO, 80.);
+    camera.set_named_view(cadio_viewer::NamedView::Front);
+    let size = [320., 240.];
+    let grid = [640, 480, 2f32.to_bits()];
+    let a = Arc::new(Snapshot::new(&wb, size, None));
+    let item = a
+        .geometry
+        .scene
+        .iter()
+        .find(|e| e.id.as_str() == "f2")
+        .unwrap();
+    let pt = a
+        .view
+        .camera
+        .project(item.bounds().unwrap().center(), Viewport::new(320., 240.))
+        .unwrap()
+        .screen;
+    let mut mailbox = Mailbox::new(a.clone());
+    let first = mailbox.begin_frame(grid);
+    mailbox.complete(first, a.clone());
+    wb.call("doc.place", json!({"id":"f2","x":-32.,"y":0.,"z":0.}))
+        .unwrap();
+    let b = Arc::new(Snapshot::new(&wb, size, Some(&a)));
+    assert_ne!(a.rt_scene_rev, b.rt_scene_rev);
+    assert_eq!(a.rt_material_rev, b.rt_material_rev);
+    mailbox.publish(b.clone());
+    let second = mailbox.begin_frame(grid);
+    mailbox.queue_pick([pt.x, pt.y], true, false, false);
+    mailbox.complete(second, b);
+    let (request, queued) = mailbox.clicks.pop().unwrap();
+    let mut mesh = None;
+    let mut hit = |source: &Snapshot| {
+        pin::resolve_pick(&mut renderer, &mut mesh, request, source, PickFilter::Faces).unwrap()["hit"].clone()
+    };
+    assert_eq!(hit(&queued)[0], "f2");
+    assert_eq!(hit(&queued)[0], "f2");
+    assert_eq!(hit(&mailbox.pick_source().unwrap()), Value::Null);
+    assert_eq!(renderer.pick_passes(), 2);
+}
+
+#[test]
+fn glint_same_name_packs_are_revisioned_per_registration_and_tab() {
+    let mut wb = Workbench::new();
+    let register = |wb: &mut Workbench, metallic| {
+        let pack = gpu::PbrTexturePack {
+            name: "finish".into(),
+            source_dir: None,
+            albedo_mips: vec![],
+            normal_mips: vec![],
+            mra_mips: vec![],
+            base_tint: [1.; 3],
+            roughness_scale: 1.,
+            metallic,
+            tile_mm: 1.,
+            normal_strength: 1.,
+            ao_strength: 1.,
+            flip_normal_y: false,
+        };
+        wb.session_mut()
+            .view_mut()
+            .register_pbr_pack(pack.name.clone(), Arc::new(pack));
+    };
+    register(&mut wb, 0.);
+    let a = Snapshot::new(&wb, [800., 600.], None);
+    wb.add_tab(crate::session::Session::new());
+    register(&mut wb, 1.);
+    let b = Snapshot::new(&wb, [800., 600.], Some(&a));
+    assert_eq!(b.pbr_packs["finish"].pack.metallic, 1.);
+    assert_ne!(a.rt_material_rev, b.rt_material_rev);
+    register(&mut wb, 0.5);
+    let reloaded = Snapshot::new(&wb, [800., 600.], Some(&b));
+    assert_eq!(reloaded.pbr_packs["finish"].pack.metallic, 0.5);
+    assert_ne!(b.rt_material_rev, reloaded.rt_material_rev);
+    assert!(Arc::ptr_eq(&b.geometry, &reloaded.geometry));
+}

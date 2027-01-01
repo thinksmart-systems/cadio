@@ -585,6 +585,7 @@ impl StudioPathTracer {
                 &data,
                 self.cumulative_blas_builds,
                 self.cumulative_tlas_updates,
+                self.hw_scene.as_ref(),
             ) {
                 self.cumulative_blas_builds = hw.blas_build_count();
                 self.cumulative_tlas_updates = hw.tlas_update_count();

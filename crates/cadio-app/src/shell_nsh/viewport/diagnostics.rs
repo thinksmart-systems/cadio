@@ -578,7 +578,7 @@ pub(super) fn displayed_scene_with_rt(
         && wb.task_preview_scene().is_none()
         && wb.sweep_scene().is_none()
     {
-        return (wb.session().scene_shared(), wb.session().rt_scene_shared());
+        return wb.session().scene_with_rt_shared();
     }
     let shared = displayed_scene_shared(wb);
     let rt_scene = Arc::new(crate::gpu::pathtrace_instancing::RtScene::from_flat_shared(

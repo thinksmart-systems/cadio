@@ -19,11 +19,13 @@ use super::pathtrace_instancing::{
     resolve_scene_materials, rigid_cur_to_prev, transform_aabb,
 };
 use crate::session::CaptureStyle;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt as _;
 
 struct BlasDefinition {
     blas: Option<wgpu::Blas>,
+    vertices_digest: [u8; 32],
     tri_offset: u32,
     tri_count: u32,
     local_min: [f32; 3],
@@ -58,7 +60,8 @@ pub struct HardwareScene {
 }
 
 impl HardwareScene {
-    /// Build 1 BLAS per unique non-empty definition and a multi-instance TLAS in one submission.
+    /// Build missing BLASes and the new TLAS in one submission. The triangle metadata
+    /// can move within the packed buffers even when a local BLAS remains unchanged.
     /// Returns `None` for an empty scene or if driver validation rejects the build.
     pub fn build(
         device: &wgpu::Device,
@@ -66,6 +69,7 @@ impl HardwareScene {
         data: &InstancedSceneData,
         prior_blas_builds: u64,
         prior_tlas_updates: u64,
+        previous: Option<&Self>,
     ) -> Option<Self> {
         if data.instances.is_empty() || data.unique_triangle_count == 0 || data.vertices.is_empty()
         {
@@ -119,14 +123,35 @@ impl HardwareScene {
         let mut unique_blas_count = 0usize;
 
         for (slot, def) in data.definitions.iter().enumerate() {
-            if def.tri_count == 0 {
-                definitions.push(BlasDefinition {
-                    blas: None,
-                    tri_offset: def.tri_offset,
-                    tri_count: 0,
-                    local_min: def.local_min,
-                    local_max: def.local_max,
-                });
+            // Definition IDs survive rigid motion. Check the ordered local vertices too:
+            // a different tessellation of that same definition invalidates primitive indices.
+            let first = def.tri_offset as usize * 3;
+            let end = first + def.tri_count as usize * 3;
+            let vertices_digest: [u8; 32] = Sha256::digest(bytemuck::cast_slice::<_, u8>(
+                data.vertices.get(first..end)?,
+            ))
+            .into();
+            let cached = previous.and_then(|old| {
+                let prior = old
+                    .definitions
+                    .get(*old.def_id_to_slot.get(&def.definition_id)?)?;
+                if prior.vertices_digest == vertices_digest {
+                    prior.blas.clone()
+                } else {
+                    None
+                }
+            });
+            let mut entry = BlasDefinition {
+                blas: cached,
+                vertices_digest,
+                tri_offset: def.tri_offset,
+                tri_count: def.tri_count,
+                local_min: def.local_min,
+                local_max: def.local_max,
+            };
+            unique_blas_count += usize::from(def.tri_count > 0);
+            if entry.blas.is_some() || def.tri_count == 0 {
+                definitions.push(entry);
                 continue;
             }
             let vertex_count = def.tri_count.checked_mul(3)?;
@@ -147,15 +172,9 @@ impl HardwareScene {
                     descriptors: vec![size_desc.clone()],
                 },
             );
-            unique_blas_count += 1;
             size_descs.push((slot, size_desc));
-            definitions.push(BlasDefinition {
-                blas: Some(blas),
-                tri_offset: def.tri_offset,
-                tri_count: def.tri_count,
-                local_min: def.local_min,
-                local_max: def.local_max,
-            });
+            entry.blas = Some(blas);
+            definitions.push(entry);
         }
 
         let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
@@ -217,6 +236,7 @@ impl HardwareScene {
             return None;
         }
 
+        let built = blas_entries.len() as u64;
         let mut prev_transforms = BTreeMap::new();
         for (entity_id, &transform) in data
             .instance_entity_ids
@@ -248,7 +268,7 @@ impl HardwareScene {
             total_instanced_triangle_count: data.total_instanced_triangle_count,
             has_transmissive: data.has_transmissive,
             unique_blas_count,
-            blas_build_count: prior_blas_builds.saturating_add(unique_blas_count as u64),
+            blas_build_count: prior_blas_builds.saturating_add(built),
             tlas_update_count: prior_tlas_updates.saturating_add(1),
         })
     }
