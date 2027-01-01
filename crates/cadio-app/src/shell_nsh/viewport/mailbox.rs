@@ -73,10 +73,10 @@ impl Mailbox {
         }
     }
 
-    pub fn queue_pick(&mut self, point: [f32; 2], click: bool, shift: bool, pin: bool) {
+    pub fn queue_pick(&mut self, point: [f32; 2], click: bool, shift: bool, pin: bool) -> bool {
         self.serial = self.serial.wrapping_add(1);
         let Some(source) = self.pick_source() else {
-            return;
+            return false;
         };
         let request = PickRequest {
             point,
@@ -92,6 +92,7 @@ impl Mailbox {
         } else {
             self.hover = Some((request, source));
         }
+        true
     }
 
     pub fn pick_source(&self) -> Option<Arc<Snapshot>> {

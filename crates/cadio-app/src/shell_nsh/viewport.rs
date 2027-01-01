@@ -690,10 +690,17 @@ impl Interaction {
             );
             return;
         }
-        self.frame
+        let queued = self
+            .frame
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .queue_pick(point, click, shift, pin_mode);
+        if !queued && click && pin_mode {
+            self.state
+                .borrow_mut()
+                .refuse_pin_at(point, crate::agent::PinRefusal::GpuPickerUnavailable);
+            self.changed.update(|n| *n = n.wrapping_add(1));
+        }
         self.wake.update(|n| *n = n.wrapping_add(1));
     }
 

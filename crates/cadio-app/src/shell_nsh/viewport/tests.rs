@@ -239,6 +239,38 @@ fn glint_picks_retain_the_completed_pose_through_delays_and_reject_incompatible_
     assert!(mailbox.pick_source().is_none());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn glint_pin_before_first_compatible_frame_refuses_and_clears_previous_target() {
+    use crate::agent::PinRefusal::GpuPickerUnavailable;
+    let rt = nsh_core::element::Runtime::default();
+    let _guard = rt.enter();
+    let _root = nsh_core::element::create_root(|| {
+        let mut wb = Workbench::new();
+        wb.call("doc.create_body", json!({})).unwrap();
+        wb.set_pin_mode(true);
+        wb.apply_gpu_pin_result([4., 4.], Some(("f1".into(), 0)))
+            .unwrap();
+        wb.call("view.render_mode", json!({"mode":"rt"})).unwrap();
+        let snapshot = Arc::new(Snapshot::new(&wb, [800., 600.], None));
+        let input = Interaction {
+            state: Rc::new(RefCell::new(wb)),
+            frame: Arc::new(Mutex::new(Mailbox::new(snapshot))),
+            changed: signal(0),
+            wake: signal(0),
+            ready: signal(true),
+            fallback: signal(false),
+            rt_spp: signal(None),
+        };
+        input.pick([1., 1.], false, false, false);
+        assert!(input.state.borrow().active_pin_target().is_some());
+        input.pick([1., 1.], true, false, false);
+        let wb = input.state.borrow();
+        assert_eq!(wb.last_pin_refusal(), Some(&GpuPickerUnavailable));
+        assert!(wb.active_pin_target().is_none());
+    });
+}
+
 #[test]
 fn glint_pending_placement_picks_the_old_occurrence_until_the_next_completion() {
     let Some(mut renderer) = gpu::Renderer::new(640, 480) else {
@@ -288,7 +320,7 @@ fn glint_pending_placement_picks_the_old_occurrence_until_the_next_completion() 
     assert_eq!(a.rt_material_rev, b.rt_material_rev);
     mailbox.publish(b.clone());
     let second = mailbox.begin_frame(grid);
-    mailbox.queue_pick([pt.x, pt.y], true, false, false);
+    assert!(mailbox.queue_pick([pt.x, pt.y], true, false, false));
     mailbox.complete(second, b);
     let (request, queued) = mailbox.clicks.pop().unwrap();
     let mut mesh = None;
