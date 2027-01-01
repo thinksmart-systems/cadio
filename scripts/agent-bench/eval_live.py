@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,28 @@ ALLOWED_LIVE_TOOLS = {
     "observe.lint",
     "view.capture",
 }
+
+FATAL_AUTH_ERROR_RE = re.compile(
+    r"stream_error:(?:authentication|unauthenticated|forbidden|permission_denied)"
+    r"|\bhttp(?:\s+error)?\s*(?:401|403)\b"
+    r"|\bstatus(?:\s+code)?[:=\s]+(?:401|403)\b"
+    r"|\bauth_failed\b|\binvalid_grant\b|\binvalid_api_key\b",
+    re.IGNORECASE,
+)
+
+
+class FatalAuthError(RuntimeError):
+    """Raised on non-retryable authentication/authorization failures (401/403/stream_error:authentication)."""
+
+    def __init__(self, message: str, *, http_status: int | None = None) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+
+
+def is_fatal_auth_error(message: str, *, http_status: int | None = None) -> bool:
+    if http_status in (401, 403):
+        return True
+    return bool(message and FATAL_AUTH_ERROR_RE.search(message))
 
 
 def call_openai_chat(
@@ -105,7 +128,10 @@ def call_openai_chat(
         finally:
             exc.close()
         suffix = f" ({detail[:240]})" if detail else ""
-        raise RuntimeError(f"HTTP Error {exc.code}: {exc.reason}{suffix}") from None
+        msg = f"HTTP Error {exc.code}: {exc.reason}{suffix}"
+        if is_fatal_auth_error(msg, http_status=exc.code):
+            raise FatalAuthError(msg, http_status=exc.code) from None
+        raise RuntimeError(msg) from None
 
 
 def estimate_cost_usd(prompt_tokens: int, completion_tokens: int, usd_per_1k_in: float, usd_per_1k_out: float) -> float:
@@ -315,10 +341,19 @@ def run_live_trial(
             },
             spent_usd,
         )
+    except FatalAuthError as exc:
+        trial, cost = interrupted("auth_failed", str(exc))
+        trial["auth_failed"] = True
+        return trial, cost
     except (subprocess.TimeoutExpired, TimeoutError):
         return interrupted("timeout")
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        return interrupted("subprocess_error", str(exc))
+        err_str = str(exc)
+        if is_fatal_auth_error(err_str):
+            trial, cost = interrupted("auth_failed", err_str)
+            trial["auth_failed"] = True
+            return trial, cost
+        return interrupted("subprocess_error", err_str)
     finally:
         if client is not None:
             client.close()
@@ -386,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
     records: list[dict[str, Any]] = []
     cumulative_usd = 0.0
     budget_exhausted = False
+    auth_failed = False
+    auth_failure_reason: str | None = None
 
     for task in selected:
         for attempt in range(1, args.trials + 1):
@@ -407,7 +444,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             cumulative_usd += cost
             records.append(rec)
-        if budget_exhausted:
+            if rec.get("status") == "auth_failed" or rec.get("auth_failed") is True:
+                auth_failed = True
+                auth_failure_reason = str(rec.get("error") or "authentication failed")
+                break
+        if budget_exhausted or auth_failed:
             break
 
     report = scorer.score_trials(
@@ -423,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
             "max_budget_usd": args.max_budget_usd,
             "estimated_spend_usd": round(cumulative_usd, 4),
             "budget_exhausted": budget_exhausted,
+            "auth_failed": auth_failed,
+            "auth_failure_reason": auth_failure_reason,
         },
     )
     json_text = json.dumps(report, indent=2) + "\n"
@@ -433,8 +476,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.md_out:
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
         args.md_out.write_text(md_text, encoding="utf-8")
+    if auth_failed:
+        print(
+            f"Fatal authentication error; aborted remaining agent-bench tasks: {auth_failure_reason}",
+            file=sys.stderr,
+        )
     sys.stdout.write(md_text)
-    if report["overall"]["false_passes"] > 0:
+    if auth_failed or report["overall"]["false_passes"] > 0:
         return 1
     return 0
 

@@ -1760,11 +1760,15 @@ class NativeCadioEvalRunner:
             meta = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
             spend = _non_negative_number(meta.get("estimated_spend_usd"))
             budget_exhausted = bool(meta.get("budget_exhausted") is True)
+            auth_failed = bool(meta.get("auth_failed") is True)
+            auth_failure_reason = str(meta.get("auth_failure_reason") or "").strip() or None
             self._bench_cache = {
                 "ok": True,
                 "report": report,
                 "returncode": rc,
                 "budget_exhausted": budget_exhausted,
+                "auth_failed": auth_failed,
+                "auth_failure_reason": auth_failure_reason,
                 "cost_usd": spend,
                 "latency_ms": elapsed,
             }
@@ -1811,6 +1815,30 @@ class NativeCadioEvalRunner:
                 "failure_reason": f"zero agent-bench tasks matched slice for {tid}",
                 "cost_usd": charge,
                 "budget_exhausted": bool(bench.get("budget_exhausted")),
+            }
+
+        if bench.get("auth_failed"):
+            reason_detail = str(bench.get("auth_failure_reason") or "authentication failed").strip()
+            auth_reason = f"auth_failed: {reason_detail}"
+            return {
+                "status": "fail",
+                "hard_redlines": [],
+                "failure_reason": auth_reason,
+                "failed_cases": [
+                    {
+                        "id": item["id"],
+                        "bad_checks": [],
+                        "errors": [auth_reason],
+                        "has_non_error_failure": False,
+                    }
+                    for item in subset
+                ],
+                "tool_steps": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": charge,
+                "budget_exhausted": bool(bench.get("budget_exhausted")),
+                "latency_ms": bench.get("latency_ms", 0),
             }
 
         hard_redlines: list[str] = []
@@ -1869,6 +1897,7 @@ class NativeCadioEvalRunner:
                 checks = tr.get("checks") if isinstance(tr.get("checks"), dict) else {}
                 is_timed_out = tr.get("timed_out") is True or status == "timeout"
                 is_crash = status in ("subprocess_error", "setup_error")
+                is_auth_failed = status == "auth_failed" or tr.get("auth_failed") is True
 
                 if tr.get("false_pass") is True:
                     add_item_redline(default_geom_code)
@@ -1946,7 +1975,7 @@ class NativeCadioEvalRunner:
                     elif (
                         is_step_group
                         and tr.get("independent_readback_ok") is False
-                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out)))
+                        and (step_io_failed or (not live_keys and not (is_crash or is_timed_out or is_auth_failed)))
                     ):
                         add_item_redline("step_corruption")
 

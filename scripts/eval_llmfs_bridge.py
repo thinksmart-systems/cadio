@@ -387,6 +387,18 @@ def assemble_openai_response_from_llmfs_events(
             msg = err.strip()
             if msg == "stream_error:rate_limit" or re.search(r"\b429\b|rate[-_ ]?limit|too many requests", msg, re.I):
                 return {"ok": False, "error": msg, "http_status": 429, "unbilled": not has_billed_activity()}
+            if msg in ("stream_error:authentication", "stream_error:unauthenticated") or re.search(
+                r"\b401\b|unauthenticated|unauthorized|invalid_grant|invalid_api_key|authentication[-_ ]?(?:failed|error|required)",
+                msg,
+                re.I,
+            ):
+                return {"ok": False, "error": msg, "http_status": 401, "unbilled": not has_billed_activity()}
+            if msg in ("stream_error:forbidden", "stream_error:permission_denied") or re.search(
+                r"\b403\b|\bforbidden\b|permission[-_ ]?denied",
+                msg,
+                re.I,
+            ):
+                return {"ok": False, "error": msg, "http_status": 403, "unbilled": not has_billed_activity()}
             if msg == "stream_error:timeout" or re.search(r"\b408\b|timeout|timed out", msg, re.I):
                 return {"ok": False, "error": msg, "http_status": 504, "unbilled": False}
             if msg == "stream_error:connect":
@@ -799,6 +811,7 @@ class AlanLlmFsHttpBridge:
         reasoning_effort: str | None = None,
         timeout_seconds: float = 120.0,
         invoke_impl: Callable[..., list[dict[str, Any]]] = invoke_llmfs_generation,
+        read_account_json_impl: Callable[..., dict[str, Any]] = read_llmfs_account_json,
     ) -> None:
         self.socket_path = os.path.abspath(os.path.expanduser(socket_path))
         self.account = assert_safe_ap_walk_component("account", account)
@@ -806,6 +819,7 @@ class AlanLlmFsHttpBridge:
         self.reasoning_effort = normalize_reasoning_effort(reasoning_effort)
         self.timeout_seconds = float(timeout_seconds)
         self.invoke_impl = invoke_impl
+        self.read_account_json_impl = read_account_json_impl
         self.auth_token = f"alan-llmfs-local-{secrets.token_hex(16)}"
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -886,6 +900,32 @@ class AlanLlmFsHttpBridge:
                     return
                 except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, OSError) as exc:
                     self._send_error_json(502, f"Alan aP socket error: {exc}")
+                    return
+                except ApRpcError as exc:
+                    if exc.ap_code == "no_access":
+                        try:
+                            cooldown_doc = bridge.read_account_json_impl(
+                                socket_path=bridge.socket_path,
+                                account=bridge.account,
+                                file_name="cooldown",
+                                timeout_seconds=2.0,
+                            )
+                            cooldown = cooldown_doc.get("cooldown") if isinstance(cooldown_doc, dict) else None
+                            if (
+                                isinstance(cooldown, dict)
+                                and cooldown.get("active") is True
+                                and str(cooldown.get("kind") or "").strip().lower() == "auth_failed"
+                            ):
+                                reason = str(cooldown.get("reason") or "").strip()
+                                detail = f" ({reason})" if reason else ""
+                                self._send_error_json(
+                                    401,
+                                    f"Alan /mnt/llm account {bridge.account!r} auth_failed cooldown{detail}",
+                                )
+                                return
+                        except Exception:
+                            pass
+                    self._send_error_json(502, f"Alan /mnt/llm invocation error: {exc}")
                     return
                 except Exception as exc:
                     self._send_error_json(502, f"Alan /mnt/llm invocation error: {exc}")

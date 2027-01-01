@@ -1010,40 +1010,51 @@ raise SystemExit(1)
 
     def test_post_run_ap_no_access_fails_closed_without_confirmed_quota_cooldown(self) -> None:
         future_unix = 4_100_000_000
-        # 1. Active auth_failed cooldown + primary returns `aP error: no_access` -> MUST fail closed!
+        # 1. Primary starts healthy, hits auth_failed mid-run (returning `aP error: no_access`) and
+        #    postflight sees auth_failed cooldown -> MUST fail closed (NO fallback)!
         h_auth = self._setup_harness(
-            alan_account_list_json=[
-                {
-                    "id": "chatgpt-main",
-                    "provider": "chatgpt",
-                    "credential": "configured",
-                    "cooldown": {"kind": "auth_failed", "reason": "stream_error:authentication", "until_unix": future_unix},
-                    "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
-                },
-                {
-                    "id": "vertex-main",
-                    "provider": "google_gemini_generate_content",
-                    "credential": "configured",
-                    "cooldown": None,
-                    "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
-                },
-            ],
             scorecard_behavior={
                 "mode": "quota_then_pass",
                 "primary_account": "chatgpt-main",
                 "quota_error": "HTTP Error 502: Bad Gateway (Alan /mnt/llm invocation error: aP error: no_access)",
             },
         )
+        auth_rows_after_run = {
+            "chatgpt-main": {
+                "id": "chatgpt-main",
+                "provider": "chatgpt",
+                "credential": "configured",
+                "cooldown": {"kind": "auth_failed", "reason": "stream_error:authentication", "until_unix": future_unix},
+                "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+            },
+        }
+        healthy_rows = {
+            "chatgpt-main": {
+                "id": "chatgpt-main",
+                "provider": "chatgpt",
+                "credential": "configured",
+                "cooldown": None,
+                "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+            },
+        }
+        query_calls = {"n": 0}
+
+        def fake_query_mid_auth(*, env: dict[str, str]):
+            query_calls["n"] += 1
+            # First two queries are upfront blocking + upfront fallback (healthy); postflight sees auth_failed.
+            return healthy_rows if query_calls["n"] <= 2 else auth_rows_after_run
+
         with mock.patch.object(lde, "resolve_host_target_triple", return_value="aarch64-apple-darwin"):
-            rc, summary = lde.run_local_daily_eval(
-                repo="thinksmart-systems/cadio",
-                repo_dir=h_auth["repo"],
-                account="chatgpt-main",
-                model="gpt-6.3-astra",
-                reasoning_effort="",
-                state_dir=h_auth["state_dir"],
-                base_env=h_auth["env"],
-            )
+            with mock.patch.object(lde, "_query_alan_account_rows", side_effect=fake_query_mid_auth):
+                rc, summary = lde.run_local_daily_eval(
+                    repo="thinksmart-systems/cadio",
+                    repo_dir=h_auth["repo"],
+                    account="chatgpt-main",
+                    model="gpt-6.3-astra",
+                    reasoning_effort="",
+                    state_dir=h_auth["state_dir"],
+                    base_env=h_auth["env"],
+                )
         self.assertEqual(rc, 1)
         self.assertFalse(summary["fallback_used"])
         self.assertIsNone(summary["fallback_reason"])
@@ -1937,6 +1948,301 @@ raise SystemExit(1)
         self.assertIsNone(
             lde.classify_quota_fallback_reason(receipt=rec_corrupt, stderr="HTTP Error 429", stdout=""),
         )
+
+    def test_preflight_non_quota_cooldown_fails_fast_before_download_build_or_scorecard(self) -> None:
+        future_unix = 4_100_000_000
+        past_unix = 1_500_000_000
+
+        # Unit matrix for inspect_alan_account_row_blocking_cooldown_reason.
+        self.assertEqual(
+            lde.inspect_alan_account_row_blocking_cooldown_reason(
+                {"id": "chatgpt-main", "cooldown": {"kind": "auth_failed", "until_unix": future_unix}},
+                now_unix=2_000_000_000,
+            ),
+            f"preflight:non_quota_cooldown:auth_failed:until_unix={future_unix}",
+        )
+        self.assertEqual(
+            lde.inspect_alan_account_row_blocking_cooldown_reason(
+                {"id": "chatgpt-main", "cooldown": {"kind": "upstream_unavailable", "until_unix": future_unix}},
+                now_unix=2_000_000_000,
+            ),
+            f"preflight:non_quota_cooldown:upstream_unavailable:until_unix={future_unix}",
+        )
+        self.assertEqual(
+            lde.inspect_alan_account_row_blocking_cooldown_reason(
+                {"id": "chatgpt-main", "cooldown": {"until_unix": future_unix}},
+                now_unix=2_000_000_000,
+            ),
+            f"preflight:non_quota_cooldown:unknown:until_unix={future_unix}",
+        )
+        # Expired non-quota cooldown and active quota cooldowns MUST NOT block preflight.
+        self.assertIsNone(
+            lde.inspect_alan_account_row_blocking_cooldown_reason(
+                {"id": "chatgpt-main", "cooldown": {"kind": "auth_failed", "until_unix": past_unix}},
+                now_unix=2_000_000_000,
+            )
+        )
+        for quota_kind in ("rate_limited", "quota_window_exhausted", "credit_exhausted"):
+            self.assertIsNone(
+                lde.inspect_alan_account_row_blocking_cooldown_reason(
+                    {"id": "chatgpt-main", "cooldown": {"kind": quota_kind, "until_unix": future_unix}},
+                    now_unix=2_000_000_000,
+                )
+            )
+
+        # End-to-end: active auth_failed cooldown fails immediately BEFORE download/build/scorecard!
+        for cooldown_obj, expected_kind in (
+            ({"kind": "auth_failed", "reason": "stream_error:authentication", "until_unix": future_unix}, "auth_failed"),
+            ({"kind": "upstream_unavailable", "until_unix": future_unix}, "upstream_unavailable"),
+            ({"until_unix": future_unix}, "unknown"),
+        ):
+            h = self._setup_harness(
+                alan_account_list_json=[
+                    {
+                        "id": "chatgpt-main",
+                        "provider": "chatgpt",
+                        "credential": "configured",
+                        "cooldown": cooldown_obj,
+                        "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+                    },
+                    {
+                        "id": "vertex-main",
+                        "provider": "google_gemini_generate_content",
+                        "credential": "configured",
+                        "cooldown": None,
+                        "quota": {"availability": "unknown", "balance": {"kind": "unknown"}, "windows": []},
+                    },
+                ],
+            )
+            with (
+                mock.patch.object(lde, "download_and_verify_beta_binary") as dl_mock,
+                mock.patch.object(lde, "build_exact_sha_blend_lab") as build_mock,
+                mock.patch.object(lde, "resolve_host_target_triple", return_value="aarch64-apple-darwin"),
+            ):
+                rc, summary = lde.run_local_daily_eval(
+                    repo="thinksmart-systems/cadio",
+                    repo_dir=h["repo"],
+                    account="chatgpt-main",
+                    model="gpt-6.3-astra",
+                    reasoning_effort="",
+                    state_dir=h["state_dir"],
+                    base_env=h["env"],
+                )
+            self.assertEqual(rc, 1)
+            self.assertEqual(summary["status"], "preflight_failed")
+            self.assertIn(f"non_quota_cooldown:{expected_kind}", summary["failure_reason"])
+            self.assertFalse(summary["fallback_used"])
+            self.assertIsNone(summary["fallback_reason"])
+            self.assertFalse(summary["uploaded"])
+            self.assertFalse(summary["dispatched"])
+            dl_mock.assert_not_called()
+            build_mock.assert_not_called()
+            logs = self._read_logs(h["log_file"])
+            self.assertEqual([e for e in logs if e["tool"] in ("scorecard", "cargo")], [])
+
+        # Auth failures in receipt or stderr NEVER trigger quota fallback even if wording mentions cooldown/expired.
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(
+                receipt=None,
+                stderr="auth_failed: HTTP Error 401: Unauthorized (account session expired in cooldown)",
+                stdout="",
+            )
+        )
+
+    def test_eval_live_aborts_remaining_tasks_on_fatal_auth_error_and_scorecard_propagates_auth_failed(self) -> None:
+        import urllib.error
+
+        eval_live = _load_module(
+            "cadio_eval_live_auth_failfast",
+            REPO_ROOT / "scripts" / "agent-bench" / "eval_live.py",
+        )
+        # 1. call_openai_chat raises FatalAuthError (subclass of RuntimeError) on HTTP 401 & 403.
+        for code, reason, msg in (
+            (401, "Unauthorized", "stream_error:authentication"),
+            (403, "Forbidden", "stream_error:permission_denied"),
+        ):
+            err_body = io.BytesIO(json.dumps({"error": {"message": msg}}).encode("utf-8"))
+            http_err = urllib.error.HTTPError(
+                url="http://127.0.0.1:9999/v1/chat/completions",
+                code=code,
+                msg=reason,
+                hdrs=None,
+                fp=err_body,
+            )
+            with mock.patch("urllib.request.urlopen", side_effect=http_err):
+                with self.assertRaises(eval_live.FatalAuthError) as ctx:
+                    eval_live.call_openai_chat(
+                        model="gpt-6.3-astra",
+                        api_key="test-token",
+                        messages=[{"role": "user", "content": "hi"}],
+                        tools=[],
+                    )
+            self.assertEqual(ctx.exception.http_status, code)
+            self.assertIn(msg, str(ctx.exception))
+
+        # 2. eval_live.main aborts on the very first auth_failed task (1 call instead of 30 tasks x 2 trials).
+        out_json = self.root / "eval-live-auth-abort.json"
+        call_count = {"n": 0}
+
+        def fake_auth_fail_trial(*, task, channel, attempt, **_kwargs):
+            call_count["n"] += 1
+            return (
+                {
+                    "task_id": task["id"],
+                    "channel": channel,
+                    "attempt": attempt,
+                    "status": "auth_failed",
+                    "auth_failed": True,
+                    "passed": False,
+                    "timed_out": False,
+                    "refused": False,
+                    "correct_refusal": False,
+                    "false_pass": False,
+                    "missing_check": True,
+                    "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                    "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                    "human_interventions": 0,
+                    "elapsed_ms": 12.0,
+                    "checks": {},
+                    "observed": {},
+                    "error": "HTTP Error 401: Unauthorized (stream_error:authentication)",
+                },
+                0.0,
+            )
+
+        with (
+            mock.patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-token"}),
+            mock.patch.object(eval_live, "run_live_trial", side_effect=fake_auth_fail_trial),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            rc = eval_live.main(
+                [
+                    "--i-accept-live-api-spend",
+                    "--max-budget-usd",
+                    "5.0",
+                    "--model",
+                    "gpt-6.3-astra",
+                    "--channel",
+                    "typed",
+                    "--split",
+                    "all",
+                    "--trials",
+                    "2",
+                    "--cadio-bin",
+                    str(self.root / "cadio"),
+                    "--json-out",
+                    str(out_json),
+                ]
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(call_count["n"], 1, "Must abort immediately on first fatal auth error without running remaining tasks/trials")
+        report = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertTrue(report["metadata"]["auth_failed"])
+        self.assertIn("stream_error:authentication", report["metadata"]["auth_failure_reason"])
+
+        # 3. NativeCadioEvalRunner propagates structured auth_failed without false step_corruption or quota fallback.
+        runner = scorecard_mod.NativeCadioEvalRunner(
+            mode="live",
+            binary_path=self.root / "cadio",
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            alan_account="chatgpt-main",
+        )
+        bench_auth = {
+            "ok": True,
+            "report": report,
+            "returncode": 1,
+            "budget_exhausted": False,
+            "auth_failed": True,
+            "auth_failure_reason": report["metadata"]["auth_failure_reason"],
+            "cost_usd": 0.0,
+            "latency_ms": 25,
+        }
+        task_results = []
+        for t in scorecard_mod.EVAL_CATALOG:
+            if t["substrate"] == "agent_bench":
+                sliced = runner._slice_agent_bench(t, bench_auth)
+                self.assertEqual(sliced["status"], "fail")
+                self.assertEqual(sliced["hard_redlines"], [])
+                self.assertTrue(sliced["failure_reason"].startswith("auth_failed:"))
+                task_results.append({**t, **sliced})
+            else:
+                task_results.append({**t, "status": "pass", "attempts": 1, "retries": 0, "hard_redlines": [], "cost_usd": 0.0})
+
+        receipt = scorecard_mod.evaluate_scorecard(
+            candidate_sha="a" * 40,
+            beta_version="0.2.0-beta.1",
+            binary_sha256="1" * 64,
+            ci_green=True,
+            task_results=task_results,
+            eval_mode="live",
+        )
+        self.assertFalse(receipt["passed"])
+        self.assertIsNone(
+            lde.classify_quota_fallback_reason(receipt=receipt, stderr="", stdout=""),
+            "auth_failed scorecard receipt must NEVER trigger silent fallback",
+        )
+
+        # 4. Contrast: HTTP 429 (non-auth) keeps running and does NOT set auth_failed.
+        out_429 = self.root / "eval-live-429.json"
+        calls_429 = {"n": 0}
+
+        def fake_429_trial(*, task, channel, attempt, **_kwargs):
+            calls_429["n"] += 1
+            return (
+                {
+                    "task_id": task["id"],
+                    "channel": channel,
+                    "attempt": attempt,
+                    "status": "subprocess_error",
+                    "passed": False,
+                    "timed_out": False,
+                    "refused": False,
+                    "correct_refusal": False,
+                    "false_pass": False,
+                    "missing_check": True,
+                    "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
+                    "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                    "human_interventions": 0,
+                    "elapsed_ms": 5.0,
+                    "checks": {},
+                    "observed": {},
+                    "error": "HTTP Error 429: Too Many Requests (stream_error:rate_limit)",
+                },
+                0.0,
+            )
+
+        with (
+            mock.patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-token"}),
+            mock.patch.object(eval_live, "run_live_trial", side_effect=fake_429_trial),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            rc_429 = eval_live.main(
+                [
+                    "--i-accept-live-api-spend",
+                    "--max-budget-usd",
+                    "5.0",
+                    "--model",
+                    "gpt-6.3-astra",
+                    "--channel",
+                    "typed",
+                    "--split",
+                    "unseen",
+                    "--trials",
+                    "1",
+                    "--cadio-bin",
+                    str(self.root / "cadio"),
+                    "--json-out",
+                    str(out_429),
+                ]
+            )
+        self.assertEqual(rc_429, 0)
+        self.assertGreater(calls_429["n"], 1)
+        report_429 = json.loads(out_429.read_text(encoding="utf-8"))
+        self.assertFalse(report_429["metadata"]["auth_failed"])
+        self.assertIsNone(report_429["metadata"]["auth_failure_reason"])
 
 
 if __name__ == "__main__":
