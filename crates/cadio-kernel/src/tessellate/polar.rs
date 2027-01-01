@@ -30,17 +30,12 @@ pub(super) fn trimmed_disk(
     }
     // Keep a physical tip or a meridian crease when the rim surrounds
     // it. A smooth pole near a trim would give a fan of thin triangles.
-    let steps = super::patch_steps(surface, tolerance);
-    let tip = chart
+    let mode = RingRows::Chordal(super::patch_steps(surface, tolerance));
+    let corners = chart
         .needs_radial_fan(surface, tolerance.linear())
-        .then_some(Point3::new(0., 0., 0.));
-    let corners = tip
-        .and_then(|p| {
-            super::refine::ring_fill_from(&disk, RingRows::Chordal(steps), Some(p), |angle| {
-                chart.angular_span(angle)
-            })
-        })
-        .or_else(|| ring_fill(&disk, RingRows::Chordal(steps)))?;
+        .then(|| super::refine::ring_fill_from(&disk, mode, Some(&chart)))
+        .flatten()
+        .or_else(|| ring_fill(&disk, mode))?;
     let lift = |p: Point3| {
         originals
             .get(&parameter_key(p.x, p.y))

@@ -6,14 +6,15 @@ pub(super) const MAX_FACE_TRIANGLES: usize = 65_536;
 /// Outer rim sample count above which `ring_fill` bridges onto a compact interior ring.
 const DENSE_RIM_THRESHOLD: usize = 600;
 
-/// Keep the first and last spoke in each occupied sector of a dense rim.
-const INNER_SECTORS: usize = 96;
+/// Target spoke count before accounting for polar knot spans.
+const INNER_RING_TARGET: usize = 192;
 
 fn ring_row_limit(len: usize) -> usize {
     if len > DENSE_RIM_THRESHOLD { 48 } else { 96 }
 }
 
 /// How `ring_fill` chooses its concentric radial row count.
+#[derive(Clone, Copy)]
 pub(super) enum RingRows {
     AreaTarget(f64),
     /// Row count from curvature or angular span, independent of trim density.
@@ -145,12 +146,17 @@ pub(super) fn chordal_ring_rows(
 /// Downsample by direction. Equal index strides can skip an entire
 /// sector when one side of the trim has many more samples than the rest.
 /// Split sectors again at knot spans to retain sampled meridian creases.
-fn dense_anchors(outer: &[Point3], centre: Point3, span: impl Fn(f64) -> usize) -> Vec<usize> {
+fn dense_anchors(outer: &[Point3], pole: Option<&crate::nurbs::PolarDisk>) -> Vec<usize> {
+    let Some(chart) = pole else {
+        // In a general UV chart polar angles do not measure surface extent.
+        return (0..=INNER_RING_TARGET)
+            .map(|i| i * outer.len() / INNER_RING_TARGET)
+            .collect();
+    };
     let sector = |p: Point3| {
-        let ray = p - centre;
-        let angle = ray.y.atan2(ray.x);
-        let bin = (angle * INNER_SECTORS as f64 / std::f64::consts::TAU).floor() as i32;
-        (bin, span(angle))
+        let angle = p.y.atan2(p.x);
+        let bin = (angle * (INNER_RING_TARGET / 2) as f64 / std::f64::consts::TAU).floor() as i32;
+        (bin, chart.angular_span(angle))
     };
     let mut anchors = vec![0];
     let mut prev = sector(outer[0]);
@@ -172,14 +178,13 @@ fn dense_anchors(outer: &[Point3], centre: Point3, span: impl Fn(f64) -> usize) 
 /// The rim is the outer ring, one ring per row inside it, and the innermost row is the point itself.
 /// Dense rims use compact inner rings while retaining every outer vertex.
 pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 3]>> {
-    ring_fill_from(ring, mode, None, |_| 0)
+    ring_fill_from(ring, mode, None)
 }
 
 pub(super) fn ring_fill_from(
     ring: &[Point3],
     mode: RingRows,
-    origin: Option<Point3>,
-    span: impl Fn(f64) -> usize,
+    pole: Option<&crate::nurbs::PolarDisk>,
 ) -> Option<Vec<[Point3; 3]>> {
     if ring.len() < 3 {
         return None;
@@ -211,8 +216,8 @@ pub(super) fn ring_fill_from(
         let c = sum_uv * (1.0 / count);
         Point3::new(c.x, c.y, 0.0)
     };
-    let centre = if let Some(point) = origin {
-        point
+    let centre = if pole.is_some() {
+        Point3::new(0., 0., 0.)
     } else if inside_parameter_polygon(&outer, bbox_centre) {
         bbox_centre
     } else if inside_parameter_polygon(&outer, mean_centre) {
@@ -240,7 +245,7 @@ pub(super) fn ring_fill_from(
     let area = signed.abs();
     let mut budget_cap = ring_row_limit(outer_len);
     let anchors = if outer_len > DENSE_RIM_THRESHOLD {
-        let anchors = dense_anchors(&outer, centre, span);
+        let anchors = dense_anchors(&outer, pole);
         // The outer strip and inner rings cost N + 2M(rows - 1).
         let spare = MAX_FACE_TRIANGLES.saturating_sub(outer_len);
         budget_cap = budget_cap.min(1 + spare / (2 * (anchors.len() - 1)));
