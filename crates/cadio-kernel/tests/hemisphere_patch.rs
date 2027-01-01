@@ -559,8 +559,71 @@ fn meridian_creases_reach_a_pole_with_a_common_tangent_plane() {
     check_trimmed_cap(true);
 }
 
+#[test]
+fn a_turn_outside_the_trim_does_not_reverse_the_retained_cap() {
+    use cadio_model::{Point2, Point3};
+    let rim = [
+        Point2::new(2., 0.),
+        Point2::new(0., 2.),
+        Point2::new(-2., 0.),
+        Point2::new(0., -2.),
+    ];
+    // The retained pyramid has z = 4 - 3r at radius fraction r <= 1.
+    // Its discarded continuation turns back up at r = 1.25. A normal
+    // sampled beyond that crease points against the retained facet.
+    let pole = Point3::new(0., 0., 4.);
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        rim.iter()
+            .chain(&rim[..1])
+            .map(|p| {
+                vec![
+                    Point3::new(2. * p.x, 2. * p.y, 2.5),
+                    Point3::new(1.25 * p.x, 1.25 * p.y, 0.25),
+                    pole,
+                ]
+            })
+            .collect(),
+        vec![vec![1.; 3]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.375, 1., 1.],
+    )
+    .expect("creased continuation");
+    let mesh = mesh_trimmed_prism(&rim, patch);
+    // Area 8 times the prism height 2 plus a pyramid of height 3.
+    assert!((tessellate::mesh_volume(&mesh) - 24.).abs() < 1e-8);
+    assert!(
+        mesh.iter()
+            .flat_map(|t| [t.a, t.b, t.c])
+            .any(|p| p.distance(pole) < 1e-8)
+    );
+}
+
+fn mesh_trimmed_prism(
+    boundary: &[cadio_model::Point2],
+    patch: NurbsSurface,
+) -> Vec<cadio_kernel::Triangle> {
+    let mut body = capped_plate(
+        cadio_model::Profile::polyline(boundary).expect("closed polygonal rim"),
+        patch,
+    );
+    // Orient the prism's loops so the top rim retains the pole on its left.
+    for face in &mut body.shells[0].faces {
+        let edges = &mut face.loops[0].coedges;
+        edges.reverse();
+        for edge in edges {
+            edge.sense = edge.sense.flipped();
+        }
+    }
+    cadio_kernel::validate::validate(&body).expect("valid capped prism");
+    let mesh = tessellate(&body, body.tolerance).expect("mesh of the trimmed cap");
+    assert!(is_closed(&mesh));
+    mesh
+}
+
 fn check_trimmed_cap(smooth_tip: bool) {
-    use cadio_model::{Point2, Point3, Profile};
+    use cadio_model::{Point2, Point3};
     for (n, scale, splits, closing) in [
         (3, 2., 0, 0),
         (4, 1.25, 0, 0),
@@ -620,21 +683,7 @@ fn check_trimmed_cap(smooth_tip: bool) {
                 boundary.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
             }
         }
-        let mut body = capped_plate(
-            Profile::polyline(&boundary).expect("closed polygonal rim"),
-            patch,
-        );
-        // Orient the prism's loops so the top rim retains the pole on its left.
-        for face in &mut body.shells[0].faces {
-            let edges = &mut face.loops[0].coedges;
-            edges.reverse();
-            for edge in edges {
-                edge.sense = edge.sense.flipped();
-            }
-        }
-        cadio_kernel::validate::validate(&body).expect("valid capped prism");
-        let mesh = tessellate(&body, body.tolerance).expect("mesh of the trimmed cap");
-        assert!(is_closed(&mesh));
+        let mesh = mesh_trimmed_prism(&boundary, patch);
         for t in &mesh {
             if t.a.z.min(t.b.z).min(t.c.z) >= 1. - 1e-8 {
                 assert!((t.b - t.a).cross(t.c - t.a).z > 0., "folded cap");

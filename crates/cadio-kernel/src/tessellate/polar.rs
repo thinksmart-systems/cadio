@@ -2,7 +2,7 @@ use super::{
     ChordalPatchSampler, Point3, Sense, Tolerance, Triangle, c0_interior_knots, uniform_positions,
 };
 use crate::nurbs::{PolarRim, evaluate};
-use cadio_model::NurbsSurface;
+use cadio_model::{NurbsSurface, Vector3};
 
 /// Fill in a disk around the collapsed row and reuse the exact
 /// edge samples wherever this patch borders another face.
@@ -57,10 +57,40 @@ pub(super) fn trimmed_disk(
             let (u, v) = chart.uv((mean(t.map(|p| p.x)), mean(t.map(|p| p.y))));
             let (_, du, dv) = evaluate(surface, u, v);
             let triangle = Triangle { a, b, c };
-            let facing = triangle.area_vector().dot(du.cross(dv)) * sense.sign();
-            (facing > 0.).then_some(triangle)
+            faces_surface(triangle, du, dv, sense).then_some(triangle)
         })
         .collect()
+}
+
+// A zero projection cannot establish orientation. This includes both
+// collapsed facets and a singular surface at the point being checked.
+fn faces_surface(triangle: Triangle, du: Vector3, dv: Vector3, sense: Sense) -> bool {
+    let normal = match sense {
+        Sense::Forward => du.cross(dv),
+        Sense::Reversed => dv.cross(du),
+    };
+    triangle.area_vector().dot(normal) > 0.
+}
+
+#[test]
+fn a_lifted_facet_needs_nonzero_area_in_the_tangent_plane() {
+    let a = Point3::default();
+    let x = Vector3::new(1., 0., 0.);
+    let y = Vector3::new(0., 1., 0.);
+    let z = Vector3::new(0., 0., 1.);
+    let facet = Triangle {
+        a,
+        b: a + x,
+        c: a + y,
+    };
+    assert!(faces_surface(facet, x, y, Sense::Forward));
+    assert!(faces_surface(facet, y, x, Sense::Reversed));
+    assert!(!faces_surface(facet, x, y, Sense::Reversed));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        assert!(!faces_surface(facet, x, z, sense));
+        assert!(!faces_surface(facet, x, x, sense));
+        assert!(!faces_surface(Triangle { c: a, ..facet }, x, y, sense));
+    }
 }
 
 /// The cached outer rim constrains only the first strip. Interior rows
