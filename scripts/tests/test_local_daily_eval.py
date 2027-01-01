@@ -2184,6 +2184,57 @@ raise SystemExit(1)
             "auth_failed scorecard receipt must NEVER trigger silent fallback",
         )
 
+        # 3b. Completed trial findings (false_pass -> step_corruption, turns/tokens) MUST be preserved
+        #     even when a later task triggers metadata.auth_failed=True!
+        c2_neg = next(t for t in scorecard_mod.EVAL_CATALOG if t["id"] == "c2-agent-bench-step-negatives")
+        partial_auth_bench = {
+            "ok": True,
+            "returncode": 1,
+            "budget_exhausted": False,
+            "auth_failed": True,
+            "auth_failure_reason": "HTTP Error 401: Unauthorized (stream_error:authentication)",
+            "cost_usd": 0.12,
+            "latency_ms": 500,
+            "report": {
+                "mode": "live_trial",
+                "tasks": [
+                    {
+                        "id": "se_neg_01",
+                        "group": "step_local_edit",
+                        "split": "dev",
+                        "expect_refusal": True,
+                        "trials": [
+                            {
+                                "status": "false_pass",
+                                "passed": False,
+                                "false_pass": True,
+                                "timed_out": False,
+                                "turns": 4,
+                                "tokens": 900,
+                                "checks": {"refused": False},
+                                "error": None,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "se_neg_02",
+                        "group": "step_local_edit",
+                        "split": "dev",
+                        "expect_refusal": True,
+                        "trials": [],
+                    },
+                ],
+            },
+        }
+        partial_sliced = runner._slice_agent_bench(c2_neg, partial_auth_bench)
+        self.assertEqual(partial_sliced["status"], "fail")
+        self.assertIn("step_corruption", partial_sliced["hard_redlines"])
+        self.assertEqual(partial_sliced["tool_steps"], 4)
+        self.assertEqual(partial_sliced["input_tokens"], 900)
+        self.assertEqual({c["id"] for c in partial_sliced["failed_cases"]}, {"se_neg_01", "se_neg_02"})
+        unrun_case = next(c for c in partial_sliced["failed_cases"] if c["id"] == "se_neg_02")
+        self.assertTrue(any("auth_failed:" in e for e in unrun_case["errors"]))
+
         # 4. Contrast: HTTP 429 (non-auth) keeps running and does NOT set auth_failed.
         out_429 = self.root / "eval-live-429.json"
         calls_429 = {"n": 0}
