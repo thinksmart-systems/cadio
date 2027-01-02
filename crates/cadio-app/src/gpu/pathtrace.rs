@@ -15,6 +15,7 @@
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
 pub(super) mod finish;
+mod output;
 pub mod primary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
@@ -27,8 +28,7 @@ use super::pathtrace_instancing::{
 };
 use super::pathtrace_present::{
     CameraSignature, DenoiseUniforms, GpuBvhBuffers, Rgba8Readback, RtPresenter, RtTargets,
-    SvgfStyleSignature, TonemapUniforms, build_pt_uniforms, encode_atrous_denoise_passes,
-    encode_tonemap_pass, read_rgba32f_texture,
+    SvgfStyleSignature, TonemapUniforms, build_pt_uniforms, read_rgba32f_texture,
 };
 use super::pathtrace_restir::{RestirDiPipeline, create_fallback_direct_view};
 use super::pathtrace_svgf::{
@@ -1008,23 +1008,6 @@ impl StudioPathTracer {
         )
     }
 
-    /// Blit the tonemapped Studio RT output texture onto a desktop viewport swapchain target.
-    pub fn encode_present(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-    ) {
-        self.presenter.encode_present(
-            self.timing.composition(),
-            &self.device,
-            encoder,
-            &self.targets.output_view,
-            target,
-            format,
-        );
-    }
-
     /// Deterministically render `spp` samples for headless `view.capture` and read back RGBA8 bytes.
     pub fn render_spp(
         &mut self,
@@ -1450,39 +1433,6 @@ impl StudioPathTracer {
         pathtrace_oidn::record_denoiser_used("atrous_svgf");
         self.encode_atrous_denoise(encoder);
         self.encode_tonemap(encoder);
-    }
-
-    fn encode_atrous_denoise(&self, encoder: &mut wgpu::CommandEncoder) {
-        encode_atrous_denoise_passes(
-            &self.timing,
-            &self.device,
-            &self.queue,
-            encoder,
-            &self.atrous_bgl,
-            &self.atrous_pipeline,
-            &self.denoise_uniforms,
-            &self.targets,
-            self.accum_index,
-            self.width,
-            self.height,
-            self.sample_count,
-        );
-    }
-
-    fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
-        encode_tonemap_pass(
-            &self.timing,
-            &self.device,
-            &self.queue,
-            encoder,
-            &self.tonemap_bgl,
-            &self.tonemap_pipeline,
-            &self.tonemap_uniforms,
-            &self.targets,
-            self.width,
-            self.height,
-            DEFAULT_EXPOSURE,
-        );
     }
 }
 
