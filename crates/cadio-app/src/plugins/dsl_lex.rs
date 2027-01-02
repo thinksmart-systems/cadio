@@ -261,7 +261,7 @@ fn validate_allowed_use_import(raw_path: &str) -> Result<(), PluginError> {
 
 /// Replace Rust comments (`//`, `/* ... */` nested) and string/char literals with ASCII spaces
 /// while preserving code tokens and offsets.
-fn strip_rust_comments_and_literals(source: &str) -> String {
+pub(crate) fn strip_rust_comments_and_literals(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;

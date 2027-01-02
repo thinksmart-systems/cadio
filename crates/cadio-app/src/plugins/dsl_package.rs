@@ -100,7 +100,7 @@ impl DslFeaturePackage {
             .validate_params(&coerced)
             .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
         enforce_constraints(&self.schema, &self.constraints, &validated)?;
-        specialize_dsl_source(&self.source, &self.schema, &validated)
+        specialize_dsl_source(&self.source, &self.schema, &validated, false)
     }
 
     /// Validate `overrides` against this package's `@param` bounds and `@require` geometric
@@ -109,13 +109,17 @@ impl DslFeaturePackage {
     ///
     /// Integral numeric overrides for `count` parameters (e.g. `6.0` from URL query or JSON float
     /// parsing) are converted to exact JSON integers before schema validation, while fractional
-    /// values (`6.5`) are still rejected.
+    /// values (`6.5`) are still rejected. Unspecified declarations (including multiline ones) are
+    /// left byte-for-byte untouched.
     pub fn validate_and_specialize_preserving_current(
         &self,
         overrides: &Value,
     ) -> Result<String, PluginError> {
-        let has_overrides = overrides.as_object().is_some_and(|obj| !obj.is_empty());
         let merged = coerce_schema_overrides(&self.schema, overrides, true)?;
+        let override_keys: BTreeSet<&str> = merged
+            .as_object()
+            .map(|obj| obj.keys().map(String::as_str).collect())
+            .unwrap_or_default();
         let mut base = extract_current_const_values(&self.source, &self.schema);
         if let Some(obj) = merged.as_object() {
             for (k, v) in obj {
@@ -128,10 +132,14 @@ impl DslFeaturePackage {
             .validate_params(&Value::Object(base))
             .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
         enforce_constraints(&self.schema, &self.constraints, &validated)?;
-        if !has_overrides {
+        if override_keys.is_empty() {
             return Ok(self.source.clone());
         }
-        specialize_dsl_source(&self.source, &self.schema, &validated)
+        let overridden_only: BTreeMap<String, Value> = validated
+            .into_iter()
+            .filter(|(k, _)| override_keys.contains(k.as_str()))
+            .collect();
+        specialize_dsl_source(&self.source, &self.schema, &overridden_only, true)
     }
 
     /// Substitute validated parameters into the `.rs` source, evaluate via `cadio_design`,
@@ -142,7 +150,7 @@ impl DslFeaturePackage {
         params: &BTreeMap<String, Value>,
     ) -> Result<Vec<Record>, PluginError> {
         enforce_constraints(&self.schema, &self.constraints, params)?;
-        let specialized = specialize_dsl_source(&self.source, &self.schema, params)?;
+        let specialized = specialize_dsl_source(&self.source, &self.schema, params, false)?;
         let evaluated = cadio_design::eval_rust_dsl(&specialized)
             .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
 
@@ -757,6 +765,7 @@ fn specialize_dsl_source(
     source: &str,
     schema: &PackageSchema,
     params: &BTreeMap<String, Value>,
+    only_present: bool,
 ) -> Result<String, PluginError> {
     if schema.params.is_empty() {
         return Ok(source.to_owned());
@@ -764,7 +773,11 @@ fn specialize_dsl_source(
 
     let mut targets: BTreeMap<&str, ParamReplacement> = BTreeMap::new();
     for spec in &schema.params {
-        let val = params.get(&spec.id).unwrap_or(&spec.default);
+        let val = match params.get(&spec.id) {
+            Some(v) => v,
+            None if only_present => continue,
+            None => &spec.default,
+        };
         let replacement = match spec.kind {
             PackageParamKind::Length | PackageParamKind::Angle => {
                 let num = val.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
@@ -831,11 +844,13 @@ fn specialize_dsl_source(
                 current = cadio_design::rewrite_param_literal(&current, &spec.id, *n as f64)
                     .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
             }
-            Some(ParamReplacement::Bool(_)) => {
-                return Err(PluginError::InvalidDslPackage(format!(
-                    "declared bool parameter `{}` has no matching `const {}: bool = ...;` in .rs source",
-                    spec.id, spec.id
-                )));
+            Some(ParamReplacement::Bool(flag)) => {
+                current = rewrite_multiline_bool_const(&current, &spec.id, *flag).ok_or_else(|| {
+                    PluginError::InvalidDslPackage(format!(
+                        "declared bool parameter `{}` has no matching `const {}: bool = ...;` in .rs source",
+                        spec.id, spec.id
+                    ))
+                })?;
             }
             None => {}
         }
@@ -884,8 +899,115 @@ fn coerce_schema_overrides(
     Ok(Value::Object(out))
 }
 
-pub(crate) use super::dsl_lex::RustLineLexState;
 pub use super::dsl_lex::validate_dsl_source_safety;
+pub(crate) use super::dsl_lex::{RustLineLexState, strip_rust_comments_and_literals};
+
+/// Locate all top-level (`brace_depth == 0`) `const <name>: <ty> = <rhs>;` declarations
+/// inside comment/string-stripped Rust source (whose byte offsets match the original source 1:1).
+/// Returns `(name, ty_trimmed, rhs_trimmed_start, rhs_trimmed_end)` in source order.
+fn find_top_level_const_spans(stripped: &str) -> Vec<(&str, &str, usize, usize)> {
+    let bytes = stripped.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+                continue;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ if brace_depth > 0 => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let is_const_kw = stripped[i..].starts_with("const")
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && bytes.get(i + 5).is_some_and(u8::is_ascii_whitespace);
+        if !is_const_kw {
+            i += 1;
+            continue;
+        }
+        let mut cur = i + 5;
+        while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        let name_start = cur;
+        while cur < bytes.len() && (bytes[cur].is_ascii_alphanumeric() || bytes[cur] == b'_') {
+            cur += 1;
+        }
+        let name = &stripped[name_start..cur];
+        let mut semi = cur;
+        let mut local_depth = 0usize;
+        while semi < bytes.len() {
+            match bytes[semi] {
+                b'{' => local_depth += 1,
+                b'}' => local_depth = local_depth.saturating_sub(1),
+                b';' if local_depth == 0 => break,
+                _ => {}
+            }
+            semi += 1;
+        }
+        if semi >= bytes.len() {
+            break;
+        }
+        i = semi + 1;
+
+        while cur < semi && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        if cur >= semi || bytes[cur] != b':' {
+            continue;
+        }
+        let ty_start = cur + 1;
+        let Some(eq_rel) = stripped[ty_start..semi].find('=') else {
+            continue;
+        };
+        let eq_pos = ty_start + eq_rel;
+        let ty_trimmed = stripped[ty_start..eq_pos].trim();
+        let mut rhs_start = eq_pos + 1;
+        while rhs_start < semi && bytes[rhs_start].is_ascii_whitespace() {
+            rhs_start += 1;
+        }
+        let mut rhs_end = semi;
+        while rhs_end > rhs_start && bytes[rhs_end - 1].is_ascii_whitespace() {
+            rhs_end -= 1;
+        }
+        if !name.is_empty() && rhs_start < rhs_end {
+            out.push((name, ty_trimmed, rhs_start, rhs_end));
+        }
+    }
+    out
+}
+
+fn rewrite_multiline_bool_const(source: &str, target_name: &str, flag: bool) -> Option<String> {
+    let stripped = strip_rust_comments_and_literals(source);
+    if stripped.len() != source.len() {
+        return None;
+    }
+    for (name, ty, rhs_start, rhs_end) in find_top_level_const_spans(&stripped) {
+        if name == target_name && ty == "bool" {
+            let rhs = &stripped[rhs_start..rhs_end];
+            if rhs == "true" || rhs == "false" {
+                let literal = if flag { "true" } else { "false" };
+                let mut out = String::with_capacity(source.len() + 2);
+                out.push_str(&source[..rhs_start]);
+                out.push_str(literal);
+                out.push_str(&source[rhs_end..]);
+                return Some(out);
+            }
+        }
+    }
+    None
+}
 
 fn extract_current_const_values(
     source: &str,
@@ -897,45 +1019,16 @@ fn extract_current_const_values(
         .map(|spec| (spec.id.as_str(), spec))
         .collect();
     let mut out = serde_json::Map::with_capacity(schema.params.len());
-    let mut lex = RustLineLexState::default();
-    for line in source.lines() {
-        if !lex.advance_line_is_clean_top_level(line) {
-            continue;
-        }
-        let code_raw = line.split_once("//").map_or(line, |(head, _)| head);
-        let trimmed = code_raw.trim();
-        let rest = trimmed
-            .strip_prefix("pub ")
-            .map_or(trimmed, str::trim_start);
-        let Some(after_const) = rest.strip_prefix("const ") else {
-            continue;
-        };
-        let after_const = after_const.trim_start();
-        let name_len = after_const
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .count();
-        if name_len == 0 {
-            continue;
-        }
-        let name = &after_const[..name_len];
+    let stripped = strip_rust_comments_and_literals(source);
+
+    for (name, _ty, rhs_start, rhs_end) in find_top_level_const_spans(&stripped) {
         let Some(&spec) = specs.get(name) else {
             continue;
         };
         if out.contains_key(name) {
             continue;
         }
-        let Some(after_colon) = after_const[name_len..].trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let Some((_, rhs_part)) = after_colon.split_once('=') else {
-            continue;
-        };
-        let rhs_trimmed = rhs_part.trim();
-        let Some(rhs_expr) = rhs_trimmed.strip_suffix(';') else {
-            continue;
-        };
-        let rhs_expr = rhs_expr.trim();
+        let rhs_expr = &stripped[rhs_start..rhs_end];
         let parsed = match spec.kind {
             PackageParamKind::Bool => match rhs_expr {
                 "true" => Some(Value::Bool(true)),
@@ -944,13 +1037,13 @@ fn extract_current_const_values(
             },
             PackageParamKind::Count => {
                 let cleaned = rhs_expr.replace('_', "");
-                let stripped = [
+                let stripped_num = [
                     "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "usize", "isize",
                 ]
                 .iter()
                 .find_map(|sfx| cleaned.strip_suffix(sfx))
                 .unwrap_or(&cleaned);
-                stripped.parse::<i64>().ok().map(Value::from)
+                stripped_num.parse::<i64>().ok().map(Value::from)
             }
             PackageParamKind::Length | PackageParamKind::Angle => {
                 let inner = rhs_expr
@@ -969,11 +1062,11 @@ fn extract_current_const_values(
                     .unwrap_or(rhs_expr)
                     .trim();
                 let cleaned = inner.replace('_', "");
-                let stripped = cleaned
+                let stripped_num = cleaned
                     .strip_suffix("f64")
                     .or_else(|| cleaned.strip_suffix("f32"))
                     .unwrap_or(&cleaned);
-                stripped
+                stripped_num
                     .parse::<f64>()
                     .ok()
                     .filter(|v| v.is_finite())

@@ -765,6 +765,64 @@ pub fn commented_block() -> Part {
         ),
         "embedded enabled=false must be preserved alongside width=60:\n{preserved}"
     );
+
+    // 3. Multiline constants whose embedded values differ from header defaults must be preserved
+    //    verbatim AND used for `@require` validation when a different parameter is overridden.
+    let multiline_source = r#"//! @cadio-feature
+//! type_id: acme.dsl/multiline_plate
+//! version: 1.0.0
+//! display_name: Multiline Plate
+//! category: brackets
+//! summary: Regression fixture with multiline const declarations differing from header defaults.
+//!
+//! @param width | Width | length | min=10 | max=100 | default=20 | unit=mm | Plate width
+//! @param thickness | Thickness | length | min=2 | max=30 | default=6 | unit=mm | Plate thickness
+//! @param cutout | Cutout | bool | default=true | Include cutout
+//! @require width - thickness >= 10.0 | Width must exceed thickness by at least 10 mm
+
+#[param(range = 10.0..=100.0)]
+const width: f64 =
+    55.0;
+#[param(range = 2.0..=30.0)]
+const thickness: f64 = 6.0;
+const cutout: bool =
+    false;
+
+pub fn multiline_plate() -> Part {
+    let h = if cutout { thickness } else { thickness + 2.0 };
+    Part::new("multiline_plate").box_("b", mm(width), mm(20.0), mm(h * 0.5), mm(h * 0.5))
+}
+"#;
+    let ml_pkg = DslFeaturePackage::from_source(multiline_source).expect("parse multiline pkg");
+    // `thickness = 15.0` violates `default(20) - 15 >= 10` but satisfies embedded `55 - 15 >= 10`.
+    let ml_out = ml_pkg
+        .validate_and_specialize_preserving_current(&json!({ "thickness": 15.0 }))
+        .expect("override thickness while preserving multiline width=55 and cutout=false");
+    assert!(
+        ml_out.contains("const width: f64 =\n    55.0;"),
+        "unspecified multiline width must stay untouched at 55.0:\n{ml_out}"
+    );
+    assert!(
+        ml_out.contains("const cutout: bool =\n    false;"),
+        "unspecified multiline bool must stay untouched at false:\n{ml_out}"
+    );
+    assert!(
+        ml_out.contains("const thickness: f64 = 15.0;"),
+        "overridden thickness must become 15.0:\n{ml_out}"
+    );
+    let ml_eval = cadio_design::eval_rust_dsl(&ml_out).expect("evaluate multiline output");
+    assert_eq!(
+        ml_eval.document.parameters.get("width").map(String::as_str),
+        Some("55.0")
+    );
+    assert_eq!(
+        ml_eval
+            .document
+            .parameters
+            .get("thickness")
+            .map(String::as_str),
+        Some("15.0")
+    );
 }
 
 #[test]
