@@ -4,6 +4,7 @@
 //! Keeps [`super::ModelRenderer`] thin and below the 1,500-line file-size ratchet while
 //! eliminating per-frame scene/material cloning and `set_timeout(16ms)` round-trip stalls.
 mod device;
+mod pacing;
 
 use std::{
     collections::BTreeMap,
@@ -24,10 +25,8 @@ use super::studio_rt_offload::{HwOffloadWorker, OffloadJob, should_use_hw_offloa
 use super::{Geometry, MAX_PROGRESSIVE_RT_SPP, Snapshot, glint_trace as trace};
 use crate::{gpu, session::CaptureStyle};
 
-/// Target GPU frame duration (160 ms) for direct same-device progressive Studio RT batches:
-/// amortizes 3-pass A-Trous denoising + tonemap + present across 2-8 spp per submission while
-/// keeping drag cancellation responsive.
-const DIRECT_TARGET_RT_FRAME_US: u64 = 160_000;
+/// Bound progressive work so orbit can interrupt after one short batch.
+const DIRECT_TARGET_RT_FRAME_US: u64 = 16_667;
 const MAX_PROGRESSIVE_BATCH_SPP: u32 = 8;
 const IN_FLIGHT_WATCHDOG: Duration = Duration::from_millis(1_500);
 /// Interactive HiDPI pixel budget on software Compute BVH (~1.5M pixels, e.g. ~1616×928 on a 2×
@@ -218,6 +217,7 @@ impl CameraPoseKey {
 
 /// Viewport-side state driving progressive Studio RT convergence on the NSH render thread.
 pub(super) struct StudioRtViewport {
+    pacing: pacing::Pacing,
     backend: RtBackend,
     cpu_adapter: bool,
     waker: Option<GpuWaker>,
@@ -244,6 +244,7 @@ pub(super) struct StudioRtViewport {
 impl StudioRtViewport {
     pub(super) fn new() -> Self {
         Self {
+            pacing: pacing::Pacing::default(),
             backend: RtBackend::Uninitialized,
             cpu_adapter: false,
             waker: None,
@@ -379,6 +380,7 @@ impl StudioRtViewport {
 
     /// Reset progressive accumulation and invalidate any in-flight completion wake.
     pub(super) fn reset(&mut self) {
+        self.pacing = pacing::Pacing::default();
         self.scene_epoch_key = None;
         self.active_rt_key = None;
         self.encoded = None;
@@ -625,7 +627,7 @@ impl StudioRtViewport {
         let hw_direct =
             !section_plane_active(snapshot.view.plane) && host_ray_query(frame.device());
         let (width, height) = if interactive_orbit {
-            interactive_orbit_rt_dimensions(phys_w, phys_h)
+            orbit_dimensions(phys_w, phys_h, self.pacing.budget())
         } else {
             interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_direct)
         };
@@ -651,6 +653,28 @@ impl StudioRtViewport {
 
         let mut scene_ms = 0.0f64;
         let needs_scene = tracer.needs_scene_update(snapshot.rt_scene_rev);
+        // NSH holds just the latest snapshot. Until this batch completes, keep
+        // the encoded pose (including its picking data) and coalesce updates.
+        // Never stretch an old scene across a structural or native size change.
+        if paint_changed
+            && self.texture_scene_epoch == scene_epoch
+            && self.encoded.is_some()
+            && self
+                .in_flight_since
+                .is_some_and(|t| t.elapsed() < IN_FLIGHT_WATCHDOG)
+            && self.in_flight.load(Ordering::SeqCst)
+        {
+            self.pending_orbit_pose.store(true, Ordering::SeqCst);
+            if self.in_flight.load(Ordering::SeqCst) {
+                tracer.encode_present(frame.encoder(), target, format);
+                trace::encoded(frame, || {
+                    json!({"path":"repeat", "pending":snapshot.trace_input,
+                    "prior":self.encoded.as_deref().map(trace::pose)})
+                });
+                device::report(frame, tracer, None);
+                return true;
+            }
+        }
         if needs_scene {
             let t0 = Instant::now();
             let full_style = CaptureStyle {
@@ -721,18 +745,20 @@ impl StudioRtViewport {
             }
             self.pending_orbit_pose.store(false, Ordering::SeqCst);
             tracer.resize(width, height);
+            tracer.start_timing();
             let gpu::pathtrace::ProgressiveStep::InteractiveSvgf { history_frames } =
                 tracer.encode_interactive_svgf_batch(frame.encoder(), camera, bg, &frame_style, 1)
             else {
                 return false;
             };
             tracer.encode_present(frame.encoder(), target, format);
-            trace::encoded(frame, || {
+            let id = trace::encoded(frame, || {
                 json!({"path":"direct","state":trace::pose(snapshot),
             "stats":trace::stats(tracer),"internal":[width,height],"spp":1,
             "moving":true,"history":history_frames,"renderer_readback_bytes":0,
             "scene_ms":scene_ms,"encode_ns":t_frame.map(|t| t.elapsed().as_nanos())})
             });
+            self.pacing.finish(tracer, frame.encoder(), id, true);
             device::report(frame, tracer, Some((true, snapshot.epoch)));
             self.active_rt_key = Some(rt_key);
             self.texture_scene_epoch = scene_epoch;
@@ -819,6 +845,7 @@ impl StudioRtViewport {
             DIRECT_TARGET_RT_FRAME_US,
         );
 
+        tracer.start_timing();
         let gpu::pathtrace::ProgressiveStep::Accumulated { sample_count } = tracer
             .encode_progressive_batch(frame.encoder(), camera, bg, &frame_style, false, batch_spp)
         else {
@@ -826,7 +853,7 @@ impl StudioRtViewport {
         };
 
         tracer.encode_present(frame.encoder(), target, format);
-        trace::encoded(frame, || {
+        let id = trace::encoded(frame, || {
             json!({"path":"direct","state":trace::pose(snapshot),
             "stats":trace::stats(tracer),"internal":[width,height],"spp":sample_count,
             "moving":false,"history":0,"renderer_readback_bytes":0,
@@ -836,6 +863,7 @@ impl StudioRtViewport {
         self.texture_scene_epoch = scene_epoch;
         self.encoded = Some(snapshot.clone());
 
+        self.pacing.finish(tracer, frame.encoder(), id, false);
         device::report(frame, tracer, Some((false, snapshot.epoch)));
         let has_waker = self.waker.is_some();
         frame.emit(
@@ -885,7 +913,7 @@ impl StudioRtViewport {
                         target: "cadio::studio_rt",
                         spp = sample_count,
                         batch = batch_spp,
-                        gpu_ms = elapsed_us as f64 / 1000.0,
+                        completion_ms = elapsed_us as f64 / 1000.0,
                         ms_per_spp = (elapsed_us as f64 / 1000.0) / f64::from(batch_spp.max(1)),
                         "CADIO_RT_TRACE done"
                     );
@@ -951,16 +979,20 @@ pub(super) fn interactive_rt_dimensions(
 /// Compute adaptive interactive-orbit Studio RT dimensions targeting <= 20-30 ms/frame during live
 /// camera manipulation while keeping aspect ratio and even tile-aligned dimensions.
 pub(super) fn interactive_orbit_rt_dimensions(width: u32, height: u32) -> (u32, u32) {
+    orbit_dimensions(width, height, MAX_INTERACTIVE_ORBIT_PIXELS_HW)
+}
+
+fn orbit_dimensions(width: u32, height: u32, budget: u64) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
     if std::env::var("CADIO_RT_FULL_RES").as_deref() == Ok("1") {
         return (w, h);
     }
     let pixels = u64::from(w) * u64::from(h);
-    if pixels <= MAX_INTERACTIVE_ORBIT_PIXELS_HW {
+    if pixels <= budget {
         return (w, h);
     }
-    let ratio = (MAX_INTERACTIVE_ORBIT_PIXELS_HW as f64 / pixels as f64).sqrt();
+    let ratio = (budget as f64 / pixels as f64).sqrt();
     let rt_w = ((f64::from(w) * ratio).round() as u32).clamp(1, w);
     let rt_h = ((f64::from(h) * ratio).round() as u32).clamp(1, h);
     ((rt_w & !1).max(2).min(w), (rt_h & !1).max(2).min(h))

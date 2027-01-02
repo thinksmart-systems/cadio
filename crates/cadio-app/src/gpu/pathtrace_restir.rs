@@ -262,6 +262,7 @@ impl RestirDiPipeline {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &mut self,
+        timing: &super::pathtrace::timing::Timing,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -317,7 +318,7 @@ impl RestirDiPipeline {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio restir initial pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("visibility_di"),
             });
             pass.set_pipeline(&self.initial_pipeline);
             pass.set_bind_group(0, &init_bg, &[]);
@@ -353,7 +354,7 @@ impl RestirDiPipeline {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio restir temporal pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("temporal_di"),
             });
             pass.set_pipeline(&self.temporal_pipeline);
             pass.set_bind_group(0, &temp_bg, &[]);
@@ -384,7 +385,7 @@ impl RestirDiPipeline {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio restir spatial resolve pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("spatial_di"),
             });
             pass.set_pipeline(&self.spatial_pipeline);
             pass.set_bind_group(0, &spat_bg, &[]);

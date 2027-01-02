@@ -18,6 +18,7 @@ pub(super) mod finish;
 pub mod primary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
+pub(super) mod timing;
 
 use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
@@ -113,6 +114,7 @@ pub struct StudioPathTracer {
     finishes: finish::FinishMaps,
     atrous_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
+    timing: timing::Timing,
     presenter: RtPresenter,
     trace_pipeline: wgpu::ComputePipeline,
     trace_hw: Option<pathtrace_hw::HwTrace>,
@@ -337,6 +339,7 @@ impl StudioPathTracer {
             trace_bgl,
             atrous_bgl,
             tonemap_bgl,
+            timing: timing::Timing::default(),
             presenter,
             trace_pipeline,
             trace_hw,
@@ -876,6 +879,7 @@ impl StudioPathTracer {
         self.encode_trace_pass(encoder, use_hw, use_restir, frame_seed, true);
         let cur_idx = self.accum_index;
         self.svgf.encode_svgf(
+            &self.timing,
             &self.device,
             &self.queue,
             encoder,
@@ -1012,6 +1016,7 @@ impl StudioPathTracer {
         format: wgpu::TextureFormat,
     ) {
         self.presenter.encode_present(
+            self.timing.composition(),
             &self.device,
             encoder,
             &self.targets.output_view,
@@ -1233,6 +1238,7 @@ impl StudioPathTracer {
                     return;
                 };
                 Some(restir.encode(
+                    &self.timing,
                     &self.device,
                     &self.queue,
                     encoder,
@@ -1367,7 +1373,7 @@ impl StudioPathTracer {
 
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cadio rt trace pass"),
-            timestamp_writes: None,
+            timestamp_writes: self.timing.pass("transport"),
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
@@ -1448,6 +1454,7 @@ impl StudioPathTracer {
 
     fn encode_atrous_denoise(&self, encoder: &mut wgpu::CommandEncoder) {
         encode_atrous_denoise_passes(
+            &self.timing,
             &self.device,
             &self.queue,
             encoder,
@@ -1464,6 +1471,7 @@ impl StudioPathTracer {
 
     fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
         encode_tonemap_pass(
+            &self.timing,
             &self.device,
             &self.queue,
             encoder,

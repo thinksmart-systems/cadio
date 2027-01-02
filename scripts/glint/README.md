@@ -50,3 +50,39 @@ and no unknown IDs. Frame IDs are local to each process. Each timed frame uses
 its own callback, never an ID copied from another run. Exit codes 0 and 1 cover
 the two timing windows only (pass or fail), 2 means unavailable. Smoke always
 returns 2. Check the hardware, warmup and quality evidence independently.
+
+## Pacing and reconstruction
+
+The driver schedules sends independently of ordered replies, with a bounded
+32-entry reply queue. Backpressure or a refused command stops the run and
+retains the original denominator. On macOS, compare the actual sender
+monotonic time to native presentation. Include dispatch delay and reject
+a late final input, even if delivery to the app was delayed before input one.
+The other platforms still require a native clock and display integration.
+
+On a timestamp-capable direct device, `gpu.elapsed_ns` covers the first
+instrumented pass through composition. `gpu.stages_ns` lists ordered
+pass durations (including repeated filters). ReSTIR initial visibility and
+candidate generation are fused. A busy map, unsupported device or invalid
+sample leaves GPU timing unavailable. The tiny timing buffer has no pixels.
+CPU scene preparation, device queue completion and native feedback are
+separate measurements. Acceleration builds submitted before the first
+instrumented pass are excluded from this GPU interval.
+
+The direct path changes only the internal sample grid. When at least three
+consecutive GPU measurements exceed 18 ms, reduce one tier. Require eight
+consecutive measurements at or below 10 ms to raise it. Ignore missing
+samples and retire the old feedback slot on a tier switch. Full-resolution
+output and the unjittered engineering pick remain independent.
+
+Reconstruction consumes the scene-linear signal and guides from the same
+encoded sample. Preserve the tab, scene, material and lighting revisions,
+current and previous transforms, jitter, exposure, sampled and drawable
+sizes. Motion points from current to previous unjittered position in output
+pixels with positive Y down. Pair positive view depth, world normal,
+roughness, linear diffuse and specular albedos, instance and primitive IDs
+with confidence. Unreliable secondary correspondences reject history.
+A repeated blit cannot advance the pose or sample count. A changed
+view invalidates the raw sum and count. Direct-light reservoirs, any
+indirect cache and filtered HDR display history have separate validity
+tests. Never write the filtered result back to the raw integrator.

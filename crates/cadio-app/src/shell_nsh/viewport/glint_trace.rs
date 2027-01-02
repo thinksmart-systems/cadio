@@ -85,9 +85,9 @@ pub(super) fn stats(tracer: &StudioPathTracer) -> Value {
         "filtered_frames":tracer.filtered_history_frames(),"di_enabled":tracer.restir_di_enabled()})
 }
 
-pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) {
+pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) -> u64 {
     if !enabled() {
-        return;
+        return 0;
     }
     let id = FRAME.fetch_add(1, Relaxed) + 1;
     marker::draw(frame, id);
@@ -106,4 +106,5 @@ pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) 
         });
     }));
     frame.on_gpu_done(move || event("gpu_done", || json!({"frame":id})));
+    id
 }

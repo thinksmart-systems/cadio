@@ -135,6 +135,7 @@ pub mod pathtrace_restir {
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn encode(
             &mut self,
+            _timing: &crate::gpu::pathtrace::timing::Timing,
             _device: &wgpu::Device,
             _queue: &wgpu::Queue,
             _encoder: &mut wgpu::CommandEncoder,

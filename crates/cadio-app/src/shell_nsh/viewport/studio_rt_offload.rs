@@ -386,7 +386,7 @@ impl HwOffloadWorker {
             return false;
         };
         self.presenter
-            .encode_present(device, encoder, uploaded.view(), target, format);
+            .encode_present(None, device, encoder, uploaded.view(), target, format);
         true
     }
 }
