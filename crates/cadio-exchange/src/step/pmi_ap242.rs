@@ -193,7 +193,7 @@ fn step_text_with_semantic_pmi_scoped(
     let pmi_mm_to_file = 1.0 / millimetres_per(file_unit);
     let mut entities = Entities::new();
 
-    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'".to_owned());
+    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'");
     let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
 
@@ -213,7 +213,7 @@ fn step_text_with_semantic_pmi_scoped(
         )?;
     }
 
-    let mut text = String::with_capacity(entities.lines.len() * 96);
+    let mut text = String::with_capacity(entities.data_str().len() + 384);
     text.push_str("ISO-10303-21;\nHEADER;\n");
     let faces = if body
         .surfaces
@@ -235,10 +235,7 @@ fn step_text_with_semantic_pmi_scoped(
     text.push_str("FILE_NAME('cadio_ap242.step','',(''),(''),'cadio','cadio-exchange','');\n");
     text.push_str("FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));\n");
     text.push_str("ENDSEC;\nDATA;\n");
-    for line in &entities.lines {
-        text.push_str(line);
-        text.push('\n');
-    }
+    text.push_str(entities.data_str());
     text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(text)
 }

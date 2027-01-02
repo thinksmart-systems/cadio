@@ -400,24 +400,54 @@ pub(super) fn simplify_chords(sampled: &mut Vec<Point3>, tolerance: Tolerance) {
 /// the two arcs meeting there, and a corner one part in `1e9` apart is an open edge in the mesh. The
 /// vertex is the corner both faces share, so both rings end exactly there.
 pub(super) fn snap_corners(edge: &cadio_model::Edge, sampled: &mut [Point3], body: &Body) {
-    let ends = edge.vertices.map(|id| body.vertex(id));
-    // A closed rim has no corner to snap: both of its ends are the same point, and moving them
-    // along the circle would open the ring.
-    if edge.vertices[0] == edge.vertices[1] {
-        return;
-    }
     // Mesh resolution controls chords, not vertex identity. Each
     // incident edge shares the endpoint certified by the model.
-    if let [Some(first), Some(last)] = ends {
-        if let Some(start) = sampled.first_mut()
-            && start.distance(first.point) <= first.tolerance.linear()
-        {
-            *start = first.point;
+    if edge.vertices[0] == edge.vertices[1] {
+        // A closed rim that meets a seam edge at its single topological vertex must share that
+        // exact vertex coordinate so the seam and rim do not split apart at the 1e-9 boundary.
+        if let Some(vertex) = body.vertex(edge.vertices[0]) {
+            if let Some(start) = sampled.first_mut()
+                && start.distance(vertex.point) <= vertex.tolerance.linear()
+            {
+                *start = vertex.point;
+            }
+            if sampled.len() > 1
+                && let Some(end) = sampled.last_mut()
+                && end.distance(vertex.point) <= vertex.tolerance.linear()
+            {
+                *end = vertex.point;
+            }
         }
-        if let Some(end) = sampled.last_mut()
-            && end.distance(last.point) <= last.tolerance.linear()
-        {
-            *end = last.point;
+        return;
+    }
+    let ends = edge.vertices.map(|id| body.vertex(id));
+    if let [Some(first), Some(last)] = ends {
+        let chord = first.point.distance(last.point);
+        let snap_tol_first = first
+            .tolerance
+            .linear()
+            .max(edge.tolerance.linear())
+            .max(body.tolerance.linear())
+            .max(1e-2 * chord);
+        let snap_tol_last = last
+            .tolerance
+            .linear()
+            .max(edge.tolerance.linear())
+            .max(body.tolerance.linear())
+            .max(1e-2 * chord);
+        if let Some(start) = sampled.first_mut() {
+            let d_first = start.distance(first.point);
+            let d_last = start.distance(last.point);
+            if d_first <= snap_tol_first && d_first < d_last {
+                *start = first.point;
+            }
+        }
+        if let Some(end) = sampled.last_mut() {
+            let d_last = end.distance(last.point);
+            let d_first = end.distance(first.point);
+            if d_last <= snap_tol_last && d_last < d_first {
+                *end = last.point;
+            }
         }
     }
 }
@@ -655,6 +685,84 @@ pub(super) fn band(
         }
     }
     triangles
+}
+
+/// Split any interior generator edge of a closed cylinder/cone `band` that happens to coincide
+/// with an unrelated topological `Line` edge of `body` (e.g. a bore tangent to a planar wall).
+///
+/// Splitting an interior straight generator at its exact midpoint keeps the new vertex on the
+/// exact ruled surface and prevents the cylinder's interior chord from aliasing the tangent edge.
+pub(super) fn split_aliased_band_chords(
+    body: &Body,
+    face: &cadio_model::Face,
+    triangles: &mut Vec<Triangle>,
+) {
+    let key_pt = |p: Point3| {
+        (
+            (p.x * 1e9).round() as i64,
+            (p.y * 1e9).round() as i64,
+            (p.z * 1e9).round() as i64,
+        )
+    };
+    let key_edge = |a: Point3, b: Point3| {
+        let (ka, kb) = (key_pt(a), key_pt(b));
+        if ka < kb { (ka, kb) } else { (kb, ka) }
+    };
+    let face_edges: BTreeSet<EntityId> = face
+        .loops
+        .iter()
+        .flat_map(|l| l.coedges.iter().map(|c| c.edge))
+        .collect();
+    let mut foreign_lines: BTreeSet<EdgeKey> = BTreeSet::new();
+    for edge in &body.edges {
+        if face_edges.contains(&edge.id) {
+            continue;
+        }
+        if matches!(body.curve(edge.curve), Some(CurveDef::Line { .. }))
+            && let (Some(v0), Some(v1)) =
+                (body.vertex(edge.vertices[0]), body.vertex(edge.vertices[1]))
+        {
+            foreign_lines.insert(key_edge(v0.point, v1.point));
+        }
+    }
+    if foreign_lines.is_empty() {
+        return;
+    }
+    let mut counts: BTreeMap<EdgeKey, usize> = BTreeMap::new();
+    for t in triangles.iter() {
+        for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            *counts.entry(key_edge(a, b)).or_default() += 1;
+        }
+    }
+    let to_split: BTreeSet<EdgeKey> = counts
+        .into_iter()
+        .filter_map(|(k, c)| (c == 2 && foreign_lines.contains(&k)).then_some(k))
+        .collect();
+    if to_split.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(triangles.len() + to_split.len() * 2);
+    for t in triangles.drain(..) {
+        let corners = [t.a, t.b, t.c];
+        let mut split_slot = None;
+        for idx in 0..3 {
+            if to_split.contains(&key_edge(corners[idx], corners[(idx + 1) % 3])) {
+                split_slot = Some(idx);
+                break;
+            }
+        }
+        if let Some(idx) = split_slot {
+            let a = corners[idx];
+            let b = corners[(idx + 1) % 3];
+            let c = corners[(idx + 2) % 3];
+            let mid = Point3::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z));
+            out.push(Triangle { a, b: mid, c });
+            out.push(Triangle { a: mid, b, c });
+        } else {
+            out.push(t);
+        }
+    }
+    *triangles = out;
 }
 
 /// Conforming closed band tessellation for a `SurfaceDef::Extrusion` face bounded by two

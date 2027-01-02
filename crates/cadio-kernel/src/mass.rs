@@ -5,6 +5,8 @@ use cylinder::cylinder_patch;
 pub use cylinder::patch_area_with_steps;
 mod polar;
 mod regular;
+mod revolution;
+use revolution::revolution_integrals;
 mod ruled;
 mod shells;
 pub use shells::try_shell_volumes;
@@ -49,8 +51,8 @@ fn refuse_unanswerable_face(body: &Body) -> Result<(), KernelError> {
                     if axis.normalized().is_none()
                         || !major_radius.is_finite()
                         || !minor_radius.is_finite()
-                        || *major_radius <= 0.0
                         || *minor_radius <= 0.0
+                        || *major_radius + *minor_radius <= 0.0
                     {
                         return Err(KernelError::unsupported(
                             Capability::MassProperties,
@@ -572,9 +574,11 @@ fn volume_term(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, Ke
             major_radius,
             minor_radius,
         } => torus_integrals(body, face, *centre, *axis, *major_radius, *minor_radius).1,
-        // A surface of revolution has no closed form in the generator's own parameter: its term is
-        // the same divergence integral over the same box.
-        SurfaceDef::Revolution { .. } => parameter_integrals(surface, face).1 * (1.0 / 3.0),
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => revolution_integrals(body, face, *axis_origin, *axis_dir, generator).1,
         SurfaceDef::Offset { .. } => offset_integrals(body, face, surface).1,
     })
 }
@@ -660,7 +664,11 @@ fn surface_area(body: &Body, face: &Face, surface: &SurfaceDef) -> Result<f64, K
             major_radius,
             minor_radius,
         } => torus_integrals(body, face, *centre, *axis, *major_radius, *minor_radius).0,
-        SurfaceDef::Revolution { .. } => parameter_integrals(surface, face).0,
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir,
+            generator,
+        } => revolution_integrals(body, face, *axis_origin, *axis_dir, generator).0,
         SurfaceDef::Offset { .. } => offset_integrals(body, face, surface).0,
     })
 }
@@ -1118,12 +1126,13 @@ fn trimmed_terms(
 
 fn patch_region(body: &Body, face: &Face, surface: &cadio_model::NurbsSurface) -> Region {
     let rings = crate::tessellate::rings_of(body, face, body.tolerance);
-    crate::nurbs::region(
-        face,
-        surface,
-        &rings,
-        body.tolerance.linear().max(face.tolerance.linear()),
-    )
+    let mut tol = body.tolerance.linear().max(face.tolerance.linear());
+    for c in face.loops.iter().flat_map(|l| &l.coedges) {
+        if let Some(edge) = body.edge(c.edge) {
+            tol = tol.max(edge.tolerance.linear());
+        }
+    }
+    crate::nurbs::region(face, surface, &rings, tol)
 }
 
 fn nurbs_volume_term(surface: &cadio_model::NurbsSurface, origin: Vector3) -> f64 {

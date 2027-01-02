@@ -65,7 +65,7 @@ pub(super) fn warm_start_nurbs_uv(
             break;
         }
     }
-    let (at, _, _) = crate::nurbs::evaluate(surface, u, v);
+    let at = crate::nurbs::evaluate_point(surface, u, v);
     ((Vector3::from(at) - target).length() <= admitted).then_some((u, v))
 }
 

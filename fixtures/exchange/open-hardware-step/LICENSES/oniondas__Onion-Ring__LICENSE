@@ -1,0 +1,20 @@
+Onion Ring
+Copyright (c) 2026 oniondas
+
+This repository is released under two licences.
+
+Hardware: CERN Open Hardware Licence Version 2 - Permissive (CERN-OHL-P-2.0).
+  Covers the design files: schematics, board layout, libraries, fabrication
+  outputs, mechanical CAD, and the documentation and images that describe
+  them (hardware/, mech/, docs/). Full text: LICENSE-HARDWARE.
+
+Software: MIT License.
+  Covers all source code: firmware, algorithms, protocol, simulations, tools,
+  tests, the web app, and the scripts inside hardware/ and mech/.
+  Full text: LICENSE-SOFTWARE.
+
+Files that carry their own licence header keep that licence. Third-party
+component models and footprints remain under their original terms.
+
+The hardware design is provided "as is", without warranty. It has not been
+built or tested and is not a medical device.

@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn classify_candidate(
     candidate: &CandidateEdge,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
     splitter_index: &SplitterIndex,
     basis: &CameraBasis,
     tol_2d: f64,
@@ -58,7 +58,7 @@ pub(super) fn classify_line_segment(
     p0: Point3,
     p1: Point3,
     candidate: &CandidateEdge,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
     splitter_index: &SplitterIndex,
     basis: &CameraBasis,
     tol_2d: f64,
@@ -173,7 +173,7 @@ pub(super) fn classify_coplanar_circle(
     sweep: f64,
     is_full: bool,
     candidate: &CandidateEdge,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
     splitter_index: &SplitterIndex,
     tol_2d: f64,
     depth_eps: f64,
@@ -512,7 +512,7 @@ pub(super) fn is_point_occluded(
     q: [f64; 2],
     z: f64,
     candidate: &CandidateEdge,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
     depth_eps: f64,
 ) -> bool {
     let ray_origin =
@@ -577,13 +577,13 @@ pub(super) fn is_point_occluded(
 }
 
 pub(super) fn ray_hits_occluding_face(
-    occ: &OccludingFace<'_>,
+    occ: &OccludingFace<'_, '_>,
     candidate: &CandidateEdge,
     ray_origin: Point3,
     ray_dir: Vector3,
     z_cand: f64,
     depth_eps: f64,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
 ) -> bool {
     let within_section = |p: Point3| -> bool {
         match face_index.section {
@@ -624,7 +624,7 @@ pub(super) fn ray_hits_occluding_face(
         if adj_curved && occ.surface.eval(u, v).normal.dot(ray_dir).abs() <= 0.1 {
             return false;
         }
-        occ.contains_uv((u, v), face_index.tol)
+        occ.contains_uv((u, v))
     };
 
     match occ.surface {

@@ -1,5 +1,8 @@
-//! Reuse one set of surface samples across all spatial trims on a face.
-use super::{NurbsSurface, Point3, evaluate};
+//! Reuse one set of surface samples across all spatial trims on a face, and pre-collapse
+//! fixed-`v` slices for fast repeated iso-`v` quadrature along `u`.
+use super::{
+    NurbsSurface, Point3, Vector3, basis_with_derivatives, evaluate, evaluate_point, find_span,
+};
 
 type Parameters = (f64, f64);
 
@@ -25,7 +28,7 @@ impl<'a> TrimProjection<'a> {
         let us = stations(us, &surface.knots_u);
         let vs = stations(vs, &surface.knots_v);
         let samples = super::projection_grid(surface, &us, &vs)
-            .map(|(u, v)| (u, v, evaluate(surface, u, v).0))
+            .map(|(u, v)| (u, v, evaluate_point(surface, u, v)))
             .collect();
         Self { surface, samples }
     }
@@ -88,6 +91,11 @@ impl<'a> TrimProjection<'a> {
         (gap <= tolerance).then_some((u, v))
     }
 
+    pub(crate) fn closest_within(&self, point: Point3, tolerance: f64) -> Option<(f64, f64, f64)> {
+        let (gap, u, v) = self.closest(point)?;
+        (gap <= tolerance).then_some((gap, u, v))
+    }
+
     /// Measure the fit of the same spatial curve that bounds the integral.
     /// Partition rational splines at every distinct knot, including short spans.
     pub fn curve(&self, curve: &cadio_model::CurveDef) -> Option<(f64, Vec<Parameters>)> {
@@ -100,25 +108,59 @@ impl<'a> TrimProjection<'a> {
         subdivisions: u32,
     ) -> Option<(f64, Vec<Parameters>)> {
         let ([u0, u1], [v0, v1]) = self.surface.domain();
+        let max_du = 0.1 * (u1 - u0);
+        let max_dv = 0.1 * (v1 - v0);
         let mut points = Vec::new();
         let mut residual = 0f64;
         let mut prev_uv: Option<Parameters> = None;
+        let mut verified_gap = 0.0_f64;
         let mut add = |t| {
             let p = curve.point_at(t);
             let target: cadio_model::Vector3 = p.into();
-            let hit_tol = 1e-5 * (1.0 + target.length()).min(10.0);
+            let hit_tol = 1e-10 * (1.0 + target.length()).min(10.0);
             // Warm-start Newton from the previous sample along the curve so closely spaced
-            // opposite skins (e.g. a thin airfoil trailing edge) stay on the continuous branch.
-            let warm = prev_uv.and_then(|seed| {
-                crate::surface_eval::refine_spline(self.surface, target, seed, (u0, u1), (v0, v1))
-            });
-            let (distance, u, v) = match warm {
-                Some((gap, ru, rv)) if gap <= hit_tol => (gap, ru, rv),
-                Some((w_gap, wu, wv)) => match self.closest(p) {
-                    Some((c_gap, cu, cv)) if c_gap < w_gap => (c_gap, cu, cv),
-                    _ => (w_gap, wu, wv),
+            // opposite skins stay on the continuous branch. Bound warm admission by the last
+            // globally verified gap (`verified_gap`, capped at `5e-3`) rather than feeding back
+            // warm-branch residuals, preventing multiplicative drift across consecutive samples.
+            let warm_tol = hit_tol.max((verified_gap * 1.15).min(5e-3));
+            let (distance, u, v) = match prev_uv {
+                Some((pu, pv)) => match crate::surface_eval::refine_spline(
+                    self.surface,
+                    target,
+                    (pu, pv),
+                    (u0, u1),
+                    (v0, v1),
+                ) {
+                    Some((gap, ru, rv))
+                        if gap <= hit_tol
+                            || (gap <= warm_tol
+                                && (ru - pu).abs() <= max_du
+                                && (rv - pv).abs() <= max_dv) =>
+                    {
+                        if gap <= hit_tol {
+                            verified_gap = verified_gap.min(gap);
+                        }
+                        (gap, ru, rv)
+                    }
+                    Some((w_gap, wu, wv)) => {
+                        let best = match self.closest(p) {
+                            Some((c_gap, cu, cv)) if c_gap < w_gap => (c_gap, cu, cv),
+                            _ => (w_gap, wu, wv),
+                        };
+                        verified_gap = best.0;
+                        best
+                    }
+                    None => {
+                        let best = self.closest(p)?;
+                        verified_gap = best.0;
+                        best
+                    }
                 },
-                None => self.closest(p)?,
+                None => {
+                    let best = self.closest(p)?;
+                    verified_gap = best.0;
+                    best
+                }
             };
             residual = residual.max(distance);
             prev_uv = Some((u, v));
@@ -152,6 +194,95 @@ impl<'a> TrimProjection<'a> {
             span(0., 1., subdivisions)?;
         }
         Some((residual, points))
+    }
+}
+
+/// Reusable 1D slice of a `NurbsSurface` collapsed along a fixed `v` parameter.
+///
+/// By tensor-product distributivity, collapsing the `degree_v + 1` active `v`-basis weights once
+/// per `v` reduces every subsequent `(point, du, dv)` evaluation along `u` to a 1D B-spline pass.
+pub(crate) struct IsoVSlice {
+    h_pos: Vec<[f64; 4]>,
+    h_dv: Vec<[f64; 4]>,
+    u_low: f64,
+    u_high: f64,
+}
+
+impl IsoVSlice {
+    pub(crate) fn new() -> Self {
+        Self {
+            h_pos: Vec::new(),
+            h_dv: Vec::new(),
+            u_low: 0.0,
+            u_high: 0.0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self, surface: &NurbsSurface, v: f64) {
+        let ([u_low, u_high], [v_low, v_high]) = surface.domain();
+        self.u_low = u_low;
+        self.u_high = u_high;
+        let v = v.clamp(v_low, v_high);
+        let nu = surface.control.len();
+        let nv = surface.control[0].len();
+        let span_v = find_span(&surface.knots_v, surface.degree_v, nv, v);
+        let (values_v, derivatives_v) =
+            basis_with_derivatives(&surface.knots_v, surface.degree_v, span_v, v);
+        let vals_v = values_v.as_slice();
+        let derivs_v = derivatives_v.as_slice();
+        self.h_pos.clear();
+        self.h_dv.clear();
+        self.h_pos.reserve(nu);
+        self.h_dv.reserve(nu);
+        for row in 0..nu {
+            let mut hp = [0.0; 4];
+            let mut hdv = [0.0; 4];
+            for (col, (&bv, &dbv)) in vals_v.iter().zip(derivs_v.iter()).enumerate() {
+                let second = span_v - surface.degree_v + col;
+                let w = surface.weights[row][second];
+                let c = surface.control[row][second];
+                let h = [c.x * w, c.y * w, c.z * w, w];
+                for axis in 0..4 {
+                    hp[axis] += h[axis] * bv;
+                    hdv[axis] += h[axis] * dbv;
+                }
+            }
+            self.h_pos.push(hp);
+            self.h_dv.push(hdv);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn eval(&self, surface: &NurbsSurface, u: f64) -> (Point3, Vector3, Vector3) {
+        let u = u.clamp(self.u_low, self.u_high);
+        let span_u = find_span(&surface.knots_u, surface.degree_u, self.h_pos.len(), u);
+        let (values_u, derivatives_u) =
+            basis_with_derivatives(&surface.knots_u, surface.degree_u, span_u, u);
+        let vals_u = values_u.as_slice();
+        let derivs_u = derivatives_u.as_slice();
+        let mut point = [0.0; 4];
+        let mut along_u = [0.0; 4];
+        let mut along_v = [0.0; 4];
+        for (row, (&bu, &dbu)) in vals_u.iter().zip(derivs_u.iter()).enumerate() {
+            let first = span_u - surface.degree_u + row;
+            let hp = self.h_pos[first];
+            let hdv = self.h_dv[first];
+            for axis in 0..4 {
+                point[axis] += hp[axis] * bu;
+                along_u[axis] += hp[axis] * dbu;
+                along_v[axis] += hdv[axis] * bu;
+            }
+        }
+        let w = point[3];
+        let place = Point3::new(point[0] / w, point[1] / w, point[2] / w);
+        let partial = |d: [f64; 4]| {
+            Vector3::new(
+                (d[0] - place.x * d[3]) / w,
+                (d[1] - place.y * d[3]) / w,
+                (d[2] - place.z * d[3]) / w,
+            )
+        };
+        (place, partial(along_u), partial(along_v))
     }
 }
 

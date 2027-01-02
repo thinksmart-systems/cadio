@@ -18,14 +18,13 @@ use cadio_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::classify::PreparedFaceTrim;
 use crate::error::KernelError;
 use crate::spatial::{Aabb3, Bvh};
 use crate::surface_eval::SurfaceEval;
 use crate::tessellate::{Triangle, rings_of, tessellate_faces};
 
 mod occlusion;
-use occlusion::OccludingFace;
+use occlusion::{FacePrep, OccludingFace, SceneFaceCache};
 mod balloon;
 mod bounds;
 mod break_view;
@@ -33,6 +32,7 @@ mod classify;
 mod extract;
 mod section;
 mod sheet;
+mod silhouette;
 
 pub use balloon::*;
 use bounds::*;
@@ -41,6 +41,7 @@ use classify::*;
 use extract::*;
 use section::*;
 pub use sheet::*;
+use silhouette::*;
 
 /// Orthographic or custom camera view direction for 2D drawing projection.
 ///
@@ -346,11 +347,12 @@ pub fn project_section_view(
 
 /// Generate a standard orthographic sheet (`front`, `top`, `right`, `iso`) for a scene.
 pub fn orthographic_sheet(bodies: &[(&str, &Body)], tol: Tolerance) -> OrthographicSheet {
+    let cache = SceneFaceCache::new(bodies, tol);
     OrthographicSheet {
-        front: project_scene(bodies, ProjectionView::Front, tol),
-        top: project_scene(bodies, ProjectionView::Top, tol),
-        right: project_scene(bodies, ProjectionView::Right, tol),
-        iso: project_scene(bodies, ProjectionView::Iso, tol),
+        front: project_scene_with_cache(bodies, None, ProjectionView::Front, tol, &cache),
+        top: project_scene_with_cache(bodies, None, ProjectionView::Top, tol, &cache),
+        right: project_scene_with_cache(bodies, None, ProjectionView::Right, tol, &cache),
+        iso: project_scene_with_cache(bodies, None, ProjectionView::Iso, tol, &cache),
     }
 }
 
@@ -496,6 +498,17 @@ fn project_scene_internal(
     view: ProjectionView,
     tol: Tolerance,
 ) -> DrawingProjection {
+    let cache = SceneFaceCache::new(bodies, tol);
+    project_scene_with_cache(bodies, section, view, tol, &cache)
+}
+
+fn project_scene_with_cache<'a>(
+    bodies: &[(&str, &'a Body)],
+    section: Option<(Point3, Vector3)>,
+    view: ProjectionView,
+    tol: Tolerance,
+    cache: &SceneFaceCache<'a>,
+) -> DrawingProjection {
     let basis = CameraBasis::from_view(view);
     if bodies.is_empty() {
         return DrawingProjection {
@@ -566,6 +579,7 @@ fn project_scene_internal(
                     tol,
                     tol_2d,
                     ang_tol,
+                    cache,
                     &mut candidates,
                 );
             }
@@ -592,12 +606,13 @@ fn project_scene_internal(
                 tol,
                 tol_2d,
                 ang_tol,
+                cache,
                 &mut candidates,
             );
         }
     }
 
-    let occluding_faces = collect_occluding_faces(bodies, &basis, tol, tol_2d);
+    let occluding_faces = collect_occluding_faces(bodies, &basis, tol, tol_2d, cache);
     let face_index = FaceOccluderIndex::build(
         occluding_faces,
         cut_caps,
@@ -752,22 +767,21 @@ struct CutCapOccluder {
     min_depth: f64,
 }
 
-struct FaceOccluderIndex<'a> {
-    faces: Vec<OccludingFace<'a>>,
+struct FaceOccluderIndex<'a, 'c> {
+    faces: Vec<OccludingFace<'a, 'c>>,
     face_bvh: Bvh,
     cut_caps: Vec<CutCapOccluder>,
     section: Option<(Point3, Vector3, f64)>,
     basis: CameraBasis,
     min_ray_z: f64,
-    tol: Tolerance,
     inv_tol: f64,
     tol_2d: f64,
     scene_scale: f64,
 }
 
-impl<'a> FaceOccluderIndex<'a> {
+impl<'a, 'c> FaceOccluderIndex<'a, 'c> {
     fn build(
-        mut faces: Vec<OccludingFace<'a>>,
+        mut faces: Vec<OccludingFace<'a, 'c>>,
         cut_caps: Vec<CutCapOccluder>,
         section: Option<(Point3, Vector3, f64)>,
         basis: &CameraBasis,
@@ -812,7 +826,6 @@ impl<'a> FaceOccluderIndex<'a> {
             section,
             basis: *basis,
             min_ray_z,
-            tol,
             inv_tol,
             tol_2d,
             scene_scale,

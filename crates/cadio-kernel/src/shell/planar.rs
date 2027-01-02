@@ -1,4 +1,4 @@
-use super::offset::compute_offset_vertex;
+use super::offset::{OffsetIncidence, compute_offset_vertex};
 use super::*;
 
 // -------------------------------------------------------------------------------------------------
@@ -125,9 +125,19 @@ fn concave_planar_shell(
         ));
     }
 
+    let empty_released = BTreeSet::new();
+    let incidence = OffsetIncidence::build(body, &empty_released);
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     for vertex in &body.vertices {
-        let pt = compute_offset_vertex(body, vertex, &edits, &BTreeSet::new(), -wall, tolerance)?;
+        let pt = compute_offset_vertex(
+            body,
+            vertex,
+            &incidence.faces,
+            incidence.for_vertex(vertex.id),
+            &edits,
+            -wall,
+            tolerance,
+        )?;
         new_vertex_pts.insert(vertex.id, pt);
     }
 

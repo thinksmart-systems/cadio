@@ -1,5 +1,7 @@
 use super::curved::{build_open_rim_surface, orient_rim_wall_sense};
-use super::offset::{compute_offset_edge_curve, compute_offset_vertex, fill_nurbs_trim_pcurves};
+use super::offset::{
+    OffsetIncidence, compute_offset_edge_curve, compute_offset_vertex, fill_nurbs_trim_pcurves,
+};
 use super::offset_surface::offset_surface_def;
 use super::rim::closed_rim;
 use super::*;
@@ -46,13 +48,16 @@ pub fn thicken_sheet(
 
     // Recompute offset vertex positions and offset curves.
     let adj = Adjacency::build(sheet);
+    let empty_released = BTreeSet::new();
+    let incidence = OffsetIncidence::build(sheet, &empty_released);
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     for vertex in &sheet.vertices {
         let pt = compute_offset_vertex(
             sheet,
             vertex,
+            &incidence.faces,
+            incidence.for_vertex(vertex.id),
             &base_offsets,
-            &BTreeSet::new(),
             thickness,
             tolerance,
         )?;
@@ -64,8 +69,9 @@ pub fn thicken_sheet(
         let curve = compute_offset_edge_curve(
             sheet,
             edge,
+            &incidence.faces,
+            incidence.for_edge(edge.id),
             &base_offsets,
-            &BTreeSet::new(),
             &new_vertex_pts,
             thickness,
             tolerance,

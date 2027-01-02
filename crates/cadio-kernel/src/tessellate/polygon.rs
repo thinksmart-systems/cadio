@@ -81,17 +81,19 @@ pub(super) fn triangulate_rings(
         return Ok(Vec::new());
     }
 
-    let tris_opt = monotone_triangulate_pslg(&pts2, &ring_ranges).or_else(|| {
-        // Axis-aligned horizontal edges can create sweep tie-breaks where monotone partitioning
-        // returns None; retry once with an irrational-angle rotation of the 2D projection.
-        const THETA: f64 = 0.371_234_5;
-        let (sin_t, cos_t) = THETA.sin_cos();
-        let pts2_rot: Vec<(f64, f64)> = pts2
-            .iter()
-            .map(|&(u, v)| (u * cos_t - v * sin_t, u * sin_t + v * cos_t))
-            .collect();
-        monotone_triangulate_pslg(&pts2_rot, &ring_ranges)
-    });
+    let tris_opt = monotone_triangulate_pslg(&pts2, &ring_ranges)
+        .or_else(|| {
+            // Axis-aligned horizontal edges can create sweep tie-breaks where monotone partitioning
+            // returns None; retry once with an irrational-angle rotation of the 2D projection.
+            const THETA: f64 = 0.371_234_5;
+            let (sin_t, cos_t) = THETA.sin_cos();
+            let pts2_rot: Vec<(f64, f64)> = pts2
+                .iter()
+                .map(|&(u, v)| (u * cos_t - v * sin_t, u * sin_t + v * cos_t))
+                .collect();
+            monotone_triangulate_pslg(&pts2_rot, &ring_ranges)
+        })
+        .or_else(|| cdt_triangulate_pslg(&pts2, &ring_ranges));
     if let Some(tris) = tris_opt {
         let mut out = Vec::with_capacity(tris.len());
         for (i, j, k) in tris {
@@ -562,7 +564,48 @@ pub(super) fn bridge_and_ear_clip(
                 allow_collinear = true;
                 no_clip_streak = 0;
             } else {
-                break;
+                // Degenerate or grazing remaining pocket: never drop boundary vertices silently;
+                // clip the best-scoring remaining ear so every boundary chord stays watertight.
+                let mut best: Option<(bool, f64, usize)> = None;
+                let mut scan = curr;
+                for _ in 0..remaining {
+                    let p_idx = prev[scan];
+                    let nx_idx = next[scan];
+                    let (a2, b2, c2) = (points[p_idx].1, points[scan].1, points[nx_idx].1);
+                    let a = cross2(a2, b2, c2);
+                    let clean = !points.iter().enumerate().any(|(other, &(_, pt))| {
+                        alive[other]
+                            && other != p_idx
+                            && other != scan
+                            && other != nx_idx
+                            && !coincident2(pt, a2)
+                            && !coincident2(pt, b2)
+                            && !coincident2(pt, c2)
+                            && point_in_tri2(pt, a2, b2, c2)
+                    });
+                    if best.is_none_or(|(bc, ba, _)| (clean && !bc) || (clean == bc && a > ba)) {
+                        best = Some((clean, a, scan));
+                    }
+                    scan = nx_idx;
+                }
+                let Some((_, _, pick)) = best else {
+                    break;
+                };
+                let p_idx = prev[pick];
+                let nx_idx = next[pick];
+                triangles.push(Triangle {
+                    a: points[p_idx].0,
+                    b: points[pick].0,
+                    c: points[nx_idx].0,
+                });
+                alive[pick] = false;
+                next[p_idx] = nx_idx;
+                prev[nx_idx] = p_idx;
+                remaining -= 1;
+                no_clip_streak = 0;
+                allow_collinear = false;
+                curr = nx_idx;
+                continue;
             }
         }
         let p = prev[curr];
@@ -885,6 +928,91 @@ fn monotone_triangulate_pslg(
         return None;
     }
 
+    Some(triangles)
+}
+
+/// Exact-predicate Constrained Delaunay Triangulation fallback for planar or parameter-space
+/// PSLGs where sweep-line monotone partitioning hits grazing tangents or sharp cusps.
+///
+/// Inserts zero Steiner points and certifies exact 2-manifold boundary conformance (every input
+/// boundary chord appears on 1 kept triangle; every interior diagonal appears on 2).
+fn cdt_triangulate_pslg(
+    pts2: &[(f64, f64)],
+    ring_ranges: &[(usize, usize)],
+) -> Option<Vec<(usize, usize, usize)>> {
+    use spade::{
+        ConstrainedDelaunayTriangulation as Cdt, Point2, RefinementParameters, Triangulation,
+    };
+    let n = pts2.len();
+    if n < 3 {
+        return Some(Vec::new());
+    }
+    let spade_pts: Vec<Point2<f64>> = pts2.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let mut edges = Vec::with_capacity(n);
+    for &(start, end) in ring_ranges {
+        let len = end - start;
+        for offset in 0..len {
+            edges.push([start + offset, start + (offset + 1) % len]);
+        }
+    }
+    let mut conflict = false;
+    let mut mesh = Cdt::<_>::try_bulk_load_cdt(spade_pts, edges, |_| conflict = true).ok()?;
+    if conflict || mesh.num_constraints() != n || mesh.num_vertices() != n {
+        return None;
+    }
+    let skip = mesh
+        .refine(
+            RefinementParameters::new()
+                .exclude_outer_faces(true)
+                .keep_constraint_edges()
+                .with_max_additional_vertices(0),
+        )
+        .excluded_faces
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let constraint_edges: BTreeSet<(usize, usize)> = mesh
+        .undirected_edges()
+        .filter(|e| e.is_constraint_edge())
+        .map(|e| {
+            let [a, b] = e.vertices().map(|v| v.fix().index());
+            if a < b { (a, b) } else { (b, a) }
+        })
+        .collect();
+    if constraint_edges.len() != n {
+        return None;
+    }
+    let mut edge_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut triangles = Vec::with_capacity(n);
+    for f in mesh.inner_faces() {
+        if skip.contains(&f.fix()) {
+            continue;
+        }
+        let ids = f.vertices().map(|v| v.fix().index());
+        for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+        triangles.push((ids[0], ids[1], ids[2]));
+    }
+    if triangles.is_empty() {
+        return None;
+    }
+    for (edge, count) in &edge_counts {
+        let expected = if constraint_edges.contains(edge) {
+            1
+        } else {
+            2
+        };
+        if *count != expected {
+            return None;
+        }
+    }
+    if !constraint_edges
+        .iter()
+        .all(|edge| edge_counts.get(edge) == Some(&1))
+    {
+        return None;
+    }
     Some(triangles)
 }
 

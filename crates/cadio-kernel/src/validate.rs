@@ -108,13 +108,13 @@ enum EdgeRule {
 fn validate_solid(body: &Body) -> Result<(), ValidationError> {
     walk_faces(body, EdgeRule::Closed)?;
 
-    // A closed body encloses something, and the mesh is what says which way its faces face: an inside-out body
-    // closes perfectly and weighs `-2000` on a 20 x 10 x 10 box. A body the mesher will not answer for is not
-    // judged here — a refusal to mesh is not a volume of zero, it is an answer this check does not have.
-    if let Ok(triangles) = crate::tessellate::tessellate(body, body.tolerance)
-        && crate::tessellate::is_closed(&triangles)
-    {
-        let enclosed = crate::tessellate::mesh_volume(&triangles);
+    // A closed body encloses positive material. Measure its exact analytic signed volume first;
+    // fall back to triangle-mesh divergence only for surfaces outside the analytic integrator.
+    let enclosed_opt = crate::mass::try_volume(body).ok().or_else(|| {
+        let triangles = crate::tessellate::tessellate(body, body.tolerance).ok()?;
+        crate::tessellate::is_closed(&triangles).then(|| crate::tessellate::mesh_volume(&triangles))
+    });
+    if let Some(enclosed) = enclosed_opt {
         // The scale is the body's own extent, not its distance from the world origin: a 1 mm cube at x = 1e5
         // encloses 1, and judging it by where it sits on the earth would refuse every part drawn far from zero.
         let (mut low, mut high) = (body.vertices[0].point, body.vertices[0].point);
@@ -603,5 +603,11 @@ fn distance_to_segment(point: Point3, from: Point3, to: Point3) -> f64 {
 
 /// Whether a point stands on a curve, to the body's tolerance.
 fn on_curve(curve: &CurveDef, point: Point3, tolerance: f64) -> bool {
+    if matches!(curve, CurveDef::Nurbs(_) | CurveDef::CylinderSeam { .. })
+        && (curve.point_at(0.0).distance(point) <= tolerance
+            || curve.point_at(1.0).distance(point) <= tolerance)
+    {
+        return true;
+    }
     distance_to_curve(curve, point) <= tolerance
 }

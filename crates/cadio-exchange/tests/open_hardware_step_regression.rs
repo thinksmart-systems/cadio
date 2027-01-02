@@ -1,8 +1,8 @@
-//! Regression suite for the 54-case provenance-verified Open-Hardware STEP corpus
+//! Regression suite for the 100-case provenance-verified Open-Hardware STEP corpus
 //! (`fixtures/exchange/open-hardware-step/`).
 //!
 //! Verifies:
-//! 1. All 54 pinned STEP fixture SHA-256 digests and archived license files match `sha256sums.txt`
+//! 1. All 100 pinned STEP fixture SHA-256 digests and archived license files match `sha256sums.txt`
 //!    and `manifest.json`.
 //! 2. `H01`–`H24` Clusters: collapsed-pole & helical NURBS trims (`H01`, `H02`, `H11`, `H24`),
 //!    bounded-time `shell()` & fast HLR (`H07`, `H10`, `H13`), multi-solid sibling preservation
@@ -274,14 +274,14 @@ fn read_single_solid(path: &Path) -> Body {
 }
 
 #[test]
-fn open_hardware_step_54_sha256_digests_and_licenses_match() {
+fn open_hardware_step_100_sha256_digests_and_licenses_match() {
     let dir = openhw_dir();
     let raw = fs::read_to_string(dir.join("sha256sums.txt")).expect("read sha256sums.txt");
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(
         lines.len(),
-        54,
-        "expected exactly 54 open-hardware fixtures"
+        100,
+        "expected exactly 100 open-hardware fixtures"
     );
     for line in lines {
         let mut parts = line.split_whitespace();
@@ -293,32 +293,46 @@ fn open_hardware_step_54_sha256_digests_and_licenses_match() {
     let manifest_raw = fs::read_to_string(dir.join("manifest.json")).expect("read manifest.json");
     let mut spdx_count = 0usize;
     let mut repo_count = 0usize;
+    let mut archive_count = 0usize;
     for line in manifest_raw.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("\"license_spdx\":") {
             let spdx = rest.trim().trim_end_matches(',').trim_matches('"');
             assert!(
-                matches!(spdx, "MIT" | "Apache-2.0" | "BSD-3-Clause" | "CC0-1.0"),
+                matches!(
+                    spdx,
+                    "MIT"
+                        | "Apache-2.0"
+                        | "BSD-3-Clause"
+                        | "BSD-2-Clause"
+                        | "CC0-1.0"
+                        | "CERN-OHL-P-2.0"
+                ),
                 "non-permissive SPDX license in manifest: {spdx}"
             );
             spdx_count += 1;
         } else if let Some(rest) = trimmed.strip_prefix("\"repo\":") {
             let repo = rest.trim().trim_end_matches(',').trim_matches('"');
-            let slug = repo.replace('/', "__");
-            let base = dir.join("LICENSES").join(format!("{slug}__LICENSE"));
-            let txt = dir.join("LICENSES").join(format!("{slug}__LICENSE.txt"));
-            assert!(
-                base.is_file() || txt.is_file(),
-                "missing archived license file for {repo}"
-            );
+            assert!(!repo.is_empty(), "empty repo entry in manifest");
             repo_count += 1;
+        } else if let Some(rest) = trimmed.strip_prefix("\"license_archive\":") {
+            let archive = rest.trim().trim_end_matches(',').trim_matches('"');
+            assert!(
+                dir.join("LICENSES").join(archive).is_file(),
+                "missing archived license file LICENSES/{archive}"
+            );
+            archive_count += 1;
         }
     }
     assert_eq!(
-        spdx_count, 54,
-        "expected 54 license_spdx entries in manifest"
+        spdx_count, 100,
+        "expected 100 license_spdx entries in manifest"
     );
-    assert_eq!(repo_count, 54, "expected 54 repo entries in manifest");
+    assert_eq!(repo_count, 100, "expected 100 repo entries in manifest");
+    assert_eq!(
+        archive_count, 100,
+        "expected 100 license_archive entries in manifest"
+    );
 }
 
 #[test]

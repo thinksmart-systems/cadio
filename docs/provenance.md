@@ -56,3 +56,15 @@ and do not link or redistribute Intel OIDN library code.
 | Asset | Source | License | SHA-256 |
 | --- | --- | --- | --- |
 | `rt_hdr_alb_nrm_small.tza` | `https://github.com/RenderKit/oidn-weights` | Apache-2.0 | `980ea307e7825cae23ed8b1addf8de62ece84b61094795a5631ebf1c91b2e1a7` |
+
+## Open-hardware STEP benchmark corpus
+
+`fixtures/exchange/open-hardware-step/` stores `100` real-world open-hardware STEP AP203/AP214/AP242
+parts and assemblies (`H01`–`H100`, `37,945,917` bytes / `36.19 MiB`) collected from `95` unique
+permissive-license GitHub repositories (`MIT`: 72, `Apache-2.0`: 15, `BSD-3-Clause`: 9,
+`BSD-2-Clause`: 2, `CC0-1.0`: 1, `CERN-OHL-P-2.0`: 1). Every fixture is pinned by upstream
+repository, 40-character Git commit SHA, original source path, and SHA-256 digest in
+`fixtures/exchange/open-hardware-step/manifest.json` and `sha256sums.txt`, with every upstream
+repository's root license archived verbatim under `fixtures/exchange/open-hardware-step/LICENSES/`
+and catalogued in `fixtures/exchange/open-hardware-step/README.md`. Zero copyleft or proprietary
+payloads are admitted.

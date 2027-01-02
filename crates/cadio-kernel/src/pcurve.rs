@@ -76,7 +76,7 @@ pub fn point_at(surface: &SurfaceDef, uv: (f64, f64)) -> Option<Point3> {
                 offset * cos + axis.cross(offset) * sin + axis * (axis.dot(offset) * (1.0 - cos));
             Some(*axis_origin + turned)
         }
-        SurfaceDef::Nurbs(patch) => Some(nurbs::evaluate(patch, u, v).0),
+        SurfaceDef::Nurbs(patch) => Some(nurbs::evaluate_point(patch, u, v)),
         SurfaceDef::Offset { .. } => Some(SurfaceEval::eval(surface, u, v).point),
     }
 }

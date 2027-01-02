@@ -277,7 +277,7 @@ pub fn step_nested_assembly_with_pmi(
     let scale = millimetres_per(assembly.unit) / millimetres_per(file_unit);
     let mut entities = Entities::new();
 
-    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'".to_owned());
+    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'");
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
     let rep_context = product::representation_context(&mut entities, unit_ref);
     let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
@@ -331,7 +331,7 @@ pub fn step_nested_assembly_with_pmi(
         emit_pmi_entities(&mut entities, root_pds, unit_ref, scale, pmi)?;
     }
 
-    let mut text = String::with_capacity(entities.lines.len() * 96);
+    let mut text = String::with_capacity(entities.data_str().len() + 384);
     text.push_str("ISO-10303-21;\nHEADER;\n");
     text.push_str(&format!(
         "FILE_DESCRIPTION(('Cadio STEP assembly; {DESCRIPTION_UNIT}{}{DESCRIPTION_TOLERANCE}{},{},{}'),'2;1');\n",
@@ -343,10 +343,7 @@ pub fn step_nested_assembly_with_pmi(
     text.push_str("FILE_NAME('assembly.step','',(''),(''),'cadio','cadio-exchange','');\n");
     text.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n");
     text.push_str("ENDSEC;\nDATA;\n");
-    for line in &entities.lines {
-        text.push_str(line);
-        text.push('\n');
-    }
+    text.push_str(entities.data_str());
     text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(text)
 }
@@ -1254,6 +1251,8 @@ pub(super) fn is_metadata(entity: &str) -> bool {
             | "DRAUGHTING_PRE_DEFINED_COLOUR"
             | "DRAUGHTING_PRE_DEFINED_CURVE_FONT"
             | "DRAUGHTING_MODEL"
+            | "CHARACTERIZED_OBJECT"
+            | "CHARACTERIZED_REPRESENTATION"
             | "CAMERA_MODEL_D3"
             | "CURVE_STYLE"
             | "ORGANIZATION"

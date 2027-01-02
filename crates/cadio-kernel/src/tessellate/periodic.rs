@@ -50,30 +50,38 @@ pub(super) fn trimmed_parameter_surface(
         return Ok(None);
     }
     let tau = std::f64::consts::TAU;
-    let unwrap_into = |value: f64, previous: Option<f64>, low: f64, high: f64| -> f64 {
-        let mut angle = value;
-        match previous {
-            Some(prev) => {
-                while angle - prev > std::f64::consts::PI {
-                    angle -= tau;
+    let unwrap_into =
+        |value: f64, previous: Option<f64>, low: f64, high: f64, period: f64| -> f64 {
+            let half = 0.5 * period;
+            let mut angle = value;
+            match previous {
+                Some(prev) => {
+                    while angle - prev > half {
+                        angle -= period;
+                    }
+                    while prev - angle > half {
+                        angle += period;
+                    }
                 }
-                while prev - angle > std::f64::consts::PI {
-                    angle += tau;
+                None => {
+                    let mid = 0.5 * (low + high);
+                    while angle - mid > half {
+                        angle -= period;
+                    }
+                    while mid - angle > half {
+                        angle += period;
+                    }
                 }
             }
-            None => {
-                let mid = 0.5 * (low + high);
-                while angle - mid > std::f64::consts::PI {
-                    angle -= tau;
-                }
-                while mid - angle > std::f64::consts::PI {
-                    angle += tau;
-                }
-            }
+            angle
+        };
+    let (period_u, period_v) = crate::surface_eval::SurfaceEval::period(surface);
+    let mut max_admit = 1e-2_f64.max(face.tolerance.linear() * 2.0);
+    for c in face.loops.iter().flat_map(|l| &l.coedges) {
+        if let Some(edge) = body.edge(c.edge) {
+            max_admit = max_admit.max(edge.tolerance.linear() * 2.0);
         }
-        angle
-    };
-    let (period_u, _period_v) = crate::surface_eval::SurfaceEval::period(surface);
+    }
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in &rings {
         let mut loop_ = Vec::with_capacity(ring.len());
@@ -89,20 +97,30 @@ pub(super) fn trimmed_parameter_surface(
                     admitted,
                 ) {
                     Some(found) => break Some(found),
-                    None if admitted < 1e-2 => admitted *= 10.0,
+                    None if admitted < max_admit => admitted = (admitted * 10.0).min(max_admit),
                     None => break None,
                 }
-            };
+            }
+            .or_else(|| {
+                crate::surface_eval::SurfaceEval::closest_point(
+                    surface,
+                    *point,
+                    Some(domain),
+                    max_admit,
+                )
+                .filter(|proj| proj.distance <= max_admit)
+                .map(|proj| (proj.u, proj.v))
+            });
             let Some((raw_u, raw_v)) = inverted else {
                 return Ok(None);
             };
-            let u = if period_u.is_some() {
-                unwrap_into(raw_u, prev_u, domain.u0, domain.u1)
+            let u = if let Some(pu) = period_u {
+                unwrap_into(raw_u, prev_u, domain.u0, domain.u1, pu)
             } else {
                 raw_u
             };
             let v = if unwrap_v {
-                unwrap_into(raw_v, prev_v, domain.v0, domain.v1)
+                unwrap_into(raw_v, prev_v, domain.v0, domain.v1, period_v.unwrap_or(tau))
             } else {
                 raw_v
             };
@@ -209,6 +227,10 @@ pub(super) fn trimmed_parameter_surface(
             let su = (patch_steps_of(extent, tolerance) as f64 * span_u / tau).ceil() as usize;
             (su.clamp(4, 32), 2)
         }
+        SurfaceDef::Extrusion { .. } => {
+            let su = (patch_steps_of(extent, tolerance) as f64 * span_u).ceil() as usize;
+            (su.clamp(4, 32), 2)
+        }
         _ => {
             let s = patch_steps_of(extent, tolerance).clamp(2, 48);
             (s, s)
@@ -226,9 +248,10 @@ pub(super) fn trimmed_parameter_surface(
             })?;
             Some(mesh)
         }
-        (SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. }, [ring]) => {
-            ring_fill(ring, RingRows::Chordal(u_steps))
-        }
+        (
+            SurfaceDef::Cylinder { .. } | SurfaceDef::Cone { .. } | SurfaceDef::Extrusion { .. },
+            [ring],
+        ) => ring_fill(ring, RingRows::Chordal(u_steps)),
         (_, [ring]) => ring_fill(ring, RingRows::AreaTarget(target)),
         _ => None,
     };
@@ -368,10 +391,12 @@ pub(super) fn trimmed_periodic_band(
     if rings.len() != 2 || parameter.len() != 2 {
         return None;
     }
-    let tau = match surface {
-        SurfaceDef::Nurbs(_) => domain.u1 - domain.u0,
-        _ => std::f64::consts::TAU,
-    };
+    let tau = crate::surface_eval::SurfaceEval::period(surface)
+        .0
+        .unwrap_or(match surface {
+            SurfaceDef::Nurbs(_) => domain.u1 - domain.u0,
+            _ => std::f64::consts::TAU,
+        });
     let ring_turn = |ring: &[Point3]| -> f64 {
         let mut turn = 0.0;
         for i in 0..ring.len() {
@@ -466,10 +491,10 @@ pub(super) fn trimmed_periodic_band(
                 .clamp(16, (budget / (v - 1).max(1)).max(16));
             (u, v)
         }
-        // A cylinder is straight along each generator. Stitch its
+        // A cylinder or extrusion is straight along each generator. Stitch its
         // cached rims directly. A coarser interior ring would flatten
         // the wall between two accurately sampled openings.
-        SurfaceDef::Cylinder { .. } => (0, 1),
+        SurfaceDef::Cylinder { .. } | SurfaceDef::Extrusion { .. } => (0, 1),
         _ => {
             let p_a = crate::surface_eval::SurfaceEval::eval(surface, domain.u0, v0_avg).point;
             let p_b =
@@ -753,15 +778,42 @@ fn open_perforated_band(rings: &mut Vec<Vec<Point3>>, uv: &mut Vec<Vec<Point3>>,
 /// of rim density. A constrained edge is an exact copy of a neighbour's
 /// chord, including at a hole, so no new point may split one.
 pub(super) fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<Vec<[Point3; 3]>> {
+    angular_grid_scaled(rings, u, v, 1.0, 1.0)
+}
+
+/// Physical-aspect-scaled variant of `angular_grid`.
+///
+/// Scaling `(u, v)` by `(scale_u, scale_v)` evaluates the Delaunay circumcircle predicate in an
+/// approximately isotropic physical metric (preventing anisotropic parameter charts from collapsing
+/// into boundary-to-boundary slivers) while preserving bit-exact original boundary `(u, v)` values.
+pub(super) fn angular_grid_scaled(
+    rings: &[Vec<Point3>],
+    u: usize,
+    v: usize,
+    scale_u: f64,
+    scale_v: f64,
+) -> Option<Vec<[Point3; 3]>> {
     use spade::{
         ConstrainedDelaunayTriangulation as Cdt, Point2, RefinementParameters, Triangulation,
     };
+    let sx = if scale_u.is_finite() && scale_u > 1e-12 {
+        scale_u
+    } else {
+        1.0
+    };
+    let sy = if scale_v.is_finite() && scale_v > 1e-12 {
+        scale_v
+    } else {
+        1.0
+    };
+    let mut raw_boundary = Vec::new();
     let mut pts = Vec::new();
     let mut edges = Vec::new();
     for ring in rings {
         let start = pts.len();
         for (i, p) in ring.iter().enumerate() {
-            pts.push(Point2::new(p.x, p.y));
+            raw_boundary.push(*p);
+            pts.push(Point2::new(p.x * sx, p.y * sy));
             edges.push([start + i, start + (i + 1) % ring.len()]);
         }
     }
@@ -787,7 +839,9 @@ pub(super) fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<
     let dv = span_v / v as f64;
     // Keep interior lattice samples clear of boundary vertices and constraint edges so a
     // sample never lands within 3D vertex-quantization distance of a rim vertex (`count = 4`).
-    let min_clearance = (du.min(dv) * 1e-5).max(1e-7 * span_u.max(span_v));
+    let sdu = du * sx;
+    let sdv = dv * sy;
+    let min_clearance = (sdu.min(sdv) * 1e-5).max(1e-7 * (span_u * sx).max(span_v * sy));
     let min_clearance2 = min_clearance * min_clearance;
     let point_seg_dist2 = |px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64| -> f64 {
         let abx = bx - ax;
@@ -801,19 +855,61 @@ pub(super) fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<
         let qy = ay + t * aby;
         (px - qx).powi(2) + (py - qy).powi(2)
     };
+    let near_face_constraints = |face_handle: spade::handles::FaceHandle<
+        '_,
+        spade::handles::InnerTag,
+        Point2<f64>,
+        _,
+        spade::CdtEdge<()>,
+        _,
+    >,
+                                 p: Point2<f64>|
+     -> bool {
+        face_handle.adjacent_edges().into_iter().any(|edge| {
+            let from = edge.from().position();
+            let to = edge.to().position();
+            let d_v = (p.x - from.x).powi(2) + (p.y - from.y).powi(2);
+            if d_v <= min_clearance2 {
+                return true;
+            }
+            edge.is_constraint_edge()
+                && point_seg_dist2(p.x, p.y, from.x, from.y, to.x, to.y) <= min_clearance2
+        })
+    };
     for i in 1..u {
         for j in 1..v {
-            let p = Point2::new(min_u + i as f64 * du, min_v + j as f64 * dv);
-            let spade::PositionInTriangulation::OnFace(face_handle) = mesh.locate(p) else {
-                continue;
-            };
-            let verts = mesh.face(face_handle).positions();
-            let too_close = [(0, 1), (1, 2), (2, 0)].into_iter().any(|(a, b)| {
-                point_seg_dist2(p.x, p.y, verts[a].x, verts[a].y, verts[b].x, verts[b].y)
-                    <= min_clearance2
-            });
-            if too_close {
-                continue;
+            let p = Point2::new((min_u + i as f64 * du) * sx, (min_v + j as f64 * dv) * sy);
+            match mesh.locate(p) {
+                spade::PositionInTriangulation::OnFace(face_handle) => {
+                    if near_face_constraints(mesh.face(face_handle), p) {
+                        continue;
+                    }
+                }
+                spade::PositionInTriangulation::OnEdge(edge_handle) => {
+                    let edge = mesh.directed_edge(edge_handle);
+                    if edge.is_constraint_edge() {
+                        continue;
+                    }
+                    let [a, b] = edge.positions();
+                    if (p.x - a.x).powi(2) + (p.y - a.y).powi(2) <= min_clearance2
+                        || (p.x - b.x).powi(2) + (p.y - b.y).powi(2) <= min_clearance2
+                    {
+                        continue;
+                    }
+                    if edge
+                        .face()
+                        .as_inner()
+                        .is_some_and(|f| near_face_constraints(f, p))
+                        || edge
+                            .rev()
+                            .face()
+                            .as_inner()
+                            .is_some_and(|f| near_face_constraints(f, p))
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
             }
             mesh.insert(p).ok()?;
         }
@@ -853,12 +949,22 @@ pub(super) fn angular_grid(rings: &[Vec<Point3>], u: usize, v: usize) -> Option<
         if skip.contains(&f.fix()) {
             continue;
         }
-        let ids = f.vertices().map(|v| v.fix().index());
+        let verts = f.vertices();
+        let ids = verts.map(|v| v.fix().index());
         for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
             let key = if a < b { (a, b) } else { (b, a) };
             *edge_counts.entry(key).or_insert(0) += 1;
         }
-        triangles.push(f.positions().map(|p| Point3::new(p.x, p.y, 0.)));
+        let unscaled = verts.map(|v| {
+            let idx = v.fix().index();
+            if idx < raw_boundary.len() {
+                raw_boundary[idx]
+            } else {
+                let p = v.position();
+                Point3::new(p.x / sx, p.y / sy, 0.0)
+            }
+        });
+        triangles.push(unscaled);
     }
     if triangles.is_empty() {
         return None;
@@ -937,6 +1043,40 @@ mod tests {
                 (p.x == 2.0 + 1e-11 && p.y == 2.0 - 1e-11) || d > 1e-3
             }),
             "near-duplicate lattice point must not be inserted beside rim vertex"
+        );
+    }
+
+    #[test]
+    fn angular_grid_inserts_interior_lattice_points_lying_on_non_constraint_edges() {
+        // Subdivide all four edges of `[0, 8] x [0, 8]` at every integer coordinate so initial
+        // non-constraint diagonals and verticals pass straight through the 7x7 interior lattice.
+        // Every interior lattice sample must still be inserted (no whole columns skipped).
+        let mut rim = Vec::new();
+        for x in 0..8 {
+            rim.push(Point3::new(x as f64, 0.0, 0.0));
+        }
+        for y in 0..8 {
+            rim.push(Point3::new(8.0, y as f64, 0.0));
+        }
+        for x in (1..=8).rev() {
+            rim.push(Point3::new(x as f64, 8.0, 0.0));
+        }
+        for y in (1..=8).rev() {
+            rim.push(Point3::new(0.0, y as f64, 0.0));
+        }
+        let b = rim.len();
+        let expected_tris = b - 2 + 2 * 49; // 7x7 interior vertices in a simple B-gon
+        let unit = angular_grid(&[rim.clone()], 8, 8).expect("unit grid");
+        let scaled = angular_grid_scaled(&[rim], 8, 8, 1.0, 3.0).expect("scaled grid");
+        assert_eq!(
+            unit.len(),
+            expected_tris,
+            "unit grid dropped interior points"
+        );
+        assert_eq!(
+            scaled.len(),
+            expected_tris,
+            "scaled grid dropped interior points"
         );
     }
 }

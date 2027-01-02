@@ -527,17 +527,24 @@ pub(super) fn bounded_spline(
                 best = (distance(u), u);
             }
         }
-        // A split within one knot epsilon of the end cannot create
-        // a distinct interval. Keep the endpoint only when the two
-        // positions also agree to floating-point precision.
-        if (best.1 - end).abs() <= f64::EPSILON
-            && curve.point_at(best.1).distance(endpoint) <= resolution
+        // Keep the curve's own endpoint whenever the interior optimum does not
+        // improve on it beyond floating-point precision, or lies within one knot
+        // epsilon of the end (where `split_curve` cannot create a distinct span).
+        let endpoint_dist = endpoint.distance(point);
+        if endpoint_dist <= best.0 + resolution
+            || ((best.1 - end).abs() <= f64::EPSILON && endpoint_dist <= tolerance)
         {
             return end;
         }
         best.1
     };
-    let (a, b) = (parameter(from, low), parameter(to, high));
+    let (mut a, mut b) = (parameter(from, low), parameter(to, high));
+    if a > low && a - low <= f64::EPSILON && curve.point_at(low).distance(from) <= tolerance {
+        a = low;
+    }
+    if b < high && high - b <= f64::EPSILON && curve.point_at(high).distance(to) <= tolerance {
+        b = high;
+    }
     let invalid = || {
         StepError::Unsupported(format!(
             "EDGE_CURVE #{edge} does not bound an oriented spline interval within tolerance"

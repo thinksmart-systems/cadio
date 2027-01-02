@@ -84,6 +84,7 @@ pub use pmi_ap242::{
 pub use products::{StepOccurrence, StepProducts, step_products};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use cadio_model::{
@@ -289,14 +290,32 @@ fn millimetres_per(unit: Unit) -> f64 {
     }
 }
 
+/// Append a Part 21 real number directly to `buf` without intermediate allocations.
+fn push_real(buf: &mut String, value: f64) {
+    let start = buf.len();
+    let _ = write!(buf, "{value}");
+    if !buf.as_bytes()[start..].contains(&b'.') {
+        buf.push_str(".0");
+    }
+}
+
+/// Append a Part 21 reference list `(#1,#2,...)` directly to `buf`.
+fn push_references(buf: &mut String, numbers: &[u64]) {
+    buf.push('(');
+    for (idx, number) in numbers.iter().enumerate() {
+        if idx > 0 {
+            buf.push(',');
+        }
+        let _ = write!(buf, "#{number}");
+    }
+    buf.push(')');
+}
+
 /// A number as Part 21 writes it: short, and exactly the number it came from.
 fn real(value: f64) -> String {
-    let text = format!("{value}");
-    if text.contains('.') {
-        text
-    } else {
-        format!("{text}.0")
-    }
+    let mut text = String::with_capacity(24);
+    push_real(&mut text, value);
+    text
 }
 
 fn flag(value: bool) -> &'static str {
@@ -304,8 +323,9 @@ fn flag(value: bool) -> &'static str {
 }
 
 fn references(numbers: &[u64]) -> String {
-    let items: Vec<String> = numbers.iter().map(|number| format!("#{number}")).collect();
-    format!("({})", items.join(","))
+    let mut out = String::with_capacity(numbers.len() * 8 + 2);
+    push_references(&mut out, numbers);
+    out
 }
 
 /// Reverse a 3D NURBS curve in place of its parameterization (`C_rev(t) = C(1 - t)`).
@@ -496,7 +516,7 @@ pub fn step_text_with_pmi(
         ));
     }
 
-    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'".to_owned());
+    let application = entities.add("APPLICATION_CONTEXT", "'automotive design'");
     let prod_ctx = entities.add("PRODUCT_CONTEXT", format!("'',#{application},'mechanical'"));
     let unit_ref = emit_unit_entities(&mut entities, file_unit);
 
@@ -506,7 +526,7 @@ pub fn step_text_with_pmi(
         emit_pmi_entities(&mut entities, shape, unit_ref, scale, pmi)?;
     }
 
-    let mut text = String::with_capacity(entities.lines.len() * 96);
+    let mut text = String::with_capacity(entities.data_str().len() + 384);
     text.push_str("ISO-10303-21;\nHEADER;\n");
     let faces = if body
         .surfaces
@@ -517,21 +537,19 @@ pub fn step_text_with_pmi(
     } else {
         "planar, cylindrical and conical faces"
     };
-    text.push_str(&format!(
+    let _ = writeln!(
+        text,
         "FILE_DESCRIPTION(('Cadio STEP subset: {faces}; \
-         {DESCRIPTION_UNIT}{}{DESCRIPTION_TOLERANCE}{},{},{}'),'2;1');\n",
+         {DESCRIPTION_UNIT}{}{DESCRIPTION_TOLERANCE}{},{},{}'),'2;1');",
         unit.as_str(),
         body.tolerance.linear(),
         body.tolerance.angular(),
         body.tolerance.resolution()
-    ));
+    );
     text.push_str("FILE_NAME('cadio.step','',(''),(''),'cadio','cadio-exchange','');\n");
     text.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n");
     text.push_str("ENDSEC;\nDATA;\n");
-    for line in &entities.lines {
-        text.push_str(line);
-        text.push('\n');
-    }
+    text.push_str(entities.data_str());
     text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(text)
 }
@@ -550,16 +568,14 @@ pub fn write_surface(path: &Path, surface: &cadio_model::NurbsSurface) -> Result
         cadio_model::Tolerance::default().linear(),
         None,
     )?;
-    let mut text = String::from(
+    let mut text = String::with_capacity(entities.data_str().len() + 256);
+    text.push_str(
         "ISO-10303-21;\nHEADER;\n\
          FILE_DESCRIPTION(('Cadio STEP subset: one free-form surface'),'2;1');\n\
          FILE_NAME('surface.step','',(''),(''),'cadio','cadio-exchange','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
     );
-    for line in &entities.lines {
-        text.push_str(line);
-        text.push('\n');
-    }
+    text.push_str(entities.data_str());
     text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     std::fs::write(path, text)
         .map_err(|error| StepError::Io(format!("{}: {error}", path.display())))
@@ -660,10 +676,10 @@ fn fitted_seam(
 }
 
 fn spline_entity(entities: &mut Entities, spline: &cadio_model::NurbsCurve, scale: f64) -> u64 {
-    let controls: Vec<String> = spline
+    let controls: Vec<u64> = spline
         .control
         .iter()
-        .map(|point| format!("#{}", entities.point(*point, scale)))
+        .map(|point| entities.point(*point, scale))
         .collect();
     let [low, high] = spline.domain();
     let closed = spline.point_at(low).distance(spline.point_at(high)) <= 1e-9;
@@ -678,29 +694,62 @@ fn spline_entity(entities: &mut Entities, spline: &cadio_model::NurbsCurve, scal
 
 struct Entities {
     next: u64,
-    lines: Vec<String>,
+    buf: String,
 }
 
 impl Entities {
     fn new() -> Self {
         Self {
             next: 1,
-            lines: Vec::new(),
+            buf: String::with_capacity(4096),
         }
     }
 
-    fn add(&mut self, entity: &str, arguments: String) -> u64 {
+    fn data_str(&self) -> &str {
+        &self.buf
+    }
+
+    fn add(&mut self, entity: &str, arguments: impl AsRef<str>) -> u64 {
         let number = self.next;
         self.next += 1;
-        self.lines.push(format!("#{number}={entity}({arguments});"));
+        let _ = writeln!(self.buf, "#{number}={entity}({});", arguments.as_ref());
+        number
+    }
+
+    fn add_fmt(&mut self, entity: &str, args: std::fmt::Arguments<'_>) -> u64 {
+        let number = self.next;
+        self.next += 1;
+        let _ = writeln!(self.buf, "#{number}={entity}({args});");
         number
     }
 
     fn add_complex(&mut self, body: &str) -> u64 {
         let number = self.next;
         self.next += 1;
-        self.lines.push(format!("#{number}={body};"));
+        let _ = writeln!(self.buf, "#{number}={body};");
         number
+    }
+
+    fn push_usize_list(buf: &mut String, values: &[usize]) {
+        buf.push('(');
+        for (idx, v) in values.iter().enumerate() {
+            if idx > 0 {
+                buf.push(',');
+            }
+            let _ = write!(buf, "{v}");
+        }
+        buf.push(')');
+    }
+
+    fn push_real_list(buf: &mut String, values: &[f64]) {
+        buf.push('(');
+        for (idx, &v) in values.iter().enumerate() {
+            if idx > 0 {
+                buf.push(',');
+            }
+            push_real(buf, v);
+        }
+        buf.push(')');
     }
 
     /// Spatial curves and surface trims differ only in the control points they
@@ -709,54 +758,137 @@ impl Entities {
     fn spline_curve(
         &mut self,
         degree: usize,
-        controls: &[String],
+        controls: &[u64],
         knots: &[f64],
         weights: &[f64],
         closed: bool,
     ) -> u64 {
         let (knots, multiplicities) = compress(knots);
-        let counts: Vec<_> = multiplicities.iter().map(usize::to_string).collect();
-        let values: Vec<_> = knots.into_iter().map(real).collect();
-        let basis = format!(
-            "{degree},({}),.UNSPECIFIED.,{},.F.",
-            controls.join(","),
-            flag(closed)
-        );
-        let knot_data = format!(
-            "({}),({}),.UNSPECIFIED.",
-            counts.join(","),
-            values.join(",")
-        );
-        if weights.iter().all(|w| (*w - 1.0).abs() <= f64::EPSILON) {
-            self.add(
-                "B_SPLINE_CURVE_WITH_KNOTS",
-                format!("'',{basis},{knot_data}"),
-            )
+        let number = self.next;
+        self.next += 1;
+        let is_poly = weights.iter().all(|w| (*w - 1.0).abs() <= f64::EPSILON);
+        if is_poly {
+            let _ = write!(self.buf, "#{number}=B_SPLINE_CURVE_WITH_KNOTS('',{degree},");
+            push_references(&mut self.buf, controls);
+            let _ = write!(self.buf, ",.UNSPECIFIED.,{},.F.,", flag(closed));
+            Self::push_usize_list(&mut self.buf, &multiplicities);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots);
+            self.buf.push_str(",.UNSPECIFIED.);\n");
         } else {
-            let weights: Vec<_> = weights.iter().copied().map(real).collect();
-            self.add_complex(&format!(
-                "(BOUNDED_CURVE() \
-                 B_SPLINE_CURVE({basis}) \
-                 B_SPLINE_CURVE_WITH_KNOTS({knot_data}) \
-                 CURVE() \
-                 GEOMETRIC_REPRESENTATION_ITEM() \
-                 RATIONAL_B_SPLINE_CURVE(({})) \
-                 REPRESENTATION_ITEM(''))",
-                weights.join(",")
-            ))
+            let _ = write!(
+                self.buf,
+                "#{number}=(BOUNDED_CURVE() B_SPLINE_CURVE({degree},"
+            );
+            push_references(&mut self.buf, controls);
+            let _ = write!(
+                self.buf,
+                ",.UNSPECIFIED.,{},.F.) B_SPLINE_CURVE_WITH_KNOTS(",
+                flag(closed)
+            );
+            Self::push_usize_list(&mut self.buf, &multiplicities);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots);
+            self.buf.push_str(
+                ",.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(",
+            );
+            Self::push_real_list(&mut self.buf, weights);
+            self.buf.push_str(") REPRESENTATION_ITEM(''));\n");
         }
+        number
+    }
+
+    /// Emit a polynomial or rational `B_SPLINE_SURFACE_WITH_KNOTS` directly into `self.buf`.
+    fn nurbs_surface(
+        &mut self,
+        surface: &cadio_model::NurbsSurface,
+        scale: f64,
+    ) -> Result<u64, StepError> {
+        if surface.control.is_empty() || surface.control[0].is_empty() {
+            return Err(StepError::Unsupported(
+                "B_SPLINE_SURFACE_WITH_KNOTS: the control net is empty".to_owned(),
+            ));
+        }
+        let rows_u = surface.control.len();
+        let cols_v = surface.control[0].len();
+        let mut pt_refs = Vec::with_capacity(rows_u * cols_v);
+        for row in &surface.control {
+            for &point in row {
+                pt_refs.push(self.point(point, scale));
+            }
+        }
+        let (knots_u, multiplicities_u) = compress(&surface.knots_u);
+        let (knots_v, multiplicities_v) = compress(&surface.knots_v);
+        let number = self.next;
+        self.next += 1;
+        let push_grid_refs = |buf: &mut String| {
+            buf.push('(');
+            for (u, chunk) in pt_refs.chunks(cols_v).enumerate() {
+                if u > 0 {
+                    buf.push(',');
+                }
+                push_references(buf, chunk);
+            }
+            buf.push(')');
+        };
+        if surface.is_polynomial() {
+            let _ = write!(
+                self.buf,
+                "#{number}=B_SPLINE_SURFACE_WITH_KNOTS('',{},{},",
+                surface.degree_u, surface.degree_v
+            );
+            push_grid_refs(&mut self.buf);
+            self.buf.push_str(",.UNSPECIFIED.,.F.,.F.,.F.,");
+            Self::push_usize_list(&mut self.buf, &multiplicities_u);
+            self.buf.push(',');
+            Self::push_usize_list(&mut self.buf, &multiplicities_v);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots_u);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots_v);
+            self.buf.push_str(",.UNSPECIFIED.);\n");
+        } else {
+            let _ = write!(
+                self.buf,
+                "#{number}=(BOUNDED_SURFACE() B_SPLINE_SURFACE({},{},",
+                surface.degree_u, surface.degree_v
+            );
+            push_grid_refs(&mut self.buf);
+            self.buf
+                .push_str(",.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS(");
+            Self::push_usize_list(&mut self.buf, &multiplicities_u);
+            self.buf.push(',');
+            Self::push_usize_list(&mut self.buf, &multiplicities_v);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots_u);
+            self.buf.push(',');
+            Self::push_real_list(&mut self.buf, &knots_v);
+            self.buf.push_str(
+                ",.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE((",
+            );
+            for (u, row) in surface.weights.iter().enumerate() {
+                if u > 0 {
+                    self.buf.push(',');
+                }
+                Self::push_real_list(&mut self.buf, row);
+            }
+            self.buf
+                .push_str(")) REPRESENTATION_ITEM('') SURFACE());\n");
+        }
+        Ok(number)
     }
 
     fn point(&mut self, point: Point3, scale: f64) -> u64 {
-        self.add(
-            "CARTESIAN_POINT",
-            format!(
-                "'',({},{},{})",
-                real(point.x * scale),
-                real(point.y * scale),
-                real(point.z * scale)
-            ),
-        )
+        let number = self.next;
+        self.next += 1;
+        let _ = write!(self.buf, "#{number}=CARTESIAN_POINT('',(");
+        push_real(&mut self.buf, point.x * scale);
+        self.buf.push(',');
+        push_real(&mut self.buf, point.y * scale);
+        self.buf.push(',');
+        push_real(&mut self.buf, point.z * scale);
+        self.buf.push_str("));\n");
+        number
     }
 
     /// A placement whose x axis is stated, which an ellipse needs: its major axis is the curve's.
@@ -771,9 +903,9 @@ impl Entities {
         let point = self.point(origin, scale);
         let axis_ref = self.unit_direction(axis, entity)?;
         let x_ref = self.unit_direction(x_axis, entity)?;
-        Ok(self.add(
+        Ok(self.add_fmt(
             "AXIS2_PLACEMENT_3D",
-            format!("'',#{point},#{axis_ref},#{x_ref}"),
+            format_args!("'',#{point},#{axis_ref},#{x_ref}"),
         ))
     }
 
@@ -787,15 +919,19 @@ impl Entities {
     ) -> Result<u64, StepError> {
         let point = self.point(origin, scale);
         let axis_ref = self.unit_direction(axis, entity)?;
-        Ok(self.add("AXIS1_PLACEMENT", format!("'',#{point},#{axis_ref}")))
+        Ok(self.add_fmt("AXIS1_PLACEMENT", format_args!("'',#{point},#{axis_ref}")))
     }
 
     /// A point in a parameter plane, which the file states with two coordinates.
     fn point2(&mut self, point: Point2) -> u64 {
-        self.add(
-            "CARTESIAN_POINT",
-            format!("'',({},{})", real(point.x), real(point.y)),
-        )
+        let number = self.next;
+        self.next += 1;
+        let _ = write!(self.buf, "#{number}=CARTESIAN_POINT('',(");
+        push_real(&mut self.buf, point.x);
+        self.buf.push(',');
+        push_real(&mut self.buf, point.y);
+        self.buf.push_str("));\n");
+        number
     }
 
     fn direction2(&mut self, direction: Vector2, entity: &str) -> Result<u64, StepError> {
@@ -807,14 +943,14 @@ impl Entities {
                 real(direction.y)
             )));
         }
-        Ok(self.add(
-            "DIRECTION",
-            format!(
-                "'',({},{})",
-                real(direction.x / length),
-                real(direction.y / length)
-            ),
-        ))
+        let number = self.next;
+        self.next += 1;
+        let _ = write!(self.buf, "#{number}=DIRECTION('',(");
+        push_real(&mut self.buf, direction.x / length);
+        self.buf.push(',');
+        push_real(&mut self.buf, direction.y / length);
+        self.buf.push_str("));\n");
+        Ok(number)
     }
 
     /// A placement in a parameter plane: where a 2D curve starts and which way its x axis runs.
@@ -826,7 +962,7 @@ impl Entities {
     ) -> Result<u64, StepError> {
         let point = self.point2(origin);
         let x_ref = self.direction2(x_axis, entity)?;
-        Ok(self.add("AXIS2_PLACEMENT_2D", format!("'',#{point},#{x_ref}")))
+        Ok(self.add_fmt("AXIS2_PLACEMENT_2D", format_args!("'',#{point},#{x_ref}")))
     }
 
     /// A circle or ellipse run between two parameters of its own, with the direction it runs.
@@ -837,24 +973,26 @@ impl Entities {
         // The trims are the run's start and end in the basis curve's own parameter: a clockwise
         // span ends *below* its start, and `.F.` says the run goes against the basis direction.
         let (low, high, sense) = (start, start + span, span >= 0.0);
-        self.add(
-            "TRIMMED_CURVE",
-            format!(
-                "'',#{basis},(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),{},.PARAMETER.",
-                real(low),
-                real(high),
-                flag(sense)
-            ),
-        )
+        let number = self.next;
+        self.next += 1;
+        let _ = write!(
+            self.buf,
+            "#{number}=TRIMMED_CURVE('',#{basis},(PARAMETER_VALUE("
+        );
+        push_real(&mut self.buf, low);
+        self.buf.push_str(")),(PARAMETER_VALUE(");
+        push_real(&mut self.buf, high);
+        let _ = writeln!(self.buf, ")),{},.PARAMETER.);", flag(sense));
+        number
     }
 
     /// The 2D parametric context every pcurve's representation hangs from.
     fn context2(&mut self) -> u64 {
-        self.add_complex_parts(&[
-            ("GEOMETRIC_REPRESENTATION_CONTEXT", "2".to_owned()),
-            ("PARAMETRIC_REPRESENTATION_CONTEXT", String::new()),
-            ("REPRESENTATION_CONTEXT", "'',''".to_owned()),
-        ])
+        self.add_complex(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(2)\
+             PARAMETRIC_REPRESENTATION_CONTEXT()\
+             REPRESENTATION_CONTEXT('',''))",
+        )
     }
 
     /// A complex instance: several partial entities under one name, which is how STEP states
@@ -862,11 +1000,11 @@ impl Entities {
     fn add_complex_parts(&mut self, parts: &[(&str, String)]) -> u64 {
         let number = self.next;
         self.next += 1;
-        let body: String = parts
-            .iter()
-            .map(|(name, arguments)| format!("{name}({arguments})"))
-            .collect();
-        self.lines.push(format!("#{number}=({body});"));
+        let _ = write!(self.buf, "#{number}=(");
+        for (name, arguments) in parts {
+            let _ = write!(self.buf, "{name}({arguments})");
+        }
+        self.buf.push_str(");\n");
         number
     }
     fn direction(&mut self, direction: Vector3, entity: &str) -> Result<u64, StepError> {
@@ -878,15 +1016,16 @@ impl Entities {
                 real(direction.z)
             )));
         }
-        Ok(self.add(
-            "DIRECTION",
-            format!(
-                "'',({},{},{})",
-                real(direction.x),
-                real(direction.y),
-                real(direction.z)
-            ),
-        ))
+        let number = self.next;
+        self.next += 1;
+        let _ = write!(self.buf, "#{number}=DIRECTION('',(");
+        push_real(&mut self.buf, direction.x);
+        self.buf.push(',');
+        push_real(&mut self.buf, direction.y);
+        self.buf.push(',');
+        push_real(&mut self.buf, direction.z);
+        self.buf.push_str("));\n");
+        Ok(number)
     }
 
     /// A direction a placement can carry. A surface's axis is geometry and STEP states it as
@@ -918,9 +1057,9 @@ impl Entities {
         // reader parameterises a circle the way its edges were trimmed.
         let (x_axis, _) = CurveDef::basis(axis);
         let x_ref = self.unit_direction(x_axis, entity)?;
-        Ok(self.add(
+        Ok(self.add_fmt(
             "AXIS2_PLACEMENT_3D",
-            format!("'',#{point},#{axis_ref},#{x_ref}"),
+            format_args!("'',#{point},#{axis_ref},#{x_ref}"),
         ))
     }
 }
