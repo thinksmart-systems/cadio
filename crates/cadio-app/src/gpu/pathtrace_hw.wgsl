@@ -940,7 +940,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     guide = vec4<f32>(world_up, -1.0);
                     surface_id = -1.0;
                     motion = compute_motion(gp, ray_uv, t_ground);
-                    lobes = pack_lobes(vec3f(1.0), vec3f(0.0), 1.0, select(0.0, fade, motion.z > 0.0));
+                    // Bounds can move the catcher independently of the camera.
+                    lobes = pack_lobes(vec3f(1.0), vec3f(0.0), 1.0, 0.0);
                     // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
                     let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
                     let key_world = select(

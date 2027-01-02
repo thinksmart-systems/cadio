@@ -32,8 +32,8 @@ fn triangle(id: &str, points: [Vec3; 3]) -> SceneEntity {
     }
 }
 
-fn read(tr: &StudioPathTracer) -> Vec<[u32; 12]> {
-    let guides = tr.primary_guides().unwrap();
+fn read(tr: &StudioPathTracer) -> Option<Vec<[u32; 12]>> {
+    let guides = tr.primary_guides()?;
     assert_eq!(guides.drawable, [2 * W, 2 * H]);
     assert_eq!(guides.internal, [W, H]);
     let size = u64::from(W * H) * STRIDE;
@@ -47,9 +47,9 @@ fn read(tr: &StudioPathTracer) -> Vec<[u32; 12]> {
     enc.copy_buffer_to_buffer(guides.records, 0, &buf, 0, size);
     tr.queue.submit(Some(enc.finish()));
     let slice = buf.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    tr.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec()
+    slice.map_async(wgpu::MapMode::Read, |r| assert!(r.is_ok()));
+    tr.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+    Some(bytemuck::cast_slice(&slice.get_mapped_range().ok()?).to_vec())
 }
 
 // Reproduce only sample placement. Rays and intersections use the viewer and
@@ -152,7 +152,7 @@ fn primary_visibility_matches_independent_rays_and_tracks_output_motion() {
             tr.step_interactive_svgf_rgba(&cam, [23; 3], &style, 1, &mut vec![]),
             ProgressiveStep::InteractiveSvgf { .. }
         ));
-        let pixels = read(&tr);
+        let pixels = read(&tr).unwrap();
         let normals = read_rgba32f_texture(
             &tr.device,
             &tr.queue,
@@ -176,6 +176,7 @@ fn primary_visibility_matches_independent_rays_and_tracks_output_motion() {
                     }
                     FLOOR => {
                         coverage[4] += 1;
+                        assert_eq!(pair(p[11])[1], 0.);
                         assert!(d.y < 0. && depth > 0. && depth.is_finite());
                         let width = scene.instances[2].transform[3] + 2.8;
                         let floor = -1.5 - Vec3::new(width, 3., 2.).length() * 0.001;
