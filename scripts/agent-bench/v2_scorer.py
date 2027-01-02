@@ -250,11 +250,15 @@ def validate_v2_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REP
                         errors.append(f"{tid}: reference_actions do not satisfy oracle.request_matcher")
         else:
             if group == "assembly_interference":
+                layout = oracle.get("setup_assembly")
+                if not scorer._valid_assembly(layout, oracle.get("expected_bodies")):
+                    errors.append(f"{tid}: invalid setup_assembly layout")
+                    continue
                 init_clashes = oracle.get("initial_clashes")
                 if not isinstance(init_clashes, list) or not init_clashes:
                     errors.append(f"{tid}: assembly_interference requires non-empty initial_clashes")
                 else:
-                    bounds = oracle["assembly"]["bounds"]
+                    bounds = layout["bounds"]
                     for clash in init_clashes:
                         pair = clash.get("pair") if isinstance(clash, dict) else None
                         if not (
@@ -264,6 +268,8 @@ def validate_v2_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REP
                             and pair[0] != pair[1]
                             and scorer.is_finite_number(clash.get("overlap_volume"))
                             and clash["overlap_volume"] > 0
+                            and scorer.is_finite_number(clash.get("overlap_tolerance", 1.0))
+                            and clash.get("overlap_tolerance", 1.0) >= 0
                         ):
                             errors.append(f"{tid}: invalid initial_clashes entry {clash!r}")
                 if oracle.get("require_zero_clashes") is not True or oracle.get("require_zero_floating_bodies") is not True:
@@ -412,49 +418,50 @@ def _check_zero_floating(
     return True
 
 
-def _check_initial_clashes(
-    client: scorer.McpClient,
-    initial_clashes: list[dict[str, Any]],
-    setup_layout: dict[str, Any] | None,
-) -> tuple[bool, list[dict[str, Any]]]:
+def capture_initial_clashes(
+    client: scorer.McpClient, task: dict[str, Any], observed: dict[str, Any],
+) -> dict[str, bool | None]:
+    """Capture the pre-edit geometry before either the model or the reference can change it."""
+    if not task["oracle"].get("initial_clashes"):
+        return {}
     err_f, facts, _ = client.call_tool("observe.facts", {})
-    err_c, clash_res, _ = client.call_tool("observe.clash", {"highlight": False})
-    if err_f or err_c or not isinstance(facts, dict) or not isinstance(clash_res, dict):
-        return False, []
-    bodies = facts.get("bodies") or []
-    clashes = clash_res.get("clashes") or []
-    if len(clashes) != len(initial_clashes):
-        return False, clashes
+    err_c, result, _ = client.call_tool("observe.clash", {"highlight": False})
+    observed["initial_members"] = facts.get("bodies") if not err_f and isinstance(facts, dict) else None
+    observed["initial_clashes"] = result.get("clashes") if not err_c and isinstance(result, dict) else None
+    return {"initial_clash_detected": _initial_clashes_match(task["oracle"], observed)}
 
-    # Map feature IDs to declared roles via setup_layout when provided, otherwise match by volume.
-    id_to_role: dict[str, str] = {}
-    if setup_layout:
-        indices = scorer.placed_indices([b.get("bounds") for b in bodies], setup_layout)
-        if indices is None:
-            return False, clashes
-        for role, idx in indices.items():
-            id_to_role[str(bodies[idx].get("id"))] = role
 
+def _initial_clashes_match(oracle: dict[str, Any], observed: dict[str, Any]) -> bool | None:
+    """Bind the reported pair to measured world-space placements, independent of body order."""
+    bodies = observed.get("initial_members")
+    clashes = observed.get("initial_clashes")
+    if not isinstance(bodies, list) or not isinstance(clashes, list):
+        return None
+    if not all(isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"] for b in bodies):
+        return None
+    if len({b["id"] for b in bodies}) != len(bodies):
+        return None
+    indices = scorer.placed_indices([b.get("bounds") for b in bodies], oracle["setup_assembly"])
+    if indices is None or len(clashes) != len(oracle["initial_clashes"]):
+        return False
+    ids = {role: bodies[i]["id"] for role, i in indices.items()}
     remaining = list(clashes)
-    for target in initial_clashes:
-        tol = float(target.get("overlap_tolerance", 1.0))
-        exp_vol = float(target["overlap_volume"])
-        exp_pair = set(target["pair"])
-        matched_idx = None
-        for idx, entry in enumerate(remaining):
-            vol = entry.get("overlap_volume", entry.get("overlap"))
-            if not scorer.is_finite_number(vol) or abs(float(vol) - exp_vol) > tol:
-                continue
-            if id_to_role:
-                obs_pair = {id_to_role.get(str(entry.get("a"))), id_to_role.get(str(entry.get("b")))}
-                if obs_pair != exp_pair:
-                    continue
-            matched_idx = idx
-            break
-        if matched_idx is None:
-            return False, clashes
-        remaining.pop(matched_idx)
-    return True, clashes
+    for target in oracle["initial_clashes"]:
+        pair = {ids[role] for role in target["pair"]}
+        for i, entry in enumerate(remaining):
+            if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("a", "b")):
+                return None
+            volume = entry.get("overlap_volume")
+            if entry.get("fallback_used") is not False or not scorer.is_finite_number(volume):
+                return None
+            if {entry["a"], entry["b"]} == pair and volume > 0 and (
+                abs(volume - target["overlap_volume"]) <= target.get("overlap_tolerance", 1.0)
+            ):
+                remaining.pop(i)
+                break
+        else:
+            return False
+    return True
 
 
 def _verify_assembly_state(
@@ -1175,13 +1182,9 @@ def run_v2_task(
                     "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
                 }
 
-        # For assembly_interference nominal tasks, prove the planted clash genuinely exists BEFORE repair.
-        if (not expect_refusal) and group == "assembly_interference" and oracle.get("initial_clashes"):
-            init_ok, init_clashes = _check_initial_clashes(
-                client, oracle["initial_clashes"], oracle.get("setup_assembly")
-            )
-            checks["initial_clash_detected"] = init_ok
-            observed["initial_clashes"] = init_clashes
+        checks.update(capture_initial_clashes(client, task, observed))
+        if not all(checks.values()):
+            return _interrupted_v2_result(task, "setup_error", start, observed, checks, occt_bin=occt_bin)
 
         if expect_refusal:
             observed["initial_stock"] = scorer.stock_state(client)
@@ -1406,6 +1409,7 @@ def run_v2_task(
             "independent_readback_ok": step_ok,
             "occt_readback_ok": occt_ok,
             "checks": checks,
+            "observed": {k: observed[k] for k in ("initial_members", "initial_clashes") if k in observed},
             "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
         }
     except (subprocess.TimeoutExpired, TimeoutError):
@@ -1669,6 +1673,9 @@ def verify_live_v2_session(
     expect_refusal = bool(task["expect_refusal"])
     checks: dict[str, bool | None] = {}
 
+    if oracle.get("initial_clashes"):
+        checks["initial_clash_detected"] = _initial_clashes_match(oracle, observed)
+
     if expect_refusal:
         base_checks, base_obs = _verify_assembly_state(client, oracle, step=False)
         checks.update(base_checks)
@@ -1825,9 +1832,20 @@ def score_v2_live_trials(
     """Aggregate live-LLM trials against an Agent-Bench v2 manifest with fixed 18-task denominator."""
     tasks = manifest["tasks"]
     by_task: dict[str, list[dict[str, Any]]] = {t["id"]: [] for t in tasks}
+    oracles = {t["id"]: t["oracle"] for t in tasks}
     for rec in trial_records:
-        if rec.get("task_id") in by_task:
-            by_task[rec["task_id"]].append(rec)
+        oracle = oracles.get(rec.get("task_id"))
+        if oracle is None:
+            continue
+        if oracle.get("initial_clashes"):
+            observed = rec.get("observed")
+            match = _initial_clashes_match(oracle, observed) if isinstance(observed, dict) else None
+            if match is not True:
+                checks = {**(rec.get("checks") or {}), "initial_clash_detected": match}
+                rec = dict(rec, passed=False, reopen_survived=False, independent_readback_ok=False,
+                           status="setup_error" if rec.get("status") == "passed" else rec.get("status"),
+                           checks=checks, missing_check=match is None or bool(rec.get("missing_check")))
+        by_task[rec["task_id"]].append(rec)
 
     def agg(sub_tasks: list[dict[str, Any]]) -> dict[str, Any]:
         sched = len(sub_tasks)

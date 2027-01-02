@@ -244,6 +244,58 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
         self.assertEqual([r["task_id"] for r in out], [t["id"] for t in tasks])
         self.assertEqual(len(seen), len(tasks))
 
+    def test_interference_setup_must_identify_the_colliding_pair(self) -> None:
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("ai_01"))
+        task["oracle"].pop("setup_assembly")
+        errors = v2_scorer.validate_v2_manifest(self.manifest, REPO_ROOT)
+        self.assertTrue(any(task["id"] in e and "setup_assembly" in e for e in errors))
+
+    def test_live_repair_requires_the_planted_clash_before_any_model_turn(self) -> None:
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("ai_03"))
+        oracle = task["oracle"]
+        bodies = [{"id": role, "bounds": box} for role, box in oracle["setup_assembly"]["bounds"].items()]
+        volume = oracle["initial_clashes"][0]["overlap_volume"]
+        for clashes, expected in [
+            (None, None),
+            ([], False),
+            ([{"a": "collar", "b": "housing", "overlap_volume": volume, "fallback_used": True}], None),
+            ([{"a": "housing", "b": "shaft", "overlap_volume": volume, "fallback_used": False}], False),
+            ([{"a": "collar", "b": "housing", "overlap_volume": volume + 2, "fallback_used": False}], False),
+        ]:
+            with (
+                self.subTest(clashes=clashes),
+                mock.patch.object(scorer, "McpClient") as factory,
+                mock.patch.object(eval_live, "call_openai_chat", side_effect=AssertionError("invalid setup")),
+            ):
+                results = {"observe.facts": {"bodies": bodies}, "observe.clash": {"clashes": clashes}}
+                factory.return_value.call_tool.side_effect = lambda name, args: (False, results.get(name, {}), {})
+                factory.return_value.call_raw.return_value = {"result": {"tools": []}}
+                rec, cost = eval_live.run_live_trial(
+                    "cadio", REPO_ROOT, "offline", "", task, "typed", 1, 1, 0, 0, 1
+                )
+                self.assertEqual((rec["status"], rec["passed"], rec["turns"], cost), ("setup_error", False, 0, 0))
+                self.assertIs(rec["checks"]["initial_clash_detected"], expected)
+
+    def test_live_regrade_does_not_trust_success_flags_without_initial_geometry(self) -> None:
+        task = next(t for t in self.manifest["tasks"] if t["id"].startswith("ai_03"))
+        oracle = task["oracle"]
+        bodies = [{"id": role, "bounds": box} for role, box in oracle["setup_assembly"]["bounds"].items()]
+        volume = oracle["initial_clashes"][0]["overlap_volume"]
+        clash = {"a": "collar", "b": "housing", "overlap_volume": volume, "fallback_used": False}
+        for raw, expected in [({}, False), ({"initial_members": bodies, "initial_clashes": [clash]}, True),
+                              ({"initial_members": bodies, "initial_clashes": [dict(clash, b="shaft")]}, False)]:
+            with self.subTest(raw=raw):
+                trial = dict(task_id=task["id"], status="passed", passed=True, attempt=1,
+                             checks={"initial_clash_detected": True}, observed=raw,
+                             reopen_survived=True, independent_readback_ok=True)
+                card = v2_scorer.score_v2_live_trials(self.manifest, [trial], self.digest)
+                self.assertEqual(card["overall"]["scheduled"], 18)
+                for metric in ("pass_at_1_count", "pass_at_3_count", "reopen_survival_count", "independent_readback_count"):
+                    self.assertEqual(card["overall"][metric], int(expected), metric)
+                row = next(r for r in card["tasks"] if r["task_id"] == task["id"])
+                self.assertIs(row["passed"], expected)
+                self.assertIs(row["trials"][0]["passed"], expected)
+
     def test_eval_live_exposes_real_v2_mcp_tool_names_and_preserves_fatal_auth_fail_fast(self) -> None:
         self.assertIn("doc.activate_configuration", eval_live.ALLOWED_LIVE_TOOLS)
         self.assertNotIn("doc.activate_config", eval_live.ALLOWED_LIVE_TOOLS)
@@ -289,7 +341,15 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
                 ) as mock_api,
             ):
                 mock_client.return_value.call_raw.return_value = {"result": {"tools": []}}
-                mock_client.return_value.call_tool.return_value = (False, {}, {})
+                oracle = next(t["oracle"] for t in self.manifest["tasks"] if t["id"].startswith("ai_01"))
+                bodies = [{"id": role, "bounds": box} for role, box in oracle["setup_assembly"]["bounds"].items()]
+                clash = oracle["initial_clashes"][0]
+                responses = {
+                    "observe.facts": {"bodies": bodies},
+                    "observe.clash": {"clashes": [{"a": clash["pair"][0], "b": clash["pair"][1],
+                                                   "overlap_volume": clash["overlap_volume"], "fallback_used": False}]},
+                }
+                mock_client.return_value.call_tool.side_effect = lambda name, args: (False, responses.get(name, {}), {})
                 rc = eval_live.main([
                     "--manifest", str(BENCH_DIR / "tasks_v2.json"),
                     "--i-accept-live-api-spend",
@@ -809,6 +869,37 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
 
 class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
     """End-to-end tests against the real headless `cadio mcp` binary (and OCCT when available)."""
+
+    def test_pcb_live_mcp_requires_interference_before_the_lid_is_seated(self) -> None:
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, digest = v2_scorer.load_v2_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"].startswith("ai_01"))
+        repair = {"name": "doc__activate_configuration", "arguments": json.dumps({"name": "Seated"})}
+        reply = {"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "1", "function": repair}]}}]}
+        for expected in (True, False):
+            with (
+                self.subTest(interference=expected),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(eval_live, "call_openai_chat", return_value=reply) as api,
+            ):
+                # Simulate fixture drift without changing the task, prompt or reference measurements.
+                fixture = Path(tmp) / task["fixture_path"]
+                fixture.parent.mkdir(parents=True)
+                text = (REPO_ROOT / task["fixture_path"]).read_text()
+                if not expected:
+                    self.assertIn("seat_gap=-8", text)
+                    text = text.replace("seat_gap=-8", "seat_gap=0")
+                fixture.write_text(text)
+                trial, _ = eval_live.run_live_trial(
+                    cadio_bin, Path(tmp), "offline", "", task, "typed", 1, 1, 0, 0, 1
+                )
+                self.assertEqual(api.call_count, int(expected))
+                self.assertIs(trial["checks"]["initial_clash_detected"], expected)
+                self.assertIs(trial["passed"], expected, trial["checks"])
+                card = v2_scorer.score_v2_live_trials(manifest, [trial], digest)
+                self.assertEqual(card["overall"]["pass_at_1_count"], int(expected))
 
     def test_v2_planted_negative_controls_yield_zero_false_passes(self) -> None:
         cadio_bin = _find_cadio_bin()
