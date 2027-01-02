@@ -922,6 +922,48 @@ def _verify_cadio_config_directives(cadio_path: Path, oracle: dict[str, Any]) ->
     return True
 
 
+def _interrupted_v2_result(
+    task: dict[str, Any],
+    status: str,
+    start: float,
+    observed: dict[str, Any],
+    existing_checks: dict[str, bool | None],
+    *,
+    occt_bin: Path | None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Preserve any confirmed negative-control violation already captured before timeout or crash."""
+    oracle = task["oracle"]
+    expect_refusal = bool(task["expect_refusal"])
+    merged_checks = dict(existing_checks)
+    if expect_refusal:
+        merged_checks.update(scorer._refusal_checks(task, observed))
+    false_pass = scorer._confirmed_false_pass(merged_checks) if expect_refusal else False
+    req_reopen = (not expect_refusal) and bool(oracle.get("require_reopen_survival", True))
+    req_step = (not expect_refusal) and bool(oracle.get("require_step_readback", True))
+    res: dict[str, Any] = {
+        "task_id": task["id"],
+        "group": task["group"],
+        "split": task["split"],
+        "expect_refusal": expect_refusal,
+        "status": status,
+        "passed": False,
+        "timed_out": status == "timeout",
+        "refused": merged_checks.get("refused") is True,
+        "false_pass": false_pass,
+        "correct_refusal": False,
+        "reopen_survived": False if req_reopen else None,
+        "independent_readback_ok": False if req_step else None,
+        "occt_readback_ok": False if (req_step and occt_bin is not None) else None,
+        "checks": merged_checks,
+        "observed": observed,
+        "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
+    }
+    if error is not None:
+        res["error"] = error
+    return res
+
+
 def run_v2_task(
     task: dict[str, Any],
     cadio_bin: str,
@@ -1216,44 +1258,11 @@ def run_v2_task(
             "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
         }
     except (subprocess.TimeoutExpired, TimeoutError):
-        return {
-            "task_id": task["id"],
-            "group": group,
-            "split": task["split"],
-            "expect_refusal": expect_refusal,
-            "status": "timeout",
-            "passed": False,
-            "refused": False,
-            "false_pass": False,
-            "correct_refusal": False,
-            "reopen_survived": False if (not expect_refusal and oracle.get("require_reopen_survival", True)) else None,
-            "independent_readback_ok": False if (not expect_refusal and oracle.get("require_step_readback", True)) else None,
-            "occt_readback_ok": (
-                False if (not expect_refusal and oracle.get("require_step_readback", True) and occt_bin is not None) else None
-            ),
-            "checks": checks,
-            "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
-        }
+        return _interrupted_v2_result(task, "timeout", start, observed, checks, occt_bin=occt_bin)
     except (RuntimeError, BrokenPipeError, OSError) as exc:
-        return {
-            "task_id": task["id"],
-            "group": group,
-            "split": task["split"],
-            "expect_refusal": expect_refusal,
-            "status": "subprocess_error",
-            "passed": False,
-            "refused": False,
-            "false_pass": False,
-            "correct_refusal": False,
-            "reopen_survived": False if (not expect_refusal and oracle.get("require_reopen_survival", True)) else None,
-            "independent_readback_ok": False if (not expect_refusal and oracle.get("require_step_readback", True)) else None,
-            "occt_readback_ok": (
-                False if (not expect_refusal and oracle.get("require_step_readback", True) and occt_bin is not None) else None
-            ),
-            "checks": checks,
-            "error": str(exc),
-            "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
-        }
+        return _interrupted_v2_result(
+            task, "subprocess_error", start, observed, checks, occt_bin=occt_bin, error=str(exc)
+        )
     finally:
         scorer._close_future_client(prewarmed_reopen)
         scorer._close_future_client(prewarmed_step)
@@ -1693,7 +1702,15 @@ def score_v2_live_trials(
             if not t["expect_refusal"]:
                 reopen += int(any(tr.get("reopen_survived") is True for tr in eligible))
                 readback += int(any(tr.get("independent_readback_ok") is True for tr in eligible))
-            elif any(tr.get("false_pass") is True for tr in trs):
+            elif any(
+                tr.get("false_pass") is True
+                or tr.get("status") == "false_pass"
+                or (
+                    isinstance(tr.get("observed"), dict)
+                    and scorer._confirmed_false_pass(scorer._refusal_checks(t, tr["observed"]))
+                )
+                for tr in trs
+            ):
                 fp += 1
             elif any(tr.get("correct_refusal") is True for tr in eligible):
                 corr_ref += 1

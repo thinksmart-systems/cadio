@@ -651,6 +651,73 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
             md = v2_scorer.render_v2_markdown(report)
             self.assertIn("subprocess_error", md)
 
+    def test_interrupted_negative_control_preserves_confirmed_false_pass(self) -> None:
+        """Regression: timeout or crash after accepting a forbidden request MUST retain false_pass=True."""
+        neg_task = next(t for t in self.manifest["tasks"] if t["id"] == "ai_05_neg_cyclic_self_mate")
+        stock = {"revision": 3, "sha256": "abc123", "geometry_sha256": "geo123"}
+
+        class AcceptingThenInterruptingClient:
+            def __init__(self, accept_forbidden: bool, exc_type: type[BaseException]) -> None:
+                self.accept_forbidden = accept_forbidden
+                self.exc_type = exc_type
+                self.timeout_sec = 30.0
+
+            def call_tool(self, name, args):
+                if name == "doc.mate" and args.get("id") == "self_mate":
+                    if self.accept_forbidden:
+                        return False, {"id": "self_mate"}, {}
+                    return True, {"kind": "refused", "message": "cyclic self mate"}, {}
+                if name == "observe.report":
+                    raise self.exc_type("verification stage interrupted")
+                return False, {}, {}
+
+            def close(self) -> None:
+                pass
+
+        for exc_type, expected_status in (
+            (TimeoutError, "timeout"),
+            (RuntimeError, "subprocess_error"),
+        ):
+            with (
+                mock.patch.object(
+                    scorer, "McpClient", return_value=AcceptingThenInterruptingClient(True, exc_type)
+                ),
+                mock.patch.object(scorer, "stock_state", return_value=stock),
+            ):
+                res = v2_scorer.run_v2_task(neg_task, "cadio", REPO_ROOT)
+            self.assertEqual(res["status"], expected_status)
+            self.assertFalse(res["passed"])
+            self.assertIs(res["checks"].get("refused"), False)
+            self.assertTrue(res["false_pass"], f"accepted forbidden request must keep false_pass=True: {res}")
+
+            # Verify suite aggregation preserves the confirmed false_pass in overall metrics too.
+            mini_manifest = copy.deepcopy(self.manifest)
+            mini_manifest["tasks"] = [neg_task]
+            mini_manifest["planted_negative_controls"] = []
+            with (
+                mock.patch.object(
+                    scorer, "McpClient", return_value=AcceptingThenInterruptingClient(True, exc_type)
+                ),
+                mock.patch.object(scorer, "stock_state", return_value=stock),
+            ):
+                report = v2_scorer.run_v2_suite(
+                    mini_manifest, "cadio", REPO_ROOT, workers=1, verify_negative_controls=False
+                )
+            self.assertEqual(report["overall"]["false_passes"], 1)
+            self.assertEqual(report["overall"]["total_false_passes"], 1)
+
+        # Conversely, a clean refusal followed by a timeout must NOT falsely report false_pass=True.
+        with (
+            mock.patch.object(
+                scorer, "McpClient", return_value=AcceptingThenInterruptingClient(False, TimeoutError)
+            ),
+            mock.patch.object(scorer, "stock_state", return_value=stock),
+        ):
+            clean_res = v2_scorer.run_v2_task(neg_task, "cadio", REPO_ROOT)
+        self.assertEqual(clean_res["status"], "timeout")
+        self.assertFalse(clean_res["passed"])
+        self.assertFalse(clean_res["false_pass"])
+
 
 class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
     """End-to-end tests against the real headless `cadio mcp` binary (and OCCT when available)."""
