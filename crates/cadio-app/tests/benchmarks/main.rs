@@ -4,6 +4,7 @@
     reason = "integration test fixtures fail fast"
 )]
 
+mod agent_bench_v2;
 mod enclosure_edits;
 mod glint;
 mod large_scale_streaming;

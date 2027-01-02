@@ -37,6 +37,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import scorer  # noqa: E402
+import v2_scorer  # noqa: E402
 
 ALLOWED_LIVE_TOOLS = {
     "doc.open",
@@ -55,11 +56,33 @@ ALLOWED_LIVE_TOOLS = {
     "doc.fillet",
     "doc.place",
     "doc.set_parameter",
-    "doc.activate_config",
+    "doc.bind_parameter",
+    "doc.set_configuration",
+    "doc.remove_configuration",
+    "doc.activate_configuration",
+    "doc.occurrence",
+    "doc.pattern_linear",
+    "doc.mate",
+    "doc.set_mate_value",
+    "doc.remove_mate",
+    "doc.fit",
+    "doc.create_drawing_sheet",
+    "doc.add_drawing_view",
+    "doc.add_drawing_annotation",
+    "doc.add_drawing_break",
+    "doc.add_drawing_balloons",
+    "doc.export_drawing_sheet",
+    "doc.set_title_block",
     "observe.document",
     "observe.report",
     "observe.facts",
     "observe.lint",
+    "observe.clash",
+    "observe.mates",
+    "observe.parameters",
+    "observe.configurations",
+    "observe.bom",
+    "observe.drawing_sheet",
     "view.capture",
 }
 
@@ -316,14 +339,24 @@ def run_live_trial(
                 budget_stopped = True
                 break
 
-        verdict = scorer.verify_live_session(
-            client=client,
-            task=task,
-            cadio_bin=cadio_bin,
-            allow_paths=allow_paths,
-            work_dir=work_dir,
-            observed=observed,
-        )
+        if task.get("group") in v2_scorer.V2_GROUPS:
+            verdict = v2_scorer.verify_live_v2_session(
+                client=client,
+                task=task,
+                cadio_bin=cadio_bin,
+                allow_paths=allow_paths,
+                work_dir=work_dir,
+                observed=observed,
+            )
+        else:
+            verdict = scorer.verify_live_session(
+                client=client,
+                task=task,
+                cadio_bin=cadio_bin,
+                allow_paths=allow_paths,
+                work_dir=work_dir,
+                observed=observed,
+            )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return (
             {
@@ -410,7 +443,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     manifest, digest = scorer.load_manifest(args.manifest)
-    errors = scorer.validate_manifest(manifest, args.repo_root)
+    is_v2 = manifest.get("schema_version") == v2_scorer.V2_MANIFEST_VERSION
+    errors = (
+        v2_scorer.validate_v2_manifest(manifest, args.repo_root)
+        if is_v2
+        else scorer.validate_manifest(manifest, args.repo_root)
+    )
     if errors:
         print("Manifest validation failed:", errors, file=sys.stderr)
         return 2
@@ -451,25 +489,35 @@ def main(argv: list[str] | None = None) -> int:
         if budget_exhausted or auth_failed:
             break
 
-    report = scorer.score_trials(
-        manifest=manifest,
-        trial_records=records,
-        mode="live_trial",
-        manifest_digest=digest,
-        metadata={
-            "model": args.model,
-            "channel": args.channel,
-            "split": args.split,
-            "trials_requested": args.trials,
-            "max_budget_usd": args.max_budget_usd,
-            "estimated_spend_usd": round(cumulative_usd, 4),
-            "budget_exhausted": budget_exhausted,
-            "auth_failed": auth_failed,
-            "auth_failure_reason": auth_failure_reason,
-        },
-    )
+    run_metadata = {
+        "model": args.model,
+        "channel": args.channel,
+        "split": args.split,
+        "trials_requested": args.trials,
+        "max_budget_usd": args.max_budget_usd,
+        "estimated_spend_usd": round(cumulative_usd, 4),
+        "budget_exhausted": budget_exhausted,
+        "auth_failed": auth_failed,
+        "auth_failure_reason": auth_failure_reason,
+    }
+    if is_v2:
+        report = v2_scorer.score_v2_live_trials(
+            manifest=manifest,
+            trial_records=records,
+            manifest_digest=digest,
+            metadata=run_metadata,
+        )
+        md_text = v2_scorer.render_v2_markdown(report)
+    else:
+        report = scorer.score_trials(
+            manifest=manifest,
+            trial_records=records,
+            mode="live_trial",
+            manifest_digest=digest,
+            metadata=run_metadata,
+        )
+        md_text = scorer.render_markdown(report)
     json_text = json.dumps(report, indent=2) + "\n"
-    md_text = scorer.render_markdown(report)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json_text, encoding="utf-8")

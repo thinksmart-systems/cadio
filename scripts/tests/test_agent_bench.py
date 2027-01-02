@@ -1140,8 +1140,15 @@ class ProductReadbackTests(unittest.TestCase):
         ):
             task = tasks[name]
             oracle = task["oracle"]
+            members = [{"bounds": b, "cylinders": [], "planes": []} for b in boxes]
+            for boss in oracle.get("expected_bosses", []):
+                idx = list(oracle["assembly"]["bounds"]).index(boss["role"])
+                members[idx]["cylinders"].append(dict(
+                    boss, kind="boss", angular_span=math.tau,
+                    area=math.pi * boss["diameter"] * boss["height"],
+                ))
             original = dict(self.good, bounds=boxes, bodies=len(boxes), volume=oracle["preserve_volume"],
-                            extents=oracle["expected_extents"])
+                            extents=oracle["expected_extents"], facts={"bodies": members})
             shifted = dict(original, bounds=boxes[:-1] + [moved])
             for step in (original, shifted):
                 for native in (original, shifted):

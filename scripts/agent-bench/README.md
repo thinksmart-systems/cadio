@@ -1,7 +1,53 @@
-# Cadio 30-Task Frozen Agent Benchmark & Scorer
+# Cadio Agent Benchmark Suite (v1 30-Task + v2 Multi-Object)
 
-This harness implements the Weeks 3–4 repeatable evaluation contract from
-[`docs/product/roadmap.md`](../../docs/product/roadmap.md#weeks-34--compare-repeatable-outcomes).
+This harness implements both the frozen 30-task single-part/local-edit benchmark (`agent-bench-v1`,
+[`docs/product/roadmap.md`](../../docs/product/roadmap.md#weeks-34--compare-repeatable-outcomes))
+and the **Agent-Bench v2** multi-object engineering verification suite (`agent-bench-v2`,
+[`docs/evidence/agent-bench-v2.md`](../../docs/evidence/agent-bench-v2.md)).
+
+## Agent-Bench v2 Multi-Object Suite (`tasks_v2.json`)
+
+`scripts/agent-bench/tasks_v2.json` (`schema_version: "agent-bench-v2"`) freezes **18 multi-object
+engineering tasks** across three new verification dimensions plus **8 mandatory planted negative
+false-pass controls** executed end-to-end against headless `cadio mcp`:
+
+| Group | Total | `dev` | `unseen` | Nominal | Refusal controls | Planted defect controls | What is verified |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `assembly_interference` | 6 | 4 | 2 | 4 | 2 | 4 (`floating_lid`, 2× `forbidden_overlap`, `wrong_placement`) | Pre-repair exact colliding pair & overlap volume (`observe.clash`), post-repair 0 clashes, required fits/mates, physical contact-graph zero floating bodies, `.cadio` reopen, STEP + OCCT readback |
+| `multi_config` | 6 | 4 | 2 | 4 | 2 | 2 (`broken_secondary_config`) | Linked shared + per-SKU `! config` edits; activates and verifies **every** declared SKU on both live and reopened `.cadio` (evaluated params, bounds, fits, 0 clashes, zero floating bodies, `observe.bom` counts, `! config` directives), rejecting broken secondary configs even when the active SKU passes |
+| `associative_drawing` | 6 | 4 | 2 | 4 | 2 | 2 (`stale_drawing_dimension`, `stale_bom_balloon`) | A3 (`420×297 mm`) production sheets exported to **SVG, PDF, and DXF**; verifies re-measured HLR dimensions (including broken orthographic views), BOM callout balloons, `observe.bom` counts, absence of pre-edit stale labels, and byte-identical re-export across `.cadio` reopen |
+| **Total (v2)** | **18** | **12** | **6** | **12** | **6** | **8** | **0 false passes across all refusal and planted-defect controls** |
+
+```bash
+# Validate v2 manifest only
+python3 scripts/agent-bench/v2_scorer.py --mode validate-manifest
+
+# Run full 18-task v2 deterministic offline replay + 8 planted negative controls + optional OCCT
+python3 scripts/agent-bench/v2_scorer.py --mode offline-replay \
+  --cadio-bin "$CADIO_BIN" --occt-bin "$CADIO_OCCT_BIN" \
+  --json-out /tmp/agent-bench-v2.json --md-out /tmp/agent-bench-v2.md
+
+# Run offline Python tests (v1 + v2 + se_10 root-cause regression controls)
+python3 -m unittest scripts/tests/test_agent_bench.py
+python3 -m unittest discover -s scripts/agent-bench -p 'test_*.py'
+```
+
+## `se_10` Setup-Cylinder Closure
+
+On `se_10_neg_step_disjoint_cut` (`tasks.json`), the oracle now explicitly declares
+`expected_bosses` for `role: "tool"` (`diameter: 4.0`, `height: 20.0`, `center: [50, 0, 0]`,
+`axis: [0, 0, 1]`), catching both height mismatches (`10 mm` vs `20 mm`) and equal-volume
+exact-bounds non-cylindrical impostors. `CADIO_TOOL_CHEATSHEET` documents `doc.create_cylinder`
+Z-centering (`z in [-height/2, +height/2]`), `stock_state` records a canonical `geometry_sha256`
+alongside strict `sha256` + `revision` for intra-session immutability, and `eval_pi_compare.check_request`
+explicitly flags mismatched setup geometry as `setup_mismatch` while accepting semantically
+identical 20 mm setup geometry regardless of display name.
+
+## Parallel Offline Replay & OCCT Verification
+
+Both `scorer.py` (v1) and `v2_scorer.py` (v2) support:
+- `--workers <N>` (defaults to core-matched concurrency `max(2, (cpus * 3) // 8)` with Longest-Processing-Time scheduling + intra-task pipelining overlapping live geometry checks, `.cadio` reopen, STEP readback, and OCCT while preserving exact manifest order).
+- `--occt-bin <path>` to invoke independent Open CASCADE `check-step-transfer --measure-solids` on every exported STEP file alongside Cadio's own readback.
 
 ## Frozen Manifest (`tasks.json`)
 

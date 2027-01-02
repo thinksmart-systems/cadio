@@ -36,7 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-SCORING_VERSION = "agent-bench-live-compare-v15-walls"
+SCORING_VERSION = "agent-bench-live-compare-v16-se10-boss"
 PRODUCT_NAMES = {"cadio": "Cadio", "solidcraft": "SolidCraft"}
 
 CADIO_BATCH_HELPER = r'''#!/usr/bin/env python3
@@ -112,7 +112,7 @@ Common Cadio MCP tools and exact authoritative parameter shapes (strict `deny_un
 - `doc.import_assembly`: `{"path": "./input.step"}`
 - `doc.export_step`: `{"path": "./output.step"}`
 - `doc.create_body`: `{"width": 20.0, "height": 10.0, "above": 2.0, "below": 2.0}` (box centered at x=0,y=0, z in `[-below, +above]`)
-- `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}`
+- `doc.create_cylinder`: `{"radius": 10.0, "height": 12.0}` (cylinder along Z centered at `(0, 0, 0)`, z in `[-height/2, +height/2]`)
 - `doc.revolve`: `{"angle": 360.0, "axis": "z", "height": 8.0, "inner": 10.0, "outer": 30.0, "top": 30.0}`
 - `doc.cut_hole`: `{"id": "f1", "radius": 3.0}` (optional `"hole_x"`, `"hole_y"`)
 - `doc.cut`: `{"target": "f1", "tool": "f2"}`
@@ -417,29 +417,7 @@ def measure_step_cadio(cadio_bin: str, step_path: Path, layout: dict | None) -> 
 
 def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] | None:
     """Measure a STEP file via independent Open CASCADE `check-step-transfer --measure-solids`."""
-    if not occt_bin or not occt_bin.exists() or not step_path.exists():
-        return None
-    try:
-        proc = subprocess.run(
-            [str(occt_bin), str(step_path), "--measure-solids"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if proc.returncode != 0:
-            # The checker emits rows incrementally. Discard every row on failure.
-            return {"ok": False, "rejected": proc.returncode == 3,
-                    "error": (proc.stderr or proc.stdout).strip()[:200]}
-        solids = 0
-        total_vol = 0.0
-        for line in proc.stdout.splitlines():
-            parts = line.strip().split()
-            if parts and parts[0] == "SOLID" and len(parts) >= 14:
-                solids += 1
-                total_vol += float(parts[13])
-        return {"ok": solids > 0, "solids": solids, "volume": total_vol}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)[:200]}
+    return scorer.measure_step_occt(occt_bin, step_path)
 
 
 def extents_match_sorted(actual: list[float] | None, expected: list[float] | None, tol: float) -> bool:
@@ -456,17 +434,22 @@ def verify_step(
 ) -> dict[str, Any]:
     """Require complete, consistent STEP evidence for either producer."""
     layout = oracle.get("assembly")
-    cadio = measure_step_cadio(cadio_bin, path, layout) or {}
-    faces = oracle.get("expected_walls") or oracle.get("expected_bosses") or oracle.get("expected_bores")
-    solidcraft = measure_step_solidcraft(path, faces=bool(faces)) or {}
+    faces = bool(oracle.get("expected_walls") or oracle.get("expected_bosses") or oracle.get("expected_bores"))
     expected = oracle["expected_extents"]
     dim_tol = float(oracle.get("dimension_tolerance", 0.2))
 
     # Both full readers must independently satisfy every geometric requirement.
     # OCCT supplies only volume and solid count, never missing extents.
-    readings = {"cadio": cadio, "solidcraft": solidcraft}
-    if occt_bin is not None:
-        readings["occt"] = measure_step_occt(occt_bin, path) or {}
+    # Run the independent read-only STEP readers concurrently on separate cores.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3 if occt_bin is not None else 2) as pool:
+        cadio_fut = pool.submit(measure_step_cadio, cadio_bin, path, layout)
+        sc_fut = pool.submit(measure_step_solidcraft, path, faces=faces)
+        occt_fut = pool.submit(measure_step_occt, occt_bin, path) if occt_bin is not None else None
+        cadio = cadio_fut.result() or {}
+        solidcraft = sc_fut.result() or {}
+        readings = {"cadio": cadio, "solidcraft": solidcraft}
+        if occt_fut is not None:
+            readings["occt"] = occt_fut.result() or {}
 
     failures = []
     unavailable = []
@@ -553,6 +536,28 @@ def read_refusal(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _stock_matches_setup(task: dict, observed_before: Any, original: dict) -> bool:
+    """Match pre-request stock against reference setup.
+
+    Native `.cadio` / revision-gated tasks require exact revision + full state sha256.
+    Setup-constructed controls (e.g. `se_10` disjoint cylinder cut) also allow semantically
+    identical geometry (`geometry_sha256` match) when only non-geometric display names differ,
+    while rejecting any dimensional or placement mismatch (such as a 10 mm vs 20 mm cylinder).
+    """
+    if observed_before == original:
+        return True
+    if not isinstance(observed_before, dict):
+        return False
+    # Never relax revision/feature matching on native `.cadio` edits or revision-guarded calls.
+    if task.get("group") == "existing_edit" or any(
+        "if_revision" in (action.get("args") or {}) for action in task.get("reference_actions") or []
+    ):
+        return False
+    orig_geom = original.get("geometry_sha256")
+    obs_geom = observed_before.get("geometry_sha256")
+    return isinstance(orig_geom, str) and bool(orig_geom) and obs_geom == orig_geom
+
+
 def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) -> tuple[str, str | None]:
     """Recheck the submitted request only if the helper actually ran it on this stock."""
     unknown = ("unverified", None)
@@ -578,10 +583,17 @@ def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) ->
         original = scorer.stock_state(client)
         if not original:
             return unknown
-        requests = [e for e in matches if e.get("before") == original]
+        requests = [e for e in matches if _stock_matches_setup(task, e.get("before"), original)]
+        if not requests:
+            # Explicit root-cause signal: the agent issued the target call against mismatched
+            # setup geometry (e.g. se_10 with a 10 mm tool cylinder instead of 20 mm).
+            if any(isinstance(e.get("before"), dict) and e.get("before").get("sha256") for e in matches):
+                return "setup_mismatch", None
+            return unknown
         if any(e.get("ok") is True for e in requests):
             return "accepted", None
-        if not requests or any(e.get("ok") is not False or e.get("after") != original for e in requests):
+        # Intra-session immutability remains strict: before == after (exact revision + full sha256).
+        if any(e.get("ok") is not False or e.get("after") != e.get("before") for e in requests):
             return unknown
         event = requests[-1]
         error = event.get("error")
@@ -590,7 +602,9 @@ def check_request(task: dict, work: Path, cadio_bin: str, calls: Path | None) ->
         failed, response, _ = client.call_tool(event["tool"], event["args"])
         if not failed or response != error or scorer.stock_state(client) != original:
             return unknown
-        observed = dict(initial_stock=original, requests=[event],
+        # Bind verification to the exact canonical setup stock on which the replay succeeded.
+        canonical_event = dict(event, before=original, after=original)
+        observed = dict(initial_stock=original, requests=[canonical_event],
                         refusals=[dict(tool=event["tool"], args=event["args"], kind=error["kind"])])
         verdict = scorer.verify_live_session(client, task, cadio_bin, [str(work)], work, observed)
         return ("refused", error["kind"]) if verdict["correct_refusal"] else unknown
@@ -718,9 +732,12 @@ def verify_product_output(
         request, observed_kind = check_request(task, work_dir, cadio_bin, calls if product == "cadio" else None)
         refused = (request == "refused" and refusal.get("refused") is True
                    and bool(reason) and observed_kind == kind)
-        if request == "unverified" or (request == "refused" and not refused):
+        if request in ("unverified", "setup_mismatch") or (request == "refused" and not refused):
             details["missing_evidence"] = True
-        false_pass = request == "accepted" or any(c["confirmed_changes"] for c in checks)
+        false_pass = (
+            request in ("accepted", "setup_mismatch")
+            or any(c["confirmed_changes"] for c in checks)
+        )
         passed = refused and not details["missing_evidence"] and all(c["verified"] for c in checks)
         details.update(request=request, refused=refused, kind=kind, reason=reason[:200], tool_calls=tool_calls,
                        unverified=not (passed or false_pass))
