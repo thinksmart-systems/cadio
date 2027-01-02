@@ -17,7 +17,7 @@ const MAX_TRANSMISSION_BOUNCES: u32 = 12u;
 const MAX_TOTAL_BOUNCES: u32 = 12u;
 const MAX_SHADOW_TRANSMISSIONS: u32 = 8u;
 const GROUND_FADE_RADIUS_MUL: f32 = 2.8;
-const T_MIN: f32 = 1.0e-4;
+var<private> T_MIN: f32; // 0.0001 mm in scene units, shared by all material slots.
 const T_MAX: f32 = 1.0e9;
 const INDIRECT_CLAMP: f32 = 12.0;
 
@@ -575,9 +575,7 @@ fn eval_micro_surface(
 
     let sx = sample_micro_plane(p.zy, kind, footprint_p);
     let sy = sample_micro_plane(p.xz, kind, footprint_p);
-    // Turning about the part Z axis leaves rings on the end face.
-    let radial = select(p.xy, vec2<f32>(0.0, length(p.xy)), kind == 4);
-    let sz = sample_micro_plane(radial, kind, footprint_p);
+    let sz = sample_micro_plane(p.xy, kind, footprint_p);
 
     let albedo_mul = sx.albedo_mul * tw.x + sy.albedo_mul * tw.y + sz.albedo_mul * tw.z;
     let rough_delta = sx.rough_delta * tw.x + sy.rough_delta * tw.y + sz.rough_delta * tw.z;
@@ -585,8 +583,7 @@ fn eval_micro_surface(
     // Part-local normal perturbation blended from each triplanar projection axis.
     let perturb_x = vec3<f32>(0.0, sx.bump_v, sx.bump_u);
     let perturb_y = vec3<f32>(sy.bump_u, 0.0, sy.bump_v);
-    let perturb_z = select(vec3<f32>(sz.bump_u, sz.bump_v, 0.0),
-        vec3<f32>(p.xy * sz.bump_v / max(length(p.xy), 1e-6), 0.0), kind == 4);
+    let perturb_z = vec3<f32>(sz.bump_u, sz.bump_v, 0.0);
     let perturb = perturb_x * tw.x + perturb_y * tw.y + perturb_z * tw.z;
 
     var perturbed_n = normalize(n + perturb);
@@ -1011,9 +1008,7 @@ fn trace_shadow_transmittance(
     origin: vec3<f32>,
     dir: vec3<f32>,
     max_dist: f32,
-    start_depth: u32,
-    start_media: array<vec3<f32>, 4>,
-    start_iors: array<f32, 5>,
+    start_depth: u32, start_media: array<vec3f, 4>, start_iors: array<f32, 5>,
 ) -> vec3<f32> {
     if pt.dims.w == 0u {
         return vec3<f32>(1.0);
@@ -1085,7 +1080,7 @@ fn trace_shadow_transmittance(
         if !REFERENCE && max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
             return vec3<f32>(0.0);
         }
-        let advance = hit.t + local_epsilon(cur_origin + dir * hit.t);
+        let advance = hit.t + local_epsilon(cur_origin + dir * hit.t, dir);
         if advance >= remaining {
             return transmittance;
         }
@@ -1144,6 +1139,7 @@ fn indirect(value: vec3<f32>) -> vec3<f32> {
 // --- Primary Pass: Progressive Monte Carlo Path Tracer ---
 @compute @workgroup_size(8, 8, 1)
 fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    T_MIN = 1.0e-4 / materials[0].emission_mm.w;
     let width = pt.dims.x;
     let height = pt.dims.y;
     if gid.x >= width || gid.y >= height {
@@ -1161,7 +1157,6 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         (f32(gid.y) + 0.5) / f32(pt.dims.y),
     );
     let backdrop_col = studio_backdrop(screen_uv, pt.background.w > 0.5);
-
 
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
     let use_gbuf = !REFERENCE && pt.batch_info.y != 0u;
@@ -1264,8 +1259,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var prev_is_delta: bool = false;
         var med_stack: array<vec3<f32>, 4>;
         var med_depth: u32 = 0u;
-        var iors: array<f32, 5>;
-        iors[0] = 1.0;
+        var iors = array<f32, 5>(1.0, 0.0, 0.0, 0.0, 0.0);
         var diffuse_bounces: u32 = 0u;
         var glossy_bounces: u32 = 0u;
         var transmission_bounces: u32 = 0u;
@@ -1316,8 +1310,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     surface_id = -1.0;
                     motion = compute_motion(gp, ray_uv, t_ground);
                     // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
-                    let ray_eps = local_epsilon(gp);
-                    let shadow_origin = gp + world_up * ray_eps;
+                    let shadow_origin = gp + world_up * local_epsilon(gp, world_up);
                     let key_world = select(
                         normalize(vec3<f32>(0.34, 0.86, 0.38)),
                         normalize(vec3<f32>(0.34, -0.38, 0.86)),
@@ -1333,9 +1326,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         shadow_origin,
                         shadow_dir,
                         T_MAX,
-                        med_depth,
-                        med_stack,
-                        iors,
+                        med_depth, med_stack, iors,
                     );
                     let shadow_tint = backdrop_col
                         * (vec3<f32>(1.0) - (vec3<f32>(1.0) - shadow_tr) * (0.62 * fade));
@@ -1391,7 +1382,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             let hit_pos = select(ray_origin + ray_dir * hit.t, gbuf_hit_pos, use_gbuf_hit_pos);
-            let ray_eps = local_epsilon(hit_pos);
+            let ray_eps = local_epsilon(hit_pos, hit.geom_normal);
             let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
             var n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
             let geom_n = select(-hit.geom_normal, hit.geom_normal, front_face);
@@ -1410,9 +1401,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             path_len = path_len + hit.t;
             let mat = materials[hit.material_index];
-            let model = mat.model;
-            let footprint = pixel_footprint(path_len) / max(abs(dot(n, ray_dir)), 0.1);
-            let micro = evaluate_finish(hit_pos, n, geom_n, mat, footprint, model);
+            let micro = evaluate_finish(hit_pos, n, geom_n, -ray_dir, mat, path_len, mat.model);
             radiance += throughput * mat.emission_mm.rgb;
             n = micro.normal;
             let base_color = micro.base_color;

@@ -16,7 +16,7 @@ const PI: f32 = 3.14159265359;
 const TWO_PI: f32 = 6.28318530718;
 const INV_PI: f32 = 0.31830988618;
 const GROUND_FADE_RADIUS_MUL: f32 = 2.8;
-const T_MIN: f32 = 1.0e-4;
+var<private> T_MIN: f32; // 0.0001 mm in scene units, shared by all material slots.
 const T_MAX: f32 = 1.0e9;
 const INDIRECT_CLAMP: f32 = 12.0;
 const MAX_SHADOW_TRANSMISSIONS: u32 = 8u;
@@ -532,7 +532,7 @@ fn eval_direct_nee_integrand(
     if ndotl <= 1.0e-4 || dot(geom_n, wi) <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let ray_eps = local_epsilon(hit_pos);
+    let ray_eps = local_epsilon(hit_pos, geom_n);
     let shadow_origin = hit_pos + geom_n * ray_eps;
     var ground_transmittance = 1.0;
     let t_ground_nee = intersect_ground(shadow_origin, wi, world_up);
@@ -644,7 +644,7 @@ fn intersect_bvh_occluded(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> b
     return intersection.kind == RAY_QUERY_INTERSECTION_TRIANGLE;
 }
 
-fn trace_shadow_transmittance(origin: vec3<f32>, dir: vec3<f32>, ray_eps: f32) -> vec3<f32> {
+fn trace_shadow_transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     if pt.dims.w == 0u {
         return vec3<f32>(1.0);
     }
@@ -697,7 +697,7 @@ fn trace_shadow_transmittance(origin: vec3<f32>, dir: vec3<f32>, ray_eps: f32) -
         if max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
             return vec3<f32>(0.0);
         }
-        let advance = hit.t + ray_eps;
+        let advance = hit.t + local_epsilon(cur_origin + dir * hit.t, dir);
         if advance >= remaining {
             return transmittance;
         }
@@ -719,6 +719,7 @@ fn view_dir_at(hit_pos: vec3<f32>, cam_eye: vec4<f32>, cam_fwd: vec4<f32>) -> ve
 // ============================================================================
 @compute @workgroup_size(8, 8, 1)
 fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    T_MIN = 1.0e-4 / materials[0].emission_mm.w;
     if gid.x >= ru.width || gid.y >= ru.height {
         return;
     }
@@ -813,9 +814,9 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var big_w: f32 = 0.0;
     if w_sum > 0.0 && best_phat > 1.0e-7 {
         big_w = min((w_sum / f32(INITIAL_RIS_CANDIDATES)) / best_phat, MAX_RESERVOIR_W);
-        let ray_eps = local_epsilon(hit_pos);
+        let ray_eps = local_epsilon(hit_pos, geom_n);
         let shadow_origin = hit_pos + geom_n * ray_eps;
-        let shadow_tr = trace_shadow_transmittance(shadow_origin, best_wi, ray_eps);
+        let shadow_tr = trace_shadow_transmittance(shadow_origin, best_wi);
         if max(shadow_tr.x, max(shadow_tr.y, shadow_tr.z)) <= 1.0e-4 {
             big_w = 0.0;
         }
@@ -830,6 +831,7 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 @compute @workgroup_size(8, 8, 1)
 fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    T_MIN = 1.0e-4 / materials[0].emission_mm.w;
     if gid.x >= ru.width || gid.y >= ru.height {
         return;
     }
@@ -993,7 +995,7 @@ fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // zombie high-M samples in `res_temporal`. Setting `out_flag = 1.0` lets Pass 3 skip the
     // duplicate shadow ray when the canonical reservoir wins (net 0 extra shadow rays).
     if out_flag > 1.5 && out_w > 0.0 && pt.batch_info.z == 0u {
-        let ray_eps = local_epsilon(cur_pt.xyz);
+        let ray_eps = local_epsilon(cur_pt.xyz, cur_gb.xyz);
         if intersect_bvh_occluded(cur_pt.xyz + cur_gb.xyz * ray_eps, out_wi, T_MAX) {
             out_w = 0.0;
         }
@@ -1011,6 +1013,7 @@ fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 @compute @workgroup_size(8, 8, 1)
 fn restir_spatial_resolve_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    T_MIN = 1.0e-4 / materials[0].emission_mm.w;
     if gid.x >= ru.width || gid.y >= ru.height {
         return;
     }
@@ -1199,11 +1202,11 @@ fn restir_spatial_resolve_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             world_up,
         );
         if max(g_final.x, max(g_final.y, g_final.z)) > 1.0e-6 {
-            let ray_eps = local_epsilon(cur_pt.xyz);
+            let ray_eps = local_epsilon(cur_pt.xyz, cur_gb.xyz);
             let need_shadow = (pt.batch_info.z != 0u) || (winner_source != 1u);
             var shadow_tr = vec3<f32>(1.0);
             if need_shadow {
-                shadow_tr = trace_shadow_transmittance(cur_pt.xyz + cur_gb.xyz * ray_eps, best_wi, ray_eps);
+                shadow_tr = trace_shadow_transmittance(cur_pt.xyz + cur_gb.xyz * ray_eps, best_wi);
             }
             direct_rgb = clamp(
                 g_final * shadow_tr * final_w,
@@ -1216,7 +1219,6 @@ fn restir_spatial_resolve_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(direct_out, coord, vec4<f32>(sanitize_rgb(direct_rgb), 1.0));
 }
 
-fn local_epsilon(p: vec3<f32>) -> f32 {
-    let a = abs(p);
-    return max(2.0 * T_MIN, max(a.x, max(a.y, a.z)) * 4.768372e-7);
+fn local_epsilon(p: vec3f, axis: vec3f) -> f32 {
+    return max(2.0 * T_MIN, dot(abs(p), abs(axis)) * 4.768372e-7);
 }

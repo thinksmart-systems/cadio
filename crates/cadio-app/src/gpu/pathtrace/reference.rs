@@ -252,7 +252,9 @@ fn calibrate(rig: Rig, materials: &mut [GpuMaterial]) -> Result<f32, &'static st
     };
     if incident > 0. {
         for mat in materials {
+            let mm = mat.emission_mm[3];
             *mat = GpuMaterial::from_preset(MaterialPreset::Glass);
+            mat.emission_mm[3] = mm;
             mat.base_color = [1.; 3];
             mat.coat = 0.;
             mat.ior = 1.;

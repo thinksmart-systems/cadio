@@ -38,29 +38,42 @@ fn mapped_finish(p: vec3<f32>, n: vec3<f32>, mat: GpuMaterial, footprint: f32) -
     return MicroSurface(color, clamp(rough, 0.015, 1.0), normalize(n + delta - n * dot(n, delta)));
 }
 
+// On a Z-turned part the side grooves follow the same axial phase at every
+// azimuth. End-face grooves follow radius. Blend only across rounded shoulders.
+fn turned_finish(p: vec3f, n: vec3f, mat: GpuMaterial, footprint: f32) -> MicroSurface {
+    let radius = length(p.xy);
+    let side = sample_micro_plane(vec2f(0.0, p.z), 4, footprint);
+    let cap = sample_micro_plane(vec2f(0.0, radius), 4, footprint);
+    let w = n.z * n.z;
+    let slope = vec3f(p.xy * cap.bump_v * w / max(radius, 1e-6), side.bump_v * (1.0 - w));
+    return MicroSurface(clamp(mat.base_color * mix(side.albedo_mul, cap.albedo_mul, w), vec3f(0.005), vec3f(0.99)),
+        clamp(mat.roughness + mix(side.rough_delta, cap.rough_delta, w), 0.04, 1.0), normalize(n + slope));
+}
+
 // The VNDF, masking term and MIS density all use the same ellipse. Private state
 // belongs to this invocation only and is reset at every hit, including smooth hits.
 var<private> grain: vec3<f32>;
 
-fn evaluate_finish(world: vec3<f32>, n: vec3<f32>, geom: vec3<f32>, mat: GpuMaterial,
-                   footprint: f32, model: mat3x4<f32>) -> MicroSurface {
+fn evaluate_finish(world: vec3f, n: vec3f, geom: vec3f, wo: vec3f, mat: GpuMaterial,
+                   path_len: f32, model: mat3x4<f32>) -> MicroSurface {
     grain = vec3<f32>(0.0);
-    if mat.maps.x < 0.0 && mat.surface_kind == 0.0 {
-        return MicroSurface(mat.base_color, mat.roughness, n);
-    }
+    if mat.maps.x < 0.0 && mat.surface_kind == 0.0 { return MicroSurface(mat.base_color, mat.roughness, n); }
     // Rigid placement stores rows. These columns are the inverse rotation.
     let r = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
     let p = r * (world - vec3<f32>(model[0].w, model[1].w, model[2].w));
     let local_n = r * n;
     let mm = mat.emission_mm.w;
+    let footprint = pixel_footprint(path_len) / max(dot(n, wo), 0.1);
     var s: MicroSurface;
     if mat.maps.x >= 0.0 {
         s = mapped_finish(p, local_n, mat, footprint);
+    } else if mat.surface_kind == 4.0 {
+        s = turned_finish(p * mm, local_n, mat, footprint * mm);
     } else {
         s = eval_micro_surface(p * mm, local_n, r * geom, mat, footprint * mm);
     }
     s.normal = normalize(transpose(r) * s.normal);
-    if dot(s.normal, geom) < 0.05 { s.normal = n; }
+    if dot(s.normal, geom) < 0.05 || dot(s.normal, wo) <= 0.0 { s.normal = n; }
     if mat.surface_kind == 1.0 || mat.surface_kind == 4.0 {
         var axis = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(local_n.x) > 0.8);
         if mat.surface_kind == 4.0 { axis = vec3<f32>(-p.y, p.x, 0.0); }
@@ -95,9 +108,7 @@ fn finish_masking(n: vec3<f32>, v: vec3<f32>, alpha: f32) -> f32 {
     return (2.0 * cos_v) / max(cos_v + length(q), 1e-6);
 }
 
-// A remote part must not move ray origins through a thin wall. Bound the offset
-// by floating point precision near this hit instead of the whole assembly radius.
-fn local_epsilon(p: vec3<f32>) -> f32 {
-    let a = abs(p);
-    return max(2.0 * T_MIN, max(a.x, max(a.y, a.z)) * 4.768372e-7);
+// Only roundoff projected onto the offset direction can move a ray across a wall.
+fn local_epsilon(p: vec3f, axis: vec3f) -> f32 {
+    return max(2.0 * T_MIN, dot(abs(p), abs(axis)) * 4.768372e-7);
 }
