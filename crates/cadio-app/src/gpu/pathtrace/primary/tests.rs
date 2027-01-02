@@ -195,7 +195,7 @@ fn primary_visibility_matches_independent_rays_and_tracks_output_motion() {
             }
             assert!((depth - t * (-d.z)).abs() < 1e-4);
             if body == 1 {
-                let alpha = style.material.studio_uniforms().0[3].powi(2);
+                let alpha = 0.88_f32.powi(2); // Clay preset, in GGX units.
                 assert!((pair(p[9])[1] - alpha).abs() < 1e-3);
             } else if body == 2 {
                 assert_eq!(pair(p[11])[1], 0., "glass history must be rejected");
