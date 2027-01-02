@@ -979,6 +979,7 @@ pub(super) fn interactive_rt_dimensions(
 
 /// Compute adaptive interactive-orbit Studio RT dimensions targeting <= 20-30 ms/frame during live
 /// camera manipulation while keeping aspect ratio and even tile-aligned dimensions.
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(super) fn interactive_orbit_rt_dimensions(width: u32, height: u32) -> (u32, u32) {
     orbit_dimensions(width, height, MAX_INTERACTIVE_ORBIT_PIXELS_HW)
 }
