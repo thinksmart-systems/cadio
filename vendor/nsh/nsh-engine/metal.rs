@@ -41,10 +41,14 @@ impl MetalLayer {
     }
 
     pub(super) fn hide(&self) {
-        transaction(|| self.1.setHidden(true));
+        autoreleasepool(|_| transaction(|| self.1.setHidden(true)));
     }
 
     pub(super) fn acquire(&self, device: &wgpu::Device, width: u32, height: u32) -> Option<Frame> {
+        autoreleasepool(|_| self.acquire_inner(device, width, height))
+    }
+
+    fn acquire_inner(&self, device: &wgpu::Device, width: u32, height: u32) -> Option<Frame> {
         let layer = &self.1;
         let size = CGSize::new(width.into(), height.into());
         // SAFETY: only reading the device to configure this layer.
@@ -57,7 +61,7 @@ impl MetalLayer {
             });
         }
         drop(hal);
-        let drawable = autoreleasepool(|_| layer.nextDrawable())?;
+        let drawable = layer.nextDrawable()?;
         let texture = drawable.texture();
         if texture.width() != width as usize || texture.height() != height as usize {
             return None;
@@ -115,6 +119,10 @@ pub(super) struct Frame {
 
 impl Frame {
     pub(super) fn present(self, queue: &wgpu::Queue, callback: Option<nsh_gpu::Presentation>) {
+        autoreleasepool(|_| self.submit(queue, callback));
+    }
+
+    fn submit(self, queue: &wgpu::Queue, callback: Option<nsh_gpu::Presentation>) {
         // SAFETY: enqueue only the presentation, after wgpu submitted the draw.
         let Some(hal) = (unsafe { queue.as_hal::<wgpu::hal::api::Metal>() }) else {
             return;

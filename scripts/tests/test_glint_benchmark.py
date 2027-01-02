@@ -82,6 +82,12 @@ class GlintBenchmark(unittest.TestCase):
         self.assertEqual((row["present_ns"], row["window"], row["drawable_id"]), (111, 3, 7))
         self.assertEqual(run["unconfirmed"], 0)
         self.assertEqual(run["timing"]["status"], "fail")  # short input
+        reset = dict(enc, frame=2, ns=130, source=dict(path="direct", state=dict(seq=1, pose=5)))
+        next_run = stream + [present, reset, dict(present, frame=2, display_ns=131, ns=132),
+                             dict(event="gpu_done", frame=2, ns=133)]
+        one_window = dict(first_seq=1, sent=1, expected=1, capture_end_ns=130)
+        summarize(one_window, next_run, joined(next_run))
+        self.assertEqual(one_window["timing"]["records"], 1)
         for feedback in [[], [dict(present, display_ns=99)], [dict(present, display_ns=121)]]:
             self.assertEqual(summary(*feedback)[1]["timing"]["status"], "unavailable")
         row, run = summary(dict(present, display_ns=0))

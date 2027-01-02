@@ -211,7 +211,9 @@ def summarize(run, events, rows):
     first = run["first_seq"]
     end = first + run["sent"]
     inputs = [e["ns"] for e in events if e["event"] == "input" and first <= e["seq"] < end]
-    relevant = [r for r in rows if first <= (r["source"].get("state") or {}).get("seq", 0) < end]
+    # The next camera reset can change the pose without consuming a sequence ID.
+    relevant = [r for r in rows if first <= (r["source"].get("state") or {}).get("seq", 0) < end
+                and ("capture_end_ns" not in run or r["ns"] < run["capture_end_ns"])]
     run.update(received=len(inputs), missing=run["expected"]-len(inputs),
                encoded_states=len({r["source"]["state"]["seq"] for r in relevant}))
     run["dropped"] = sum(r["dropped"] for r in relevant)
@@ -372,6 +374,8 @@ def replay(args, tmp, report, log, dispatch, window):
                 result["elapsed_ns"] = time.monotonic_ns()-start
                 dispatch.flush()
                 time.sleep(3 if args.smoke else 1)
+                if platform.system() == "Darwin":
+                    result["capture_end_ns"] = time.monotonic_ns()
 
             if args.smoke:
                 commands = commands[:24]

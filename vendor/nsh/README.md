@@ -56,3 +56,7 @@ The optional handler records the window, drawable and
 Zero reports an explicit drop. Missing feedback remains unknown. The
 [benchmark](../../scripts/glint/README.md) checks the frame association with an
 independent window capture and keeps marker pixels out of timed runs.
+
+The engine's `native-thread.patch` restricts the native coalescing timer,
+panic hook and idle collection helper to the targets that run the engine
+thread. The Web host drives the engine directly.

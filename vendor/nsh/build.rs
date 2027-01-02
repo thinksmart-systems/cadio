@@ -52,6 +52,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // include! cannot contain inner module docs. Only the root is included.
         if path == std::path::Path::new("src/lib.rs") {
+            if name == "nsh-engine" {
+                println!("cargo:rerun-if-changed=native-thread.patch");
+                let native = fs::read_to_string("native-thread.patch")?.replace("\r\n", "\n");
+                source = diffy::apply(&source, &diffy::Patch::from_str(&native)?)?;
+            }
             source = source.replace("//!", "//");
             if name == "nsh-platform-macos" {
                 // Crate attributes are mirrored by macos.rs.
