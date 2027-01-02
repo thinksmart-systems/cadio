@@ -7,6 +7,7 @@
 //!   pure-Rust `wasmi` (`wasm_sandbox.rs`) with enforced fuel, memory, timeout, and output bounds.
 
 pub mod abi;
+pub(crate) mod dsl_lex;
 pub mod dsl_package;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod loader;

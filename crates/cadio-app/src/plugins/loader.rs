@@ -19,7 +19,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::abi::{MAX_DSL_SOURCE_BYTES, PluginError};
 use super::dsl_package::{normalize_sha256_pin, verify_sha256};
@@ -373,14 +373,104 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn configure_isolated_git(cmd: &mut Command) {
+fn configure_isolated_git(cmd: &mut Command, timeout_ms: u64) {
+    let low_speed_secs = timeout_ms.div_ceil(1000).max(1).to_string();
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+        .env("GIT_HTTP_LOW_SPEED_TIME", low_speed_secs)
         .arg("-c")
         .arg("protocol.ext.allow=never")
         .arg("-c")
         .arg("core.hooksPath=/dev/null");
+}
+
+fn run_git_with_deadline(
+    mut cmd: Command,
+    deadline: Instant,
+    timeout_ms: u64,
+    source: &str,
+    capture_stdout_max: Option<usize>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, String), PluginError> {
+    cmd.stdin(Stdio::null())
+        .stdout(if capture_stdout_max.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|err| PluginError::PackageFetchFailed {
+        source: source.to_owned(),
+        reason: format!("failed to invoke `git`: {err}"),
+    })?;
+
+    let stdout_handle = if let Some(max_bytes) = capture_stdout_max {
+        let stdout = child.stdout.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            PluginError::PackageFetchFailed {
+                source: source.to_owned(),
+                reason: "missing git stdout pipe".to_owned(),
+            }
+        })?;
+        let src = source.to_owned();
+        Some(std::thread::spawn(move || {
+            read_bounded(stdout, max_bytes, &src)
+        }))
+    } else {
+        None
+    };
+
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        let src = source.to_owned();
+        std::thread::spawn(move || {
+            let bytes = read_bounded(stderr, 64 * 1024, &src).unwrap_or_default();
+            String::from_utf8_lossy(&bytes).trim().to_owned()
+        })
+    });
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(PluginError::PackageFetchFailed {
+                        source: source.to_owned(),
+                        reason: format!("git fetch timed out after {timeout_ms} ms"),
+                    });
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(Duration::from_millis(15)));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(PluginError::PackageFetchFailed {
+                    source: source.to_owned(),
+                    reason: format!("failed waiting on git subprocess: {err}"),
+                });
+            }
+        }
+    };
+
+    let stdout_bytes = match stdout_handle {
+        Some(handle) => handle
+            .join()
+            .map_err(|_| PluginError::PackageFetchFailed {
+                source: source.to_owned(),
+                reason: "git stdout reader thread panicked".to_owned(),
+            })??,
+        None => Vec::new(),
+    };
+    let stderr_text = match stderr_handle {
+        Some(handle) => handle.join().unwrap_or_default(),
+        None => String::new(),
+    };
+    Ok((status, stdout_bytes, stderr_text))
 }
 
 fn fetch_git_rs_bytes(
@@ -394,90 +484,54 @@ fn fetch_git_rs_bytes(
     let clean_ref = validate_git_ref(git_ref)?;
     let rel_path = validate_relative_rs_path(file_path)?;
     let git_spec_path = rel_path.to_string_lossy().replace('\\', "/");
+    let timeout_ms = policy.timeout_ms.max(1);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 
     let staging = TempDirGuard::new("cadio-git-pkg")?;
     let mut init_cmd = Command::new("git");
-    configure_isolated_git(&mut init_cmd);
-    let init_out = init_cmd
-        .args(["init", "--quiet", "--bare"])
-        .arg(&staging.0)
-        .output()
-        .map_err(|err| PluginError::PackageFetchFailed {
-            source: clean_url.clone(),
-            reason: format!("failed to invoke `git`: {err}"),
-        })?;
-    if !init_out.status.success() {
+    configure_isolated_git(&mut init_cmd, timeout_ms);
+    init_cmd.args(["init", "--quiet", "--bare"]).arg(&staging.0);
+    let (init_status, _, init_stderr) =
+        run_git_with_deadline(init_cmd, deadline, timeout_ms, &clean_url, None)?;
+    if !init_status.success() {
         return Err(PluginError::PackageFetchFailed {
             source: clean_url,
-            reason: format!(
-                "git init failed: {}",
-                String::from_utf8_lossy(&init_out.stderr).trim()
-            ),
+            reason: format!("git init failed: {init_stderr}"),
         });
     }
 
+    let fetch_label = format!("{clean_url}@{clean_ref}");
     let mut fetch_cmd = Command::new("git");
-    configure_isolated_git(&mut fetch_cmd);
-    let fetch_out = fetch_cmd
+    configure_isolated_git(&mut fetch_cmd, timeout_ms);
+    fetch_cmd
         .arg("--git-dir")
         .arg(&staging.0)
         .args(["fetch", "--quiet", "--depth", "1", "--no-tags", "--"])
         .arg(&clean_url)
-        .arg(&clean_ref)
-        .output()
-        .map_err(|err| PluginError::PackageFetchFailed {
-            source: clean_url.clone(),
-            reason: format!("failed to invoke `git fetch`: {err}"),
-        })?;
-    if !fetch_out.status.success() {
+        .arg(&clean_ref);
+    let (fetch_status, _, fetch_stderr) =
+        run_git_with_deadline(fetch_cmd, deadline, timeout_ms, &fetch_label, None)?;
+    if !fetch_status.success() {
         return Err(PluginError::PackageFetchFailed {
-            source: format!("{clean_url}@{clean_ref}"),
-            reason: format!(
-                "git fetch failed: {}",
-                String::from_utf8_lossy(&fetch_out.stderr).trim()
-            ),
+            source: fetch_label,
+            reason: format!("git fetch failed: {fetch_stderr}"),
         });
     }
 
     let object_spec = format!("FETCH_HEAD:{git_spec_path}");
+    let show_label = format!("{clean_url}@{clean_ref}:{git_spec_path}");
     let mut show_cmd = Command::new("git");
-    configure_isolated_git(&mut show_cmd);
-    let mut child = show_cmd
+    configure_isolated_git(&mut show_cmd, timeout_ms);
+    show_cmd
         .arg("--git-dir")
         .arg(&staging.0)
-        .args(["show", &object_spec])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| PluginError::PackageFetchFailed {
-            source: format!("{clean_url}@{clean_ref}:{git_spec_path}"),
-            reason: format!("failed to invoke `git show`: {err}"),
-        })?;
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| PluginError::PackageFetchFailed {
-            source: object_spec.clone(),
-            reason: "missing git show stdout pipe".to_owned(),
-        })?;
-    let bytes_result = read_bounded(stdout, max_bytes, &object_spec);
-    let mut stderr_text = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let _ = stderr.read_to_string(&mut stderr_text);
-    }
-    let status = child
-        .wait()
-        .map_err(|err| PluginError::PackageFetchFailed {
-            source: object_spec.clone(),
-            reason: format!("git show wait failed: {err}"),
-        })?;
-
-    let bytes = bytes_result?;
-    if !status.success() {
+        .args(["show", &object_spec]);
+    let (show_status, bytes, show_stderr) =
+        run_git_with_deadline(show_cmd, deadline, timeout_ms, &show_label, Some(max_bytes))?;
+    if !show_status.success() {
         return Err(PluginError::PackageFetchFailed {
-            source: format!("{clean_url}@{clean_ref}:{git_spec_path}"),
-            reason: format!("git show failed: {}", stderr_text.trim()),
+            source: show_label,
+            reason: format!("git show failed: {show_stderr}"),
         });
     }
     Ok(bytes)

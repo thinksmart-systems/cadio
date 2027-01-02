@@ -101,6 +101,7 @@ pub enum ShareLinkError {
     InvalidParam(String),
     TooManyParams { actual: usize, limit: usize },
     UnsafeSource(String),
+    LocalFileDependency(String),
     EmptyScene,
 }
 
@@ -141,6 +142,10 @@ impl fmt::Display for ShareLinkError {
                 write!(f, "share link carries {actual} parameters (max {limit})")
             }
             Self::UnsafeSource(msg) => write!(f, "unsafe Rust source refused in share link: {msg}"),
+            Self::LocalFileDependency(detail) => write!(
+                f,
+                "cannot create a browser share link because this document depends on local files ({detail}); use Export → .cadio or .step instead"
+            ),
             Self::EmptyScene => f.write_str("cannot create a share link for an empty document"),
         }
     }
@@ -609,9 +614,14 @@ fn rewrite_bool_const_line(source: &str, name: &str, value: bool) -> Result<Stri
     let literal = if value { "true" } else { "false" };
     let prefix = format!("const {name}");
 
+    let mut lex = crate::plugins::dsl_package::RustLineLexState::default();
     for (idx, line) in source.lines().enumerate() {
         if idx > 0 {
             out.push('\n');
+        }
+        if !lex.advance_line_is_clean_top_level(line) {
+            out.push_str(line);
+            continue;
         }
         let code_only = line.split_once("//").map_or(line, |(head, _)| head).trim();
         let code_no_pub = code_only.strip_prefix("pub ").map_or(code_only, str::trim);
@@ -670,7 +680,7 @@ pub fn session_to_share_payload(session: &Session) -> Result<SharePayload, Share
         && document.configurations.is_empty()
         && document.active_configuration.is_none()
         && document.custom_features.is_empty()
-        && document.links.is_empty();
+        && find_local_file_dependency(&document).is_none();
 
     if can_use_rust
         && let Some(authored) = session.authored_rust_source()
@@ -751,7 +761,15 @@ pub fn session_to_share_payload(session: &Session) -> Result<SharePayload, Share
         }
     }
 
-    let cadio_text = document.to_text();
+    if let Some(detail) = find_local_file_dependency(&document) {
+        return Err(ShareLinkError::LocalFileDependency(detail));
+    }
+
+    let mut portable_doc = document;
+    portable_doc
+        .program
+        .retain(|record| !record.command.starts_with("doc.export_"));
+    let cadio_text = portable_doc.to_text();
     let payload = SharePayload {
         kind: SharePayloadKind::Cadio,
         example: None,
@@ -761,6 +779,39 @@ pub fn session_to_share_payload(session: &Session) -> Result<SharePayload, Share
     };
     payload.validate()?;
     Ok(payload)
+}
+
+fn find_local_file_dependency(document: &cadio_model::Document) -> Option<String> {
+    if !document.links.is_empty() {
+        return Some(format!(
+            "{} external document link(s)",
+            document.links.len()
+        ));
+    }
+    for record in &document.program {
+        match record.command.as_str() {
+            "doc.import_step" | "doc.import_assembly" => {
+                if record.params.get("text").and_then(Value::as_str).is_none() {
+                    let path = record
+                        .params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("<local path>");
+                    return Some(format!("`{}` from `{path}`", record.command));
+                }
+            }
+            cadio_model::commands::IMPORT_SUBASSEMBLY | "doc.import_dxf" | "doc.import_svg" => {
+                let path = record
+                    .params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("<local path>");
+                return Some(format!("`{}` from `{path}`", record.command));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Encode the active [`Session`] directly into `(full_url, share_token)` ready for clipboard copy.
@@ -882,6 +933,91 @@ mod tests {
             decode_share_token(&unsafe_token),
             Err(ShareLinkError::UnsafeSource(_))
         ));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn share_link_refuses_path_only_local_imports_allows_inline_step_and_strips_export_paths() {
+        let reg = crate::session::Registry::new(crate::session::builtin());
+        let ui = crate::session::UiSnapshot::default();
+
+        // Build a valid minimal STEP file on disk from a clean box.
+        let mut src_session = Session::new();
+        reg.call(
+            "doc.create_body",
+            serde_json::json!({ "width": 12.0, "height": 8.0, "above": 5.0 }),
+            &mut src_session,
+            &ui,
+        )
+        .expect("create body");
+        let tmp_step = std::env::temp_dir().join(format!(
+            "cadio-share-local-import-{}.step",
+            std::process::id()
+        ));
+        let tmp_step_str = tmp_step.to_string_lossy().into_owned();
+        reg.call(
+            "doc.export_step",
+            serde_json::json!({ "path": tmp_step_str }),
+            &mut src_session,
+            &ui,
+        )
+        .expect("export step");
+
+        // 1. Native `doc.export_step` record in history must not leak local filesystem paths into
+        //    generated `#share=` `.cadio` payloads.
+        let export_payload =
+            session_to_share_payload(&src_session).expect("share body after export");
+        assert_eq!(export_payload.kind, SharePayloadKind::Cadio);
+        assert!(
+            !export_payload
+                .source
+                .as_deref()
+                .unwrap_or("")
+                .contains(&tmp_step_str),
+            "generated share link must strip doc.export_* local paths"
+        );
+
+        // 2. Native path-only `doc.import_step` (without inline `text`) must be refused honestly.
+        let mut path_import = Session::new();
+        reg.call(
+            "doc.import_step",
+            serde_json::json!({ "path": tmp_step_str }),
+            &mut path_import,
+            &ui,
+        )
+        .expect("import local step by path");
+        let refused = session_to_share_payload(&path_import)
+            .expect_err("path-only doc.import_step must refuse share link generation");
+        assert!(
+            matches!(refused, ShareLinkError::LocalFileDependency(_)),
+            "expected LocalFileDependency, got {refused:?}"
+        );
+
+        // 3. In-memory STEP import WITH inline `text` stays portable and shareable.
+        let step_text = std::fs::read_to_string(&tmp_step).expect("read step");
+        let _ = std::fs::remove_file(&tmp_step);
+        let mut inline_import = Session::new();
+        reg.call(
+            "doc.import_step",
+            serde_json::json!({ "path": "part.step", "text": step_text }),
+            &mut inline_import,
+            &ui,
+        )
+        .expect("import inline step text");
+        let inline_payload = session_to_share_payload(&inline_import)
+            .expect("inline text doc.import_step remains shareable");
+        assert_eq!(inline_payload.kind, SharePayloadKind::Cadio);
+
+        // 4. Boolean override skips declarations inside multiline block comments.
+        let commented_rs = "/*\nconst flag: bool = false;\n*/\nconst flag: bool = true;\n";
+        let mut overrides = BTreeMap::new();
+        overrides.insert("flag".to_owned(), ShareParamValue::Bool(false));
+        let rewritten =
+            apply_rust_param_overrides(commented_rs, &overrides).expect("rewrite real bool const");
+        assert!(
+            rewritten.contains("/*\nconst flag: bool = false;\n*/\nconst flag: bool = false;\n"),
+            "commented bool must be untouched and real bool rewritten:\n{rewritten}"
+        );
     }
 
     #[test]

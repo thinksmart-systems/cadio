@@ -8,12 +8,15 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use cadio_app::agent::{Host, Request};
 use cadio_app::plugins::{
-    CustomFeaturePluginHost, PackageLoadPolicy, PackageSource, PluginError,
-    abi::MAX_DSL_SOURCE_BYTES, validate_dsl_source_safety,
+    CustomFeaturePluginHost, DslFeaturePackage, PackageLoadPolicy, PackageSource, PluginError,
+    abi::MAX_DSL_SOURCE_BYTES, fetch_pinned_dsl_source, validate_dsl_source_safety,
 };
 use cadio_app::session::{Session, UiSnapshot};
 use cadio_kernel::{mass, validate};
@@ -690,4 +693,134 @@ fn host_channel_register_custom_feature_enforces_allow_paths_and_sha256_for_rs_d
         allow_paths: vec![pkg_dir],
     });
     assert!(!mismatch.ok, "wrong sha256 via Host must refuse");
+}
+
+#[test]
+fn dsl_specialization_ignores_commented_and_raw_string_const_declarations() {
+    let source = r##"//! @cadio-feature
+//! type_id: acme.dsl/commented_block
+//! version: 1.0.0
+//! display_name: Commented Block
+//! category: brackets
+//! summary: Regression fixture with commented-out legacy const declarations.
+//!
+//! @param width | Width | length | min=10 | max=100 | default=20 | unit=mm | Block width
+//! @param enabled | Enabled | bool | default=true | Add raised boss
+
+/* Legacy declarations inside nested /* block */ comment:
+const width: f64 = 999.0;
+const enabled: bool = false;
+*/
+const DOC_SAMPLE: &str = r#"
+const width: f64 = 888.0;
+const enabled: bool = false;
+"#;
+
+#[param(range = 10.0..=100.0)]
+const width: f64 = 20.0;
+const enabled: bool = true;
+
+pub fn commented_block() -> Part {
+    let _note = DOC_SAMPLE;
+    let h = if enabled { 10.0 } else { 4.0 };
+    Part::new("commented_block").box_("b", mm(width), mm(10.0), mm(h * 0.5), mm(h * 0.5))
+}
+"##;
+
+    let pkg = DslFeaturePackage::from_source(source).expect("valid package");
+
+    // 1. Overriding `width` and `enabled` must rewrite the real declarations, not the commented ones.
+    let specialized = pkg
+        .validate_and_specialize(&json!({ "width": 45.0, "enabled": false }))
+        .expect("specialize commented package");
+    assert!(
+        specialized.contains("const width: f64 = 999.0;"),
+        "commented width must remain untouched"
+    );
+    assert!(
+        specialized.contains("const width: f64 = 888.0;"),
+        "raw-string width must remain untouched"
+    );
+    assert!(
+        specialized.contains(
+            "#[param(range = 10.0..=100.0)]\nconst width: f64 = 45.0;\nconst enabled: bool = false;"
+        ),
+        "real top-level constants must be rewritten:\n{specialized}"
+    );
+    let eval = cadio_design::eval_rust_dsl(&specialized).expect("evaluate specialized block");
+    assert_eq!(
+        eval.document.parameters.get("width").map(String::as_str),
+        Some("45.0")
+    );
+
+    // 2. Preserving current values on a specialized source must read real constants (45.0, false),
+    //    not commented values (999.0).
+    let specialized_pkg = DslFeaturePackage::from_source(&specialized).expect("reparse");
+    let preserved = specialized_pkg
+        .validate_and_specialize_preserving_current(&json!({ "width": 60.0 }))
+        .expect("preserve embedded enabled=false while overriding width=60");
+    assert!(
+        preserved.contains(
+            "#[param(range = 10.0..=100.0)]\nconst width: f64 = 60.0;\nconst enabled: bool = false;"
+        ),
+        "embedded enabled=false must be preserved alongside width=60:\n{preserved}"
+    );
+}
+
+#[test]
+fn git_package_fetch_enforces_configured_timeout_on_stalled_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalling tcp listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let server = thread::spawn(move || {
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let mut held = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stop_flag.load(Ordering::Relaxed) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((stream, _)) => held.push(stream),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let policy = PackageLoadPolicy {
+        timeout_ms: 250,
+        ..Default::default()
+    };
+    let err = fetch_pinned_dsl_source(
+        &PackageSource::Git {
+            repo_url: format!("git://{addr}/stalled.git"),
+            git_ref: "HEAD".to_owned(),
+            file_path: "pkg.rs".to_owned(),
+            sha256: "0".repeat(64),
+        },
+        &policy,
+    )
+    .expect_err("stalled git server must time out");
+    let elapsed = started.elapsed();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = server.join();
+
+    match err {
+        PluginError::PackageFetchFailed { reason, .. } => {
+            assert!(
+                reason.contains("timed out"),
+                "expected timeout reason, got: {reason}"
+            );
+        }
+        other => panic!("expected PackageFetchFailed timeout, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "git fetch timeout took too long ({elapsed:?} vs 250ms budget)"
+    );
 }
