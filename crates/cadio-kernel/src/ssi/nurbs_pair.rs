@@ -614,6 +614,24 @@ fn nurbs_agreement(
     (fa.point - fb.point, cols, fa, fb)
 }
 
+/// Length of the shortest vector whose projections on two unit normals are `a` and
+/// `b`. Near tangency a small gap between faces may hide a large displacement
+/// of their intersection. Parallel normals only constrain one direction.
+fn section_magnitude(na: Vector3, a: f64, nb: Vector3, b: f64) -> f64 {
+    let sine = na.cross(nb).length();
+    if sine > 1e-12 {
+        (nb * a - na * b).length() / sine
+    } else {
+        a.abs().max(b.abs())
+    }
+}
+
+fn section_offset(point: Point3, a: &SurfaceSample, b: &SurfaceSample) -> f64 {
+    let da = point - a.point;
+    let db = point - b.point;
+    section_magnitude(a.normal, da.dot(a.normal), b.normal, db.dot(b.normal))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn refine_nurbs_seed(
     surf_a: &SurfaceDef,
@@ -633,7 +651,7 @@ fn refine_nurbs_seed(
     let mut pinned = [false; 4];
 
     for _ in 0..32 {
-        let (residual, mut cols, _, _) = nurbs_agreement(
+        let (residual, mut cols, a, b) = nurbs_agreement(
             surf_a, domain_a, period_a, surf_b, domain_b, period_b, params,
         );
         let len = residual.length();
@@ -644,7 +662,7 @@ fn refine_nurbs_seed(
             best_residual = len;
             best = params;
         }
-        if len <= target {
+        if len.max(section_offset(a.point, &a, &b)) <= target {
             return Some(params);
         }
         for (col, blocked) in cols.iter_mut().zip(pinned) {
@@ -694,6 +712,8 @@ fn refine_nurbs_seed(
             damping = (damping * 10.0).min(1e12);
         }
     }
+    // A seed may still represent a singular contact. Keep it for tangency
+    // classification even if the two normals cannot locate a regular branch.
     (best_residual <= target * 4.0).then_some(best)
 }
 

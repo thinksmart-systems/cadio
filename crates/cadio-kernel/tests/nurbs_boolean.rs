@@ -635,18 +635,35 @@ fn rational_nurbs_two_sphere_lens_union_intersection_and_removal() {
     );
 }
 
-#[test]
-fn a_parabolic_cap_cut_measures_the_spatial_circle() {
-    let tol = Tolerance::for_scale(100.);
-    // z = 1 - ((x - 50)^2 + (y - 50)^2) / 100 in cubic Bernstein form.
+fn cut_parabolic_cap(height: f64, tol: Tolerance) -> Body {
+    // z = height - ((x - 50)^2 + (y - 50)^2) / 100 in cubic Bernstein form.
     let q = [0.25, -1. / 12., -1. / 12., 0.25];
-    let dome = bicubic_height_patch(0., 100., 0., 100., |i, j| 1. - 100. * (q[i] + q[j]));
+    let dome = bicubic_height_patch(0., 100., 0., 100., |i, j| height - 100. * (q[i] + q[j]));
     let plane = bicubic_height_patch(-10., 110., -10., 110., |_, _| 0.);
     let stock = sculpted_nurbs_block(0., 100., 0., 100., -100., dome, tol);
     let tool = sculpted_nurbs_block(-10., 110., -10., 110., -110., plane, tol);
-    let cap = general_fuse(&stock, &tool, BooleanOperation::Removal, tol)
+    general_fuse(&stock, &tool, BooleanOperation::Removal, tol)
         .expect("cut the cap at its circular base")
-        .body;
+        .body
+}
+
+#[test]
+fn a_shallow_section_leaves_one_closed_cap() {
+    let tol = Tolerance::for_scale(100.);
+    let height = 0.001;
+    let cap = cut_parabolic_cap(height, tol);
+    let volume = assert_valid_watertight_nurbs_solid(&cap, tol, "shallow cap");
+    assert_eq!(cap.shells.len(), 1);
+    assert_eq!(cap.face_count(), 2);
+    // The base disk has radius squared 100h and the mean height is h/2.
+    let expected = 50. * PI * height.powi(2);
+    assert!((volume / expected - 1.).abs() < 1e-4, "{volume}");
+}
+
+#[test]
+fn a_parabolic_cap_cut_measures_the_spatial_circle() {
+    let tol = Tolerance::for_scale(100.);
+    let cap = cut_parabolic_cap(1., tol);
     validate(&cap).expect("valid parabolic cap");
     // Radius 10 and mean height 1/2. Include both the disk and the curved roof.
     let volume = mass::try_volume(&cap).expect("volume");

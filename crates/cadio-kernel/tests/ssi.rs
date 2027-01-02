@@ -495,6 +495,167 @@ fn two_patches_close_a_loop_between_them() {
     }
 }
 
+/// The section of z = ((x-c)^2 + y^2)/2 by z = height is a circle.
+/// Count full turns about each expected centre, independently of the seam.
+fn check_bowl_sections(patch: &NurbsSurface, height: f64, centres: &[f64]) {
+    let curved = SurfaceDef::nurbs(patch.clone());
+    let flat = SurfaceDef::nurbs(shifted(&parabola(0.0), 0.0, 0.0, height));
+    let domain = Domain::new(0., 1., 0., 1.);
+    let tolerance = Tolerance::for_scale(4.0);
+    for (a, b) in [(&curved, &flat), (&flat, &curved)] {
+        let result = intersect_surfaces(a, domain, b, domain, tolerance).expect("bowl section");
+        if height == 0.0 {
+            assert!(matches!(result, SsiOutcome::TangentPoint { .. }));
+            continue;
+        }
+        if height < 0.0 {
+            assert!(matches!(result, SsiOutcome::Disjoint));
+            continue;
+        }
+        let found = branches(result);
+        assert_eq!(found.len(), centres.len(), "height {height}");
+        let mut remaining = centres.to_vec();
+        for branch in found {
+            assert!(branch.closed);
+            check_branch(&branch, a, b, tolerance, 4.);
+            let start = branch.curve_3d.point_at(0.);
+            let index = remaining
+                .iter()
+                .position(|&x| {
+                    ((start.x - x).powi(2) + start.y.powi(2) - 2. * height).abs()
+                        <= 2. * tolerance.linear()
+                })
+                .expect("one branch per bowl");
+            let centre = Point3::new(remaining.remove(index), 0., height);
+            let mut prev = start - centre;
+            let mut turn = 0.0;
+            for i in 1..=SAMPLES {
+                let r = branch.curve_3d.point_at(i as f64 / SAMPLES as f64) - centre;
+                assert!((0.5 * (r.x * r.x + r.y * r.y) - height).abs() <= tolerance.linear());
+                turn += prev.cross(r).z.atan2(prev.x * r.x + prev.y * r.y);
+                prev = r;
+            }
+            assert!((turn.abs() - TAU).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn shallow_bowl_sections_trace_each_circle_once_until_tangency() {
+    for height in [0.0016, 0.00008, 0.0, -0.00008] {
+        check_bowl_sections(&bowl(), height, &[0.]);
+    }
+}
+
+#[test]
+fn shallow_bowl_sections_keep_two_nearby_circles() {
+    // Join two quadratic bowls at x = 0 with a gap of 0.004 between circles.
+    let radius = 0.014;
+    let d: f64 = radius + 0.002;
+    let outer = (2. - d).powi(2);
+    let middle = d * (d - 2.);
+    let mut pair = bowl();
+    pair.control = [outer, middle, d * d, middle, outer]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x2)| {
+            [4., -4., 4.]
+                .into_iter()
+                .enumerate()
+                .map(|(j, y2)| Point3::new(i as f64 - 2., 2. * j as f64 - 2., (x2 + y2) * 0.5))
+                .collect()
+        })
+        .collect();
+    pair.weights = vec![vec![1.; 3]; 5];
+    pair.knots_u = vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+    check_bowl_sections(&pair, radius * radius * 0.5, &[-d, d]);
+}
+
+#[test]
+fn a_shallow_bowl_and_dome_meet_on_the_spatial_circle_in_either_order() {
+    // z = ±(x² + y² - r²)/8. Near tangency, two fitted points can agree
+    // closely in height yet miss the circle by several linear tolerances.
+    let radius: f64 = 0.004;
+    let offset = radius.powi(2) / 8.;
+    let lower = SurfaceDef::nurbs(shifted(&parabola(0.25), 0., 0., -offset));
+    let mut dome = shifted(&parabola(-0.25), 0., 0., offset);
+    let tolerance = Tolerance::for_scale(4.);
+    let domain = Domain::new(0., 1., 0., 1.);
+    for _ in 0..2 {
+        let upper = SurfaceDef::nurbs(dome.clone());
+        for (a, b) in [(&lower, &upper), (&upper, &lower)] {
+            let found =
+                branches(intersect_surfaces(a, domain, b, domain, tolerance).expect("circle"));
+            assert_eq!(found.len(), 1);
+            let branch = &found[0];
+            assert!(branch.closed);
+            check_branch(branch, a, b, tolerance, 4.);
+            for i in 0..=SAMPLES {
+                let p = branch.curve_3d.point_at(i as f64 / SAMPLES as f64);
+                assert!((p.x.hypot(p.y) - radius).hypot(p.z) <= tolerance.linear());
+            }
+        }
+        dome.control.reverse();
+    }
+}
+
+#[test]
+fn the_reported_gap_includes_short_spans_of_oblique_sections() {
+    // Two tilted paraboloids, one twice as curved. Their projected
+    // section is a circle offset from the middle of both charts.
+    const A: f64 = 0.311;
+    const B: f64 = 0.618;
+    fn patch(s: f64, k: f64, h: f64) -> SurfaceDef {
+        let sq = |p: f64| [p * p, p * p - p, (1. - p) * (1. - p)];
+        let net: Vec<Vec<Point3>> = (0..3)
+            .map(|i| {
+                (0..3)
+                    .map(|j| {
+                        let (x, y) = (i as f64 / 2., j as f64 / 2.);
+                        Point3::new(
+                            s * x,
+                            s * y,
+                            s * (0.19 * x + 0.71 * y + h - k * (sq(A)[i] + sq(B)[j])),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let clamped = vec![0., 0., 0., 1., 1., 1.];
+        SurfaceDef::nurbs(
+            NurbsSurface::new(2, 2, net, vec![vec![1.; 3]; 3], clamped.clone(), clamped)
+                .expect("quadratic patch"),
+        )
+    }
+    let scale = 113.;
+    let a = &patch(scale, -1., 0.0002);
+    let b = &patch(scale, -2., 0.);
+    let domain = Domain::new(0., 1., 0., 1.);
+    let tolerance = Tolerance::for_scale(scale);
+    let found =
+        branches(intersect_surfaces(a, domain, b, domain, tolerance).expect("oblique section"));
+    assert_eq!(found.len(), 1);
+    let branch = &found[0];
+    assert!(branch.closed);
+    check_branch(branch, a, b, tolerance, scale);
+    for knot in branch.curve_3d.knots.windows(2).filter(|p| p[0] < p[1]) {
+        for i in 1..5 {
+            let t = knot[0] + (knot[1] - knot[0]) * (i as f64 / 5.);
+            let p = branch.curve_3d.point_at(t);
+            let left = branch.pcurve_a.point_at(t);
+            let right = branch.pcurve_b.point_at(t);
+            let u = a.eval(left.x, left.y).point;
+            let v = b.eval(right.x, right.y).point;
+            let gap = p.distance(u).max(p.distance(v)).max(u.distance(v));
+            assert!(
+                gap <= branch.max_error,
+                "gap {gap:e} > {:e}",
+                branch.max_error
+            );
+        }
+    }
+}
+
 /// Two free-form patches whose loop is cut by one patch's trim: the branch ends on that trim.
 #[test]
 fn a_patch_trim_ends_a_two_patch_loop() {

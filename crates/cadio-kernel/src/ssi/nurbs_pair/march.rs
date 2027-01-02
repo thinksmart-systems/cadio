@@ -108,6 +108,7 @@ fn walk_nurbs(
     scale: f64,
 ) -> Result<(Vec<Sample>, bool), SsiError> {
     let base_step = scale / 1024.0;
+    let coverage = seed_reach(tolerance, scale);
     let floor = base_step / 512.0;
     let max_step = scale / 20.0;
     let mut step = base_step;
@@ -152,7 +153,7 @@ fn walk_nurbs(
         let dir = tangent * sense;
         let limit = nurbs_curvature_step(
             surf_a, domain_a, period_a, surf_b, domain_b, period_b, params, dir, tolerance,
-            base_step,
+            base_step, coverage,
         )
         .clamp(floor, max_step);
         let reach = step.min(limit).max(floor);
@@ -210,6 +211,10 @@ fn walk_nurbs(
     Ok((samples, closed))
 }
 
+fn seed_reach(tolerance: Tolerance, scale: f64) -> f64 {
+    (tolerance.linear() * 16.0).max(scale * 1e-5)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn nurbs_curvature_step(
     surf_a: &SurfaceDef,
@@ -222,6 +227,7 @@ fn nurbs_curvature_step(
     tangent: Vector3,
     tolerance: Tolerance,
     base_step: f64,
+    coverage: f64,
 ) -> f64 {
     let kappa = |surf: &SurfaceDef, d: Domain, per: (Option<f64>, Option<f64>), u: f64, v: f64| {
         let uf = fold_axis(u, d.u0, d.u1, per.0);
@@ -229,18 +235,19 @@ fn nurbs_curvature_step(
         let d2 = evaluate_d2(surf, uf, vf);
         let (du, dv) = surface_rates(d2.du, d2.dv, tangent);
         let accel = d2.duu * (du * du) + d2.duv * (2.0 * du * dv) + d2.dvv * (dv * dv);
-        accel.dot(d2.normal).abs()
+        (d2.normal, accel.dot(d2.normal))
     };
-    let k = kappa(surf_a, domain_a, period_a, params.get(U_A), params.get(V_A)).max(kappa(
-        surf_b,
-        domain_b,
-        period_b,
-        params.get(U_B),
-        params.get(V_B),
-    ));
+    let (na, ka) = kappa(surf_a, domain_a, period_a, params.get(U_A), params.get(V_A));
+    let (nb, kb) = kappa(surf_b, domain_b, period_b, params.get(U_B), params.get(V_B));
+    let k = ka.abs().max(kb.abs());
     if k.is_finite() && k > 0.0 {
         let chord = (8.0 * tolerance.linear() / k).sqrt();
-        chord.max(base_step.min(1.0 / (256.0 * k)))
+        let surface_step = chord.max(base_step.min(1.0 / (256.0 * k)));
+        // The section can turn much faster than either support. Its curvature
+        // projects onto the normals as ka and kb. Keep chord sagitta (k ds² / 8)
+        // within a quarter of the seed reach, including near the closing chord.
+        let curvature = section_magnitude(na, ka, nb, kb);
+        surface_step.min((2.0 * coverage / curvature).sqrt())
     } else {
         f64::INFINITY
     }
@@ -363,14 +370,14 @@ fn correct_nurbs_holding(
     };
     let mut params = start;
     for _ in 0..16 {
-        let (residual, cols, _, _) = nurbs_agreement(
+        let (residual, cols, a, b) = nurbs_agreement(
             surf_a, domain_a, period_a, surf_b, domain_b, period_b, params,
         );
         let len = residual.length();
         if !len.is_finite() {
             return None;
         }
-        if len <= target {
+        if len.max(section_offset(a.point, &a, &b)) <= target {
             return Some(params);
         }
         let mut mat = vec![vec![0.0; 3]; 3];
@@ -607,7 +614,7 @@ pub(super) fn mark_covered_seeds(
     tolerance: Tolerance,
     scale: f64,
 ) {
-    let reach = (tolerance.linear() * 16.0).max(scale * 1e-5);
+    let reach = seed_reach(tolerance, scale);
     for (other, candidate) in seeds.iter().enumerate() {
         if used[other] {
             continue;
@@ -983,7 +990,8 @@ pub(super) fn fit_nurbs_branch(
             return Err(SsiError::Fitting("synchronized cubic spline solve failed"));
         };
         let ts = chord_params_nurbs(&anchors);
-        let mut worst_overall = branch.max_error;
+        let mut max_error = branch.max_error;
+        let mut worst_overall = max_error;
         let mut bad_spans: Vec<usize> = Vec::new();
         let active_goal = if anchors.len() > MAX_FIT_ANCHORS / 2 {
             target
@@ -997,15 +1005,9 @@ pub(super) fn fit_nurbs_branch(
             let mut span_err = 0.0_f64;
             for frac in [0.2, 0.4, 0.5, 0.6, 0.8] {
                 let t = t0 + (t1 - t0) * frac;
-                let err = point_disagreement(
-                    &branch.curve_3d,
-                    &branch.pcurve_a,
-                    &branch.pcurve_b,
-                    surf_a,
-                    surf_b,
-                    t,
-                );
-                span_err = span_err.max(err);
+                let (gap, offset) = fit_errors(&branch, surf_a, surf_b, t);
+                max_error = max_error.max(gap);
+                span_err = span_err.max(gap).max(offset);
             }
             worst_overall = worst_overall.max(span_err);
             if span_err > active_goal * 0.85 {
@@ -1029,7 +1031,7 @@ pub(super) fn fit_nurbs_branch(
             )
         {
             return Ok(SsiBranch {
-                max_error: worst_overall,
+                max_error,
                 ..branch
             });
         }
@@ -1187,22 +1189,19 @@ fn try_build_synchronized(
     })
 }
 
-fn point_disagreement(
-    curve_3d: &NurbsCurve,
-    pcurve_a: &PCurve,
-    pcurve_b: &PCurve,
-    surf_a: &SurfaceDef,
-    surf_b: &SurfaceDef,
-    t: f64,
-) -> f64 {
-    let p = curve_3d.point_at(t);
-    let pa = pcurve_a.point_at(t);
-    let pb = pcurve_b.point_at(t);
-    let on_a = surf_a.eval(pa.x, pa.y).point;
-    let on_b = surf_b.eval(pb.x, pb.y).point;
-    p.distance(on_a)
-        .max(p.distance(on_b))
-        .max(on_a.distance(on_b))
+/// Report the measured curve disagreement separately from the estimated
+/// displacement of the section. Both constrain refinement.
+fn fit_errors(branch: &SsiBranch, surf_a: &SurfaceDef, surf_b: &SurfaceDef, t: f64) -> (f64, f64) {
+    let p = branch.curve_3d.point_at(t);
+    let pa = branch.pcurve_a.point_at(t);
+    let pb = branch.pcurve_b.point_at(t);
+    let a = surf_a.eval(pa.x, pa.y);
+    let b = surf_b.eval(pb.x, pb.y);
+    let gap = p
+        .distance(a.point)
+        .max(p.distance(b.point))
+        .max(a.point.distance(b.point));
+    (gap, section_offset(p, &a, &b))
 }
 
 /// Project `point` onto `curve` starting at parameter `t0` via 3 Gauss–Newton steps so tangential
@@ -1270,15 +1269,8 @@ fn failing_trace_spans(
     let checks = (anchors.len() * 4).clamp(64, 512);
     for k in 0..=checks {
         let t = k as f64 / checks as f64;
-        if point_disagreement(
-            &branch.curve_3d,
-            &branch.pcurve_a,
-            &branch.pcurve_b,
-            surf_a,
-            surf_b,
-            t,
-        ) > target * 0.85
-        {
+        let (gap, offset) = fit_errors(branch, surf_a, surf_b, t);
+        if gap.max(offset) > target * 0.85 {
             let span = ts
                 .partition_point(|&v| v <= t)
                 .saturating_sub(1)
@@ -1303,4 +1295,104 @@ fn failing_trace_spans(
         .enumerate()
         .filter_map(|(i, bad)| bad.then_some(i))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oblique_parabolic_section_obeys_the_tighter_chord_limit() {
+        // z=(x+2y)^2/2. The line x=3s/5, y=4s/5 cuts the roof in a
+        // parabola with second derivative (11/5)^2 at its horizontal vertex.
+        let coords = [-1., 0., 1.];
+        let squares = [1., -1., 1.];
+        let mut net = Vec::new();
+        for (i, &x) in coords.iter().enumerate() {
+            let mut column = Vec::new();
+            for (j, &y) in coords.iter().enumerate() {
+                column.push(Point3::new(
+                    x,
+                    y,
+                    0.5 * squares[i] + 2. * x * y + 2. * squares[j],
+                ));
+            }
+            net.push(column);
+        }
+        let knots = vec![0., 0., 0., 1., 1., 1.];
+        let roof = SurfaceDef::nurbs(
+            NurbsSurface::new(2, 2, net, vec![vec![1.; 3]; 3], knots.clone(), knots)
+                .expect("oblique roof"),
+        );
+        let domain = Domain::new(0., 1., 0., 1.);
+        let tangent = Vector3::new(0.6, 0.8, 0.);
+        let k = 121. / 25.;
+        let tol = Tolerance::for_scale(1.);
+        for (sine, tol, expected) in [
+            (1_f64, tol, 1. / (256. * k)),
+            (0.025, tol, (2. * 1e-5 * 0.025_f64 / k).sqrt()),
+            (1., Tolerance::for_scale(100.), (8. * 1e-5_f64 / k).sqrt()),
+        ] {
+            let reach = seed_reach(tol, 1.);
+            let plane = SurfaceDef::Plane {
+                origin: Point3::new(0., 0., 0.),
+                normal: Vector3::new(-0.8 * sine, 0.6 * sine, (1. - sine * sine).sqrt()),
+            };
+            let step = nurbs_curvature_step(
+                &roof,
+                domain,
+                (None, None),
+                &plane,
+                domain,
+                (None, None),
+                Params([0.5, 0.5, 0., 0.]),
+                tangent,
+                tol,
+                1. / 1024.,
+                reach,
+            );
+            assert!(
+                (step - expected).abs() < 1e-12,
+                "{sine} {step} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_supports_constrain_only_the_common_normal() {
+        let z = Vector3::new(0., 0., 1.);
+        // The tangent test treats this whole range as parallel.
+        for sine in [0., 1e-12] {
+            let opposite = Vector3::new(0., sine, -1.);
+            assert_eq!(section_magnitude(z, 0.5, opposite, -3.), 3.);
+            assert_eq!(section_magnitude(opposite, -3., z, 0.5), 3.);
+        }
+    }
+
+    #[test]
+    fn seed_coverage_tracks_the_model_scale_and_the_requested_accuracy() {
+        let tol = Tolerance::for_scale(10.);
+        assert!((seed_reach(tol, 10.) - 1e-4).abs() < 1e-14);
+        assert!((seed_reach(tol, 0.01) - 1.6e-5).abs() < 1e-14);
+    }
+    #[test]
+    fn only_the_spans_where_a_trim_drifts_need_new_stations() {
+        // Two trims on one plane. The second drifts linearly away from
+        // the first. Only intervals crossing the refinement limit need work.
+        let plane = SurfaceDef::Plane {
+            origin: Point3::new(0., 0., 0.),
+            normal: Vector3::new(0., 0., 1.),
+        };
+        let failing = |end: f64| {
+            let ts = [0., 0.25, 0.5, 0.75, 1.];
+            let anchors =
+                ts.map(|u| Sample::new(plane.eval(u, 0.).point, Params([u, 0., u, u * end])));
+            let branch =
+                try_build_synchronized(&anchors, false, &plane, &plane).expect("linear trims");
+            failing_trace_spans(&branch, &anchors, &ts, &anchors, &plane, &plane, 1.)
+        };
+        assert!(failing(0.85).is_empty());
+        assert_eq!(failing(1.), [3]);
+        assert_eq!(failing(1.5), [2, 3]);
+    }
 }

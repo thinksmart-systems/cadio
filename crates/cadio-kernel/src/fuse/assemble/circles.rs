@@ -317,13 +317,33 @@ pub(in crate::fuse) fn chain_coedges(body: &Body, coedges: &[Coedge]) -> Vec<Coe
     ordered
 }
 
+/// A marched section interpolates corrected points at its knots. Prefer a
+/// solved point to the interpolant only within this sample's half-step on
+/// either side. A knot across a large empty interval belongs to another sector.
+fn section_anchor(curve: &CurveDef, t: f64, steps: usize) -> Option<Point3> {
+    let CurveDef::Nurbs(spline) = curve else {
+        return None;
+    };
+    let [lo, hi] = spline.domain();
+    let u = lo + (hi - lo) * t;
+    spline
+        .knots
+        .iter()
+        .copied()
+        .min_by(|a, b| (a - u).abs().total_cmp(&(b - u).abs()))
+        .filter(|k| (k - u).abs() <= (hi - lo) / (2 * steps) as f64)
+        .map(|k| spline.point_at(k))
+}
+
 /// The circle a loop is, when its whole boundary is one: the ring it walks and the circle it lies on.
 pub(in crate::fuse) fn loop_circle(
     body: &Body,
     loop_: &Loop,
     tolerance: Tolerance,
 ) -> Option<(Vec<Point3>, CurveDef)> {
+    const STEPS: usize = 16;
     let mut points = Vec::new();
+    let mut samples = Vec::new();
     let mut start: Option<Point3> = None;
     let mut normal: Option<Vector3> = None;
     let mut centre: Option<Point3> = None;
@@ -362,7 +382,6 @@ pub(in crate::fuse) fn loop_circle(
             }
             _ => return None,
         }
-        const STEPS: usize = 16;
         let sequence: Vec<f64> = if coedge.sense == Sense::Forward {
             (0..=STEPS).map(|step| step as f64 / STEPS as f64).collect()
         } else {
@@ -378,6 +397,7 @@ pub(in crate::fuse) fn loop_circle(
                 .is_none_or(|last: &Point3| last.distance(point) > tolerance.linear())
             {
                 points.push(point);
+                samples.push((curve, t));
             }
         }
         if start.is_none() {
@@ -389,7 +409,12 @@ pub(in crate::fuse) fn loop_circle(
             return None;
         }
         let n = points.len();
-        let (fit_c, fit_n, fit_r) = circumcircle(points[0], points[n / 3], points[2 * n / 3])?;
+        // The original samples still check circle membership and winding.
+        let anchor = |i: usize| {
+            let (curve, t) = samples[i];
+            section_anchor(curve, t, STEPS).unwrap_or(points[i])
+        };
+        let (fit_c, fit_n, fit_r) = circumcircle(points[0], anchor(n / 3), anchor(2 * n / 3))?;
         let unit_n = fit_n.normalized()?;
         let extent = points
             .iter()
@@ -454,4 +479,23 @@ pub(in crate::fuse) fn loop_circle(
             span: sweep.signum() * std::f64::consts::TAU,
         },
     ))
+}
+
+#[test]
+fn circle_fitting_uses_only_knots_in_the_sample_sector() {
+    let bend = Point3::new(1., 1., 0.);
+    let spline = cadio_model::NurbsCurve::new(
+        1,
+        vec![Point3::new(1., 0., 0.), bend, Point3::new(0., 1., 0.)],
+        vec![1.; 3],
+        vec![2., 2., 5., 10., 10.],
+    )
+    .expect("nonuniform knots");
+    let arc = CurveDef::Nurbs(spline);
+    // Eight samples per eight parameter units. A half-step reaches
+    // the knot from either side, but a point in the next bin must stay put.
+    assert_eq!(section_anchor(&arc, 2.5 / 8., 8), Some(bend));
+    assert_eq!(section_anchor(&arc, 3.5 / 8., 8), Some(bend));
+    assert_eq!(section_anchor(&arc, 3.6 / 8., 8), None);
+    assert_eq!(section_anchor(&arc, 4. / 8., 8), None);
 }

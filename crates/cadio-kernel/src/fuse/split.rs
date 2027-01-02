@@ -1355,3 +1355,76 @@ pub(super) fn push_unique_cut(
     }
     cuts.push(candidate);
 }
+
+#[test]
+fn restating_a_ring_follows_the_coedge_in_both_directions() {
+    let tol = Tolerance::default();
+    let centre = Point3::new(0., 0., 0.);
+    let normal = Vector3::new(0., 0., 1.);
+    let plane = SurfaceDef::Plane {
+        origin: centre,
+        normal,
+    };
+    let mut sheet = SheetParts::new(plane, None, Sense::Forward, tol, tol);
+    let ring = CurveDef::circle(centre, normal, 2.);
+    let seam = sheet.vertex(ring.point_at(0.));
+    let edge = sheet.edge(ring, [seam, seam]);
+    sheet.face(vec![(vec![(edge, Sense::Forward)], false)]);
+    let body = sheet.finish();
+    let mut rim = body.shells[0].faces[0].loops[0].clone();
+    for (sense, expected) in [(Sense::Forward, 1.), (Sense::Reversed, -1.)] {
+        rim.coedges[0].sense = sense;
+        let (_, c) = loop_circle(&body, &rim, tol).expect("one rim");
+        let a = c.point_at(0.) - centre;
+        let b = c.point_at(0.25) - centre;
+        assert!((a.cross(b).dot(normal) - 4. * expected).abs() < tol.linear());
+    }
+}
+
+#[test]
+fn a_section_split_between_a_spline_and_an_arc_keeps_one_circle() {
+    let tol = Tolerance::default();
+    let centre = Point3::default();
+    let normal = Vector3::new(0., 0., 1.);
+    let plane = SurfaceDef::Plane {
+        origin: centre,
+        normal,
+    };
+    // The rational basis is nonnegative and sums to one. Raising the
+    // three interior controls by less than the linear tolerance keeps
+    // every point within that budget. Fitting to a cluster of adjacent
+    // points can still move the centre outside it.
+    for rise in [0., 0.9 * tol.linear()] {
+        let mut sheet = SheetParts::new(plane.clone(), None, Sense::Forward, tol, tol);
+        // Two rational quarter turns followed by the analytic lower half.
+        let p = |x, y| Point3::new(x, y, 0.);
+        let (a, b) = (p(1., 0.), p(-1., 0.));
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let upper = cadio_model::NurbsCurve::new(
+            2,
+            vec![a, p(1., 1. + rise), p(0., 1. + rise), p(-1., 1. + rise), b],
+            vec![1., w, 1., w, 1.],
+            vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        )
+        .expect("semicircle");
+        let lower = CurveDef::arc_between(centre, normal, 1., b, a, true);
+        let ends = [sheet.vertex(a), sheet.vertex(b)];
+        let first = sheet.edge(CurveDef::Nurbs(upper), ends);
+        let second = sheet.edge(lower, [ends[1], ends[0]]);
+        sheet.face(vec![(
+            vec![(first, Sense::Forward), (second, Sense::Forward)],
+            false,
+        )]);
+        let body = sheet.finish();
+        let rim = &body.shells[0].faces[0].loops[0];
+        let (_, circle) = loop_circle(&body, rim, tol).expect("complete mixed section");
+        // The restated circle chooses a canonical seam. Its centre, radius
+        // and traversal are independent of that choice.
+        let start = circle.point_at(0.);
+        let quarter = circle.point_at(0.25);
+        let fitted = start.midpoint(circle.point_at(0.5));
+        assert!(fitted.distance(centre) <= tol.linear());
+        assert!((start.distance(fitted) - 1.).abs() <= tol.linear());
+        assert!(((start - fitted).cross(quarter - fitted).dot(normal) - 1.).abs() <= tol.linear());
+    }
+}
