@@ -35,7 +35,6 @@ struct RestirUniforms {
 }
 
 struct RestirTargets {
-    res_initial: wgpu::Buffer,
     res_temporal: [wgpu::Buffer; 2],
     _surf_pos_t: [wgpu::Texture; 2],
     surf_pos_t_views: [wgpu::TextureView; 2],
@@ -69,7 +68,6 @@ impl RestirTargets {
         let (g1, gv1) = make_tex("cadio restir surf geom_body 1");
         let (direct_tex, direct_view) = make_tex("cadio restir direct_out");
         Self {
-            res_initial: make_res_buf("cadio restir res initial"),
             res_temporal: [
                 make_res_buf("cadio restir res temporal 0"),
                 make_res_buf("cadio restir res temporal 1"),
@@ -111,7 +109,14 @@ impl RestirDiPipeline {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cadio studio pathtrace restir shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("pathtrace_restir.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("pathtrace_restir.wgsl"),
+                    "\n",
+                    include_str!("pathtrace_primary.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let initial_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -235,7 +240,7 @@ impl RestirDiPipeline {
         })
     }
 
-    pub(super) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    pub(super) fn resize(&mut self, _device: &wgpu::Device, width: u32, height: u32) {
         let width = width.max(1);
         let height = height.max(1);
         if self.width == width && self.height == height {
@@ -243,9 +248,7 @@ impl RestirDiPipeline {
         }
         self.width = width;
         self.height = height;
-        if self.targets.is_some() {
-            self.targets = Some(RestirTargets::new(device, width, height));
-        }
+        self.targets = None;
         self.invalidate_history();
     }
 
@@ -265,6 +268,7 @@ impl RestirDiPipeline {
         pt_uniforms: &wgpu::Buffer,
         hw_scene: &HardwareScene,
         motion_view: &wgpu::TextureView,
+        primary: &wgpu::Buffer,
         frame_seed: u32,
         allow_temporal: bool,
     ) -> &wgpu::TextureView {
@@ -303,7 +307,7 @@ impl RestirDiPipeline {
                 },
                 buf_entry(4, hw_scene.tri_shade()),
                 buf_entry(5, hw_scene.instances_buf()),
-                buf_entry(6, &targets.res_initial),
+                buf_entry(6, primary),
                 tex_entry(7, &targets.surf_pos_t_views[cur_idx]),
                 tex_entry(8, &targets.surf_norm_mat_views[cur_idx]),
                 tex_entry(9, &targets.surf_geom_body_views[cur_idx]),
@@ -334,7 +338,7 @@ impl RestirDiPipeline {
                     binding: 3,
                     resource: wgpu::BindingResource::AccelerationStructure(hw_scene.tlas()),
                 },
-                buf_entry(11, &targets.res_initial),
+                buf_entry(11, primary),
                 buf_entry(12, &targets.res_temporal[prev_idx]),
                 buf_entry(13, &targets.res_temporal[cur_idx]),
                 tex_entry(14, &targets.surf_pos_t_views[cur_idx]),
@@ -469,7 +473,7 @@ fn tex_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_>
     }
 }
 
-fn storage_rw_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn storage_rw_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,

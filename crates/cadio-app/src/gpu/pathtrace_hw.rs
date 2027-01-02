@@ -42,7 +42,7 @@ pub struct HardwareScene {
     tri_geom: wgpu::Buffer,
     tri_shade: wgpu::Buffer,
     materials: wgpu::Buffer,
-    materials_sig: u64,
+    pub(super) materials_sig: u64,
     instances_buf: wgpu::Buffer,
     instances_capacity: usize,
     cpu_instances: Vec<GpuInstance>,
@@ -489,9 +489,16 @@ impl HwTrace {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cadio studio pathtrace hw shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("pathtrace_hw.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("pathtrace_hw.wgsl"),
+                    "\n",
+                    include_str!("pathtrace_primary.wgsl")
+                )
+                .into(),
+            ),
         });
-        // Strictly 3 read-only storage buffers (instances, materials, tri_shade) and
+        // Three scene buffers, one primary record, and
         // 4 write-only storage textures (accum_out, guide_out, albedo_out, motion_out),
         // well within `wgpu::Limits::downlevel_defaults()`.
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -520,6 +527,7 @@ impl HwTrace {
                 unfilterable_tex_entry(17),
                 storage_ro_entry(18),
                 storage_tex_entry(19, wgpu::TextureFormat::Rgba32Float),
+                super::pathtrace_restir::storage_rw_entry(23),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

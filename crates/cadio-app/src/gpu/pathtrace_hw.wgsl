@@ -39,7 +39,7 @@ struct PtUniforms {
     clip_plane: vec4<f32>,
     // x = width, y = height, z = sample_index, w = tri_count
     dims: vec4<u32>,
-    // x = samples_per_dispatch, y = use_gbuffer, z = has_transmissive, w = fresh_frame_flag
+    // x = samples_per_dispatch, y = legacy G-buffer (1) or packed output dimensions (for one fresh sample), z = has_transmissive, w = fresh_frame_flag
     batch_info: vec4<u32>,
     // Column-major previous-frame world-to-clip matrix for screen-space motion vectors.
     prev_view_proj: mat4x4<f32>,
@@ -87,7 +87,7 @@ struct GpuMaterial {
 };
 
 // --- Path trace pass bindings (0..10, 15..19) ---
-// Strictly 3 read-only storage buffers (instances, materials, tri_shade) and 4 storage textures.
+// Three scene buffers plus one transient camera record and four storage textures.
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var acc_struct: acceleration_structure;
 @group(0) @binding(2) var<storage, read> instances: array<GpuInstance>;
@@ -540,66 +540,28 @@ fn eval_micro_surface(
 }
 
 
-// --- Hardware Ray-Query Traversal (Two-Level TLAS/BLAS Instancing) ---
-struct HitInfo {
-    hit: bool,
-    t: f32,
-    normal: vec3<f32>,
-    geom_normal: vec3<f32>,
-    material_index: u32,
-    body_id: u32,
-    instance_index: u32,
+// During DI the same bytes hold Initial. No neighboring reads after temporal reuse.
+struct PrimaryGuide {
+    hit: PrimaryHit, depth: f32, velocity: u32, queries: u32, lobes: vec4u,
 };
+@group(0) @binding(23) var<storage, read_write> primary: array<PrimaryGuide>;
 
-fn miss_hit() -> HitInfo {
-    return HitInfo(false, T_MAX, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0u, 0u, 0u);
+fn pack_lobes(diffuse: vec3f, specular: vec3f, roughness: f32, confidence: f32) -> vec4u {
+    return vec4u(pack2x16float(diffuse.xy), pack2x16float(vec2f(diffuse.z, roughness)),
+                 pack2x16float(specular.xy), pack2x16float(vec2f(specular.z, confidence)));
 }
 
-fn oct_decode_normal(packed: u32) -> vec3<f32> {
-    let fx = f32(packed & 0xffffu) * (2.0 / 65535.0) - 1.0;
-    let fy = f32((packed >> 16u) & 0xffffu) * (2.0 / 65535.0) - 1.0;
-    var n = vec3<f32>(fx, fy, 1.0 - abs(fx) - abs(fy));
-    let t = max(-n.z, 0.0);
-    n.x = n.x + select(t, -t, n.x >= 0.0);
-    n.y = n.y + select(t, -t, n.y >= 0.0);
-    return normalize(n);
-}
-
-fn transform_dir_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, d: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
-}
-
-fn transform_point_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> vec3<f32> {
-    let p4 = vec4<f32>(p, 1.0);
-    return vec3<f32>(dot(r0, p4), dot(r1, p4), dot(r2, p4));
+fn primary_lobes(mat: GpuMaterial, micro: MicroSurface, valid: bool) -> vec4u {
+    let dielectric = (mat.ior - 1.0) / max(mat.ior + 1.0, 1.0);
+    let f0 = mix(vec3f(select(0.04, dielectric * dielectric, mat.transmission > 0.01)), micro.base_color, mat.metallic);
+    let diffuse = micro.base_color * ((1.0 - mat.metallic) * (1.0 - mat.transmission));
+    // Primary correspondence is insufficient for glass or sharp reflection.
+    let trust = select(0.0, smoothstep(0.05, 0.3, micro.roughness), valid && mat.transmission <= 0.01);
+    return pack_lobes(diffuse, f0, micro.roughness * micro.roughness, trust);
 }
 
 fn pack_surface_id(body_id: u32, material_index: u32) -> f32 {
     return f32(((body_id & 0xffffu) * 256u) + (material_index & 0xffu) + 1u);
-}
-
-fn compute_motion(world_pos: vec3<f32>, sample_uv: vec2<f32>, cur_linear_t: f32) -> vec4<f32> {
-    if pt.prev_cam_forward.w < 0.5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    let clip = pt.prev_view_proj * vec4<f32>(world_pos, 1.0);
-    let prev_is_ortho = pt.prev_cam_eye.w >= 0.5;
-    if !prev_is_ortho && clip.w <= 1.0e-5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    let inv_w = select(1.0 / clip.w, 1.0, prev_is_ortho);
-    let ndc = clip.xy * inv_w;
-    let prev_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let prev_rel = world_pos - pt.prev_cam_eye.xyz;
-    let expected_prev_t = select(
-        length(prev_rel),
-        dot(prev_rel, pt.prev_cam_forward.xyz),
-        prev_is_ortho,
-    );
-    if expected_prev_t <= 1.0e-5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    return vec4<f32>(prev_uv - sample_uv, expected_prev_t, cur_linear_t);
 }
 
 struct GbufQuery {
@@ -671,65 +633,6 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
         }
     }
     return q;
-}
-
-fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
-    var result: HitInfo;
-    result.hit = false;
-    result.t = max_dist;
-    result.normal = vec3<f32>(0.0, 1.0, 0.0);
-    result.geom_normal = vec3<f32>(0.0, 1.0, 0.0);
-    result.material_index = 0u;
-    result.body_id = 0u;
-    result.instance_index = 0u;
-
-    if pt.dims.w == 0u {
-        return result;
-    }
-
-    var rq: ray_query;
-    rayQueryInitialize(
-        &rq,
-        acc_struct,
-        RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xffu, T_MIN, max_dist, origin, dir),
-    );
-    while rayQueryProceed(&rq) {}
-    let intersection = rayQueryGetCommittedIntersection(&rq);
-    if intersection.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
-        return result;
-    }
-    let inst_idx = intersection.instance_custom_data;
-    if inst_idx >= arrayLength(&instances) {
-        return result;
-    }
-    let inst = instances[inst_idx];
-    let local_tri = intersection.primitive_index;
-    if local_tri >= inst.tri_count {
-        return result;
-    }
-    let tri_index = inst.tri_offset + local_tri;
-    if tri_index >= pt.dims.w {
-        return result;
-    }
-    let shade = tri_shade[tri_index];
-    let bary = intersection.barycentrics;
-    let u = bary.x;
-    let v = bary.y;
-    let w = 1.0 - u - v;
-    let n_local = shade.n0 * w + shade.n1 * u + shade.n2 * v;
-    let gn_local = oct_decode_normal(shade.geom_n_oct);
-    let n_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, n_local);
-    let gn_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, gn_local);
-    let n_len = length(n_world);
-    let gn_len = length(gn_world);
-    result.hit = true;
-    result.t = intersection.t;
-    result.normal = select(vec3<f32>(0.0, 1.0, 0.0), n_world / n_len, n_len > 1.0e-8);
-    result.geom_normal = select(result.normal, gn_world / gn_len, gn_len > 1.0e-8);
-    result.material_index = inst.material_index;
-    result.body_id = inst.body_id;
-    result.instance_index = inst_idx;
-    return result;
 }
 
 // Hardware any-hit early-exit occlusion query for 100%-opaque scenes.
@@ -903,7 +806,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
 
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
-    let use_gbuf = pt.batch_info.y != 0u;
+    let use_gbuf = pt.batch_info.y == 1u;
+    let publish = pt.batch_info.y > 1u;
+    let shared_hit = (pt.batch_info.w & 2u) != 0u;
+    let pixel = gid.y * width + gid.x;
     var primary_q: GbufQuery;
     primary_q.kind = 0u;
     primary_q.hit = miss_hit();
@@ -958,32 +864,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     for (var s: u32 = 0u; s < batch_spp; s = s + 1u) {
         let cur_sample = sample_idx + s;
-        var rng = wang_hash(gid.x + gid.y * width + cur_sample * 1664525u + 1013904223u);
-
-        // Subpixel jitter for anti-aliasing
-        let jx = rand01(&rng);
-        let jy = rand01(&rng);
-        let ray_uv = vec2<f32>(
-            (f32(gid.x) + jx) / f32(width),
-            (f32(gid.y) + jy) / f32(height),
-        );
-        let ndc_x = ray_uv.x * 2.0 - 1.0;
-        let ndc_y = 1.0 - ray_uv.y * 2.0;
-
-        var ray_origin: vec3<f32>;
-        var ray_dir: vec3<f32>;
-        if pt.cam_eye.w < 0.5 {
-            ray_origin = pt.cam_eye.xyz;
-            ray_dir = normalize(
-                pt.cam_forward.xyz
-                    + pt.cam_right.xyz * (ndc_x * pt.cam_forward.w * pt.cam_right.w)
-                    + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w),
-            );
-        } else {
-            ray_origin = pt.cam_eye.xyz
-                + pt.cam_right.xyz * (ndc_x * pt.cam_right.w)
-                + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w);
-            ray_dir = normalize(pt.cam_forward.xyz);
+        let ray = camera_ray(gid.xy, cur_sample);
+        var rng = ray.rng;
+        let ray_uv = ray.uv;
+        var ray_origin = ray.origin;
+        var ray_dir = ray.dir;
+        var record: PrimaryHit;
+        var lobes = vec4u(0u);
+        if shared_hit {
+            record = primary[pixel].hit;
+            primary_queries += primary[pixel].queries;
+        } else if !use_gbuf {
+            record = query_primary(ray, world_up);
         }
 
         var radiance = vec3<f32>(0.0);
@@ -1005,7 +897,11 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             var hit = miss_hit();
             var gbuf_hit_pos = vec3<f32>(0.0);
             var use_gbuf_hit_pos = false;
-            if bounce == 0u && use_gbuf {
+            var t_ground = -1.0;
+            if bounce == 0u && !use_gbuf {
+                hit = resolve_hit(record);
+                if record.slot == FLOOR_HIT { t_ground = record.t; }
+            } else if bounce == 0u {
                 if primary_q.kind == 2u {
                     hit = primary_q.hit;
                     gbuf_hit_pos = primary_q.pos;
@@ -1016,7 +912,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
             }
-            let t_ground = intersect_ground(ray_origin, ray_dir, world_up);
+            if bounce != 0u || use_gbuf {
+                t_ground = intersect_ground(ray_origin, ray_dir, world_up);
+            }
             let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
 
             if hit_ground {
@@ -1032,6 +930,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 if bounce == 0u {
                     if fade <= 1.0e-4 {
+                        record.slot = NO_HIT;
                         guide = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                         surface_id = 0.0;
                         motion = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -1041,6 +940,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     guide = vec4<f32>(world_up, -1.0);
                     surface_id = -1.0;
                     motion = compute_motion(gp, ray_uv, t_ground);
+                    // Bounds can move the catcher independently of the camera.
+                    lobes = pack_lobes(vec3f(1.0), vec3f(0.0), 1.0, 0.0);
                     // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
                     let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
                     let key_world = select(
@@ -1133,19 +1034,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 guide = vec4<f32>(n, hit.t);
                 surface_id = pack_surface_id(hit.body_id, hit.material_index);
                 let motion_uv = select(ray_uv, screen_uv, use_gbuf_hit_pos);
-                var prev_world_pos = hit_pos;
-                if hit.instance_index < arrayLength(&instances) {
-                    let inst = instances[hit.instance_index];
-                    if inst.body_id == hit.body_id {
-                        prev_world_pos = transform_point_3x4(
-                            inst.cur_to_prev_row0,
-                            inst.cur_to_prev_row1,
-                            inst.cur_to_prev_row2,
-                            hit_pos,
-                        );
-                    }
-                }
-                motion = compute_motion(prev_world_pos, motion_uv, hit.t);
+                motion = surface_motion(hit, hit_pos, motion_uv);
+                // Convert the transient TLAS slot to the visible occurrence ID.
+                record.slot = hit.body_id | select(0x80000000u, 0u, front_face);
             }
 
             path_len = path_len + hit.t;
@@ -1158,6 +1049,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             n = micro.normal;
             let base_color = micro.base_color;
             if bounce == 0u {
+                if publish { lobes = primary_lobes(mat, micro, motion.z > 0.0); }
                 primary_albedo = select(
                     base_color,
                     vec3<f32>(1.0),
@@ -1504,6 +1396,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 throughput = throughput / survive;
             }
+        }
+
+        if publish {
+            let output = vec2f(f32(pt.batch_info.y & 65535u), f32(pt.batch_info.y >> 16u));
+            let velocity = clamp(motion.xy * output, vec2f(-65504.0), vec2f(65504.0));
+            let depth = select(max(0.0, record.t * dot(ray.dir, pt.cam_forward.xyz)), 0.0, record.slot == NO_HIT);
+            primary[pixel] = PrimaryGuide(record, depth, pack2x16float(velocity), primary_queries, lobes);
         }
 
         // Clamp extreme fireflies on primary radiance
