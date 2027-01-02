@@ -548,3 +548,259 @@ fn trim_projection_follows_a_meridian_all_the_way_to_the_pole() {
         assert!(evaluate(&patch, u, v).0.distance(meridian.point_at(t)) <= 1e-7);
     }
 }
+
+#[test]
+fn a_trimmed_pyramid_preserves_the_tip_and_all_crease_lines() {
+    check_trimmed_cap(false);
+}
+
+#[test]
+fn meridian_creases_reach_a_pole_with_a_common_tangent_plane() {
+    check_trimmed_cap(true);
+}
+
+#[test]
+fn a_turn_outside_the_trim_does_not_reverse_the_retained_cap() {
+    use cadio_model::{Point2, Point3};
+    let rim = [
+        Point2::new(2., 0.),
+        Point2::new(0., 2.),
+        Point2::new(-2., 0.),
+        Point2::new(0., -2.),
+    ];
+    // The retained pyramid has z = 4 - 3r at radius fraction r <= 1.
+    // Its discarded continuation turns back up at r = 1.25. A normal
+    // sampled beyond that crease points against the retained facet.
+    let pole = Point3::new(0., 0., 4.);
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        rim.iter()
+            .chain(&rim[..1])
+            .map(|p| {
+                vec![
+                    Point3::new(2. * p.x, 2. * p.y, 2.5),
+                    Point3::new(1.25 * p.x, 1.25 * p.y, 0.25),
+                    pole,
+                ]
+            })
+            .collect(),
+        vec![vec![1.; 3]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.375, 1., 1.],
+    )
+    .expect("creased continuation");
+    let mesh = mesh_trimmed_prism(&rim, patch);
+    // Area 8 times the prism height 2 plus a pyramid of height 3.
+    assert!((tessellate::mesh_volume(&mesh) - 24.).abs() < 1e-8);
+    assert!(
+        mesh.iter()
+            .flat_map(|t| [t.a, t.b, t.c])
+            .any(|p| p.distance(pole) < 1e-8)
+    );
+}
+
+fn mesh_trimmed_prism(
+    boundary: &[cadio_model::Point2],
+    patch: NurbsSurface,
+) -> Vec<cadio_kernel::Triangle> {
+    let mut body = capped_plate(
+        cadio_model::Profile::polyline(boundary).expect("closed polygonal rim"),
+        patch,
+    );
+    // Orient the prism's loops so the top rim retains the pole on its left.
+    for face in &mut body.shells[0].faces {
+        let edges = &mut face.loops[0].coedges;
+        edges.reverse();
+        for edge in edges {
+            edge.sense = edge.sense.flipped();
+        }
+    }
+    cadio_kernel::validate::validate(&body).expect("valid capped prism");
+    let mesh = tessellate(&body, body.tolerance).expect("mesh of the trimmed cap");
+    assert!(is_closed(&mesh));
+    mesh
+}
+
+fn check_trimmed_cap(smooth_tip: bool) {
+    use cadio_model::{Point2, Point3};
+    for (n, scale, splits, closing) in [
+        (3, 2., 0, 0),
+        (4, 1.25, 0, 0),
+        (5, 4., 0, 0),
+        (3, 2., 0, 600),
+        (5, 2., 120, 120),
+    ] {
+        let angle = std::f64::consts::TAU / n as f64;
+        let rim: Vec<_> = (0..n)
+            .map(|i| {
+                let a = angle * i as f64;
+                Point2::new(2. * a.cos(), 2. * a.sin())
+            })
+            .collect();
+        let pole = Point3::new(0., 0., 4.);
+        // At radius fraction r the height is 4 - 3r or 4 - 3r².
+        // Both caps meet the prism at r = 1, inside the full patch.
+        let degree = if smooth_tip { 2 } else { 1 };
+        let net = rim
+            .iter()
+            .chain(&rim[..1])
+            .map(|p| {
+                let (x, y) = (scale * p.x, scale * p.y);
+                if smooth_tip {
+                    vec![
+                        Point3::new(x, y, 4. - 3. * scale * scale),
+                        Point3::new(x / 2., y / 2., 4.),
+                        pole,
+                    ]
+                } else {
+                    vec![Point3::new(x, y, 4. - 3. * scale), pole]
+                }
+            })
+            .collect();
+        let knots = std::iter::once(0.)
+            .chain((0..=n).map(|i| i as f64 / n as f64))
+            .chain([1.])
+            .collect();
+        let patch = NurbsSurface::new(
+            1,
+            degree,
+            net,
+            vec![vec![1.; degree + 1]; n + 1],
+            knots,
+            [vec![0.; degree + 1], vec![1.; degree + 1]].concat(),
+        )
+        .expect("valid polar patch");
+        // Refine one edge or the entire rim. A crease between dense
+        // neighbours must survive even when it misses a regular spoke.
+        let mut boundary = Vec::new();
+        for i in 0..n {
+            let (a, b) = (rim[i], rim[(i + 1) % n]);
+            boundary.push(a);
+            let splits = if i + 1 == n { closing } else { splits };
+            for j in 1..=splits {
+                let t = f64::from(j) / f64::from(splits + 1);
+                boundary.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            }
+        }
+        let mesh = mesh_trimmed_prism(&boundary, patch);
+        for t in &mesh {
+            if t.a.z.min(t.b.z).min(t.c.z) >= 1. - 1e-8 {
+                assert!((t.b - t.a).cross(t.c - t.a).z > 0., "folded cap");
+                // All three vertices must lie in one sector of the original cap.
+                assert!(
+                    (0..n).any(|i| {
+                        let (a, b) = (rim[i], rim[(i + 1) % n]);
+                        [t.a, t.b, t.c].iter().all(|p| {
+                            a.x * p.y - a.y * p.x >= -1e-8 && p.x * b.y - p.y * b.x >= -1e-8
+                        })
+                    }),
+                    "triangle across a crease: {n} {splits} {t:?}"
+                );
+            }
+        }
+        let area = 2. * n as f64 * angle.sin();
+        // The 2 mm prism carries a cap of mean height 1 or 1.5 mm.
+        let (height, allowance) = if smooth_tip {
+            (3.5, area * 0.001)
+        } else {
+            (3., 1e-8)
+        };
+        let volume = tessellate::mesh_volume(&mesh);
+        assert!(
+            (volume - height * area).abs() < allowance,
+            "{n} sides, subdivisions {splits}/{closing}: {volume}"
+        );
+        assert!(
+            mesh.iter()
+                .flat_map(|t| [t.a, t.b, t.c])
+                .any(|p| p.distance(pole) < 1e-8)
+        );
+    }
+}
+
+#[test]
+fn a_trim_on_one_pyramid_facet_keeps_its_normal_and_area() {
+    use cadio_model::{BodyKind, Coedge, CurveDef, CurveRef, Edge, Point3, Vertex};
+    let p = Point3::new;
+    let pole = p(0., 0., 2.);
+    let rim = [
+        p(2., 0., 0.),
+        p(0., 2., 0.),
+        p(-2., 0., 0.),
+        p(0., -2., 0.),
+        p(2., 0., 0.),
+    ];
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        rim.into_iter().map(|v| vec![v, pole]).collect(),
+        vec![vec![1.; 2]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 1., 1.],
+    )
+    .expect("closed pyramid");
+    // This cut lies wholly on x + y + z = 2 and does not reach the pole.
+    let points = [p(0.1, 0.9, 1.), p(0.9, 0.1, 1.), p(0.9, 0.9, 0.2)];
+    let id = EntityId::new;
+    let tolerance = Tolerance::default();
+    let mut body = Body {
+        id: id(1),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        tolerance,
+        shells: vec![Shell::new(vec![Face {
+            id: id(2),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            loops: vec![Loop::outer(Vec::new())],
+            domain: None,
+            tolerance,
+        }])],
+        surfaces: vec![SurfaceDef::Nurbs(Box::new(patch))],
+        vertices: vec![],
+        edges: vec![],
+        curves: vec![],
+    };
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let vertex = |k: usize| id(3 + k as u64);
+        let edge = id(6 + i as u64);
+        body.vertices.push(Vertex {
+            id: vertex(i),
+            point: points[i],
+            tolerance,
+        });
+        body.curves.push(CurveDef::line(points[i], points[j]));
+        body.edges.push(Edge {
+            id: edge,
+            curve: CurveRef(i),
+            vertices: [vertex(i), vertex(j)],
+            tolerance,
+        });
+        body.shells[0].faces[0].loops[0].coedges.push(Coedge {
+            edge,
+            sense: Sense::Forward,
+            pcurve: None,
+        });
+    }
+    for sense in [Sense::Forward, Sense::Reversed] {
+        if sense == Sense::Reversed {
+            let face = &mut body.shells[0].faces[0];
+            face.sense = sense;
+            let edges = &mut face.loops[0].coedges;
+            edges.reverse();
+            for edge in edges {
+                edge.sense = sense;
+            }
+        }
+        let mesh = tessellate(&body, tolerance).expect("trimmed facet");
+        let mut area = 0.;
+        for t in mesh {
+            let n = (t.b - t.a).cross(t.c - t.a) * sense.sign();
+            assert!(n.x > 0. && n.y > 0. && n.z > 0., "folded facet {n:?}");
+            area += n.length() / 2.;
+        }
+        assert!((area - 0.32 * 3f64.sqrt()).abs() < 1e-9, "area {area}");
+    }
+}

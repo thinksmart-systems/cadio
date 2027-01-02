@@ -2,7 +2,131 @@ use super::{
     ChordalPatchSampler, Point3, Sense, Tolerance, Triangle, c0_interior_knots, uniform_positions,
 };
 use crate::nurbs::{PolarRim, evaluate};
-use cadio_model::NurbsSurface;
+use cadio_model::{NurbsSurface, Vector3};
+
+/// Fill in a disk around the collapsed row and reuse the exact
+/// edge samples wherever this patch borders another face.
+pub(super) fn trimmed_disk(
+    surface: &NurbsSurface,
+    sense: Sense,
+    tolerance: Tolerance,
+    rim: &[Point3],
+    parameters: &[Point3],
+) -> Option<Vec<Triangle>> {
+    use super::{RingRows, parameter_key, ring_fill, signed_parameter_area};
+    let chart = crate::nurbs::PolarDisk::new(surface, sense)?;
+    let mut originals = std::collections::BTreeMap::new();
+    let mut disk = Vec::with_capacity(parameters.len());
+    for (uv, point) in parameters.iter().zip(rim) {
+        let (x, y) = chart.project((uv.x, uv.y));
+        if originals.insert(parameter_key(x, y), *point).is_some() {
+            return None;
+        }
+        disk.push(Point3::new(x, y, 0.));
+    }
+    // A winding rim may retain the exterior strip instead.
+    if signed_parameter_area(&disk) <= 0. {
+        return None;
+    }
+    // Keep a physical tip or a meridian crease when the rim surrounds
+    // it. A smooth pole near a trim would give a fan of thin triangles.
+    let mode = RingRows::Chordal(super::patch_steps(surface, tolerance));
+    let corners = chart
+        .needs_radial_fan(surface, tolerance.linear())
+        .then(|| super::refine::ring_fill_from(&disk, mode, Some(&chart)))
+        .flatten()
+        .or_else(|| ring_fill(&disk, mode))?;
+    let lift = |p: Point3| {
+        originals
+            .get(&parameter_key(p.x, p.y))
+            .copied()
+            .unwrap_or_else(|| {
+                let (u, v) = chart.uv((p.x, p.y));
+                evaluate(surface, u, v).0
+            })
+    };
+    corners
+        .into_iter()
+        .map(|t| {
+            let [a, b, c] = t.map(lift);
+            // Straight chords in the disk need not stay straight on the
+            // surface. Reusing the exact boundary can then fold a strip.
+            // Check the lifted facet against the surface at its disk
+            // centroid and leave the whole trim to UV if it turns over.
+            let mean = |values: [f64; 3]| values.iter().sum::<f64>() / 3.;
+            let (u, v) = chart.uv((mean(t.map(|p| p.x)), mean(t.map(|p| p.y))));
+            let (_, du, dv) = evaluate(surface, u, v);
+            let triangle = Triangle { a, b, c };
+            faces_surface(triangle, du, dv, sense).then_some(triangle)
+        })
+        .collect()
+}
+
+// A zero projection cannot establish orientation. This includes both
+// collapsed facets and a singular surface at the point being checked.
+fn faces_surface(triangle: Triangle, du: Vector3, dv: Vector3, sense: Sense) -> bool {
+    let normal = match sense {
+        Sense::Forward => du.cross(dv),
+        Sense::Reversed => dv.cross(du),
+    };
+    triangle.area_vector().dot(normal) > 0.
+}
+
+#[test]
+fn a_lifted_facet_needs_nonzero_area_in_the_tangent_plane() {
+    let a = Point3::default();
+    let x = Vector3::new(1., 0., 0.);
+    let y = Vector3::new(0., 1., 0.);
+    let z = Vector3::new(0., 0., 1.);
+    let facet = Triangle {
+        a,
+        b: a + x,
+        c: a + y,
+    };
+    assert!(faces_surface(facet, x, y, Sense::Forward));
+    assert!(faces_surface(facet, y, x, Sense::Reversed));
+    assert!(!faces_surface(facet, x, y, Sense::Reversed));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        assert!(!faces_surface(facet, x, z, sense));
+        assert!(!faces_surface(facet, x, x, sense));
+        assert!(!faces_surface(Triangle { c: a, ..facet }, x, y, sense));
+    }
+}
+
+#[test]
+fn a_turn_beyond_the_rim_preserves_the_disk_in_both_directions() {
+    // Only the inner pyramid is retained. The skirt beyond v = 3/8
+    // faces back up. Its normals must not veto the retained disk, even
+    // when the alternative UV strip could also close the solid.
+    let pole = Point3::new(0., 0., 2.5);
+    let patch = NurbsSurface::new(
+        1,
+        1,
+        [(1., 0.), (0., 1.), (-1., 0.), (0., -1.), (1., 0.)]
+            .map(|(x, y)| {
+                vec![
+                    Point3::new(2. * x, 2. * y, 1.5),
+                    Point3::new(1.25 * x, 1.25 * y, 0.),
+                    pole,
+                ]
+            })
+            .to_vec(),
+        vec![vec![1.; 3]; 5],
+        vec![0., 0., 0.25, 0.5, 0.75, 1., 1.],
+        vec![0., 0., 0.375, 1., 1.],
+    )
+    .unwrap();
+    let mut uv = [0., 0.25, 0.5, 0.75].map(|u| Point3::new(u, 0.5, 0.));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let rim = uv.map(|p| evaluate(&patch, p.x, p.y).0);
+        let mesh = trimmed_disk(&patch, sense, Tolerance::for_scale(4.), &rim, &uv)
+            .expect("the turn is outside the trim");
+        // The signed xy projection covers the diamond of area two.
+        let twice_area: f64 = mesh.iter().map(|t| t.area_vector().z).sum();
+        assert!((twice_area - 4. * sense.sign()).abs() < 1e-10);
+        uv.reverse();
+    }
+}
 
 /// The cached outer rim constrains only the first strip. Interior rows
 /// follow the surface's angular resolution and include its crease lines.

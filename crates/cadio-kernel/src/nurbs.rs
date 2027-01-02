@@ -12,7 +12,8 @@ use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
 pub use projection::TrimProjection;
 pub(crate) use region::{
-    PolarRim, Region, collapsed, collapsed_side, is_full_collapsed_patch, polar_axis, region,
+    PolarDisk, PolarRim, Region, collapsed, collapsed_side, is_full_collapsed_patch, polar_axis,
+    region,
 };
 
 /// The knot spans a patch is smooth over.
@@ -1137,6 +1138,63 @@ pub(crate) fn stated_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polar_fan_distinguishes_smooth_arc_joins_from_ends_of_creases() {
+        use std::f64::consts::FRAC_1_SQRT_2 as W;
+        // Longitude runs along v, with the pole at u=0. The equator
+        // consists of four circular arcs meeting at double knots.
+        let ring = |z| {
+            [
+                (1., 0.),
+                (1., 1.),
+                (0., 1.),
+                (-1., 1.),
+                (-1., 0.),
+                (-1., -1.),
+                (0., -1.),
+                (1., -1.),
+                (1., 0.),
+            ]
+            .map(|(x, y)| Point3::new(2. * x, 2. * y, z))
+            .to_vec()
+        };
+        let cap = NurbsSurface::new(
+            2,
+            2,
+            vec![vec![Point3::new(0., 0., 1.); 9], ring(1.), ring(0.)],
+            vec![vec![1., W, 1., W, 1., W, 1., W, 1.]; 3],
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        )
+        .unwrap();
+        let fan = |surface: &NurbsSurface| {
+            PolarDisk::new(surface, cadio_model::Sense::Forward)
+                .unwrap()
+                .needs_radial_fan(surface, 1e-8)
+        };
+        assert!(!fan(&cap));
+        assert!(!fan(
+            &crate::nurbs_ops::insert_surface_knot_v(&cap, 0.4, 1).unwrap()
+        ));
+        let mut cone = cap.clone();
+        for p in &mut cone.control[1] {
+            p.z = 0.5;
+        }
+        assert!(fan(&cone));
+        // Keep the row beside the pole smooth. Break just the seam,
+        // then just one interior join, on the outermost row.
+        for indices in [&[0, 8][..], &[4]] {
+            let mut creased = cap.clone();
+            // The two 2 mm control legs separate by twice the offset.
+            for (offset, sharp) in [(5e-9, false), (0.2, true)] {
+                for &i in indices {
+                    creased.control[2][i].z = offset;
+                }
+                assert_eq!(fan(&creased), sharp);
+            }
+        }
+    }
 
     #[test]
     fn evaluate_point_matches_evaluate_on_high_degree_rational_surface() {

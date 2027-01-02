@@ -6,10 +6,15 @@ pub(super) const MAX_FACE_TRIANGLES: usize = 65_536;
 /// Outer rim sample count above which `ring_fill` bridges onto a compact interior ring.
 const DENSE_RIM_THRESHOLD: usize = 600;
 
-/// Maximum samples per interior ring when bridging a dense outer trim boundary.
-const INNER_RING_CAP: usize = 192;
+/// Target spoke count before accounting for polar knot spans.
+const INNER_RING_TARGET: usize = 192;
+
+fn ring_row_limit(len: usize) -> usize {
+    if len > DENSE_RIM_THRESHOLD { 48 } else { 96 }
+}
 
 /// How `ring_fill` chooses its concentric radial row count.
+#[derive(Clone, Copy)]
 pub(super) enum RingRows {
     AreaTarget(f64),
     /// Row count from curvature or angular span, independent of trim density.
@@ -91,12 +96,6 @@ pub(super) fn chordal_ring_rows(
     u_start: f64,
     period: f64,
 ) -> usize {
-    let (effective_ring_len, max_rows_cap, budget) = if ring.len() > DENSE_RIM_THRESHOLD {
-        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
-    } else {
-        (ring.len().max(1), 96usize, MAX_FACE_TRIANGLES * 2)
-    };
-    let budget_cap = (budget / (2 * effective_ring_len)).clamp(2, max_rows_cap);
     if ring.len() < 3 {
         return 1;
     }
@@ -141,16 +140,52 @@ pub(super) fn chordal_ring_rows(
     sag_rows
         .max(ang_rows)
         .max(iso_steps / 2)
-        .clamp(2, budget_cap)
+        .clamp(2, ring_row_limit(ring.len()))
+}
+
+/// Downsample by direction. Equal index strides can skip an entire
+/// sector when one side of the trim has many more samples than the rest.
+/// Split sectors again at knot spans to retain sampled meridian creases.
+fn dense_anchors(outer: &[Point3], pole: Option<&crate::nurbs::PolarDisk>) -> Vec<usize> {
+    let Some(chart) = pole else {
+        // In a general UV chart polar angles do not measure surface extent.
+        return (0..=INNER_RING_TARGET)
+            .map(|i| i * outer.len() / INNER_RING_TARGET)
+            .collect();
+    };
+    let sector = |p: Point3| {
+        let angle = p.y.atan2(p.x);
+        let bin = (angle * (INNER_RING_TARGET / 2) as f64 / std::f64::consts::TAU).floor() as i32;
+        (bin, chart.angular_span(angle))
+    };
+    let mut anchors = vec![0];
+    let mut prev = sector(outer[0]);
+    for (i, &point) in outer.iter().enumerate().skip(1) {
+        let next = sector(point);
+        if next != prev {
+            anchors.extend([i - 1, i]);
+        }
+        prev = next;
+    }
+    // The final strip wraps to the first spoke.
+    anchors.extend([outer.len() - 1, outer.len()]);
+    anchors.dedup();
+    anchors
 }
 
 /// Fill a trim's parameter polygon with rings between one interior point and its own rim.
 ///
 /// The rim is the outer ring, one ring per row inside it, and the innermost row is the point itself.
-/// When the outer rim is dense (`> INNER_RING_CAP`), inner rings use at most `INNER_RING_CAP`
-/// angular samples bridged cleanly to every outer rim vertex via a conforming monotone strip so
-/// interior curvature rows remain bounded without disturbing neighboring face closure.
+/// Dense rims use compact inner rings while retaining every outer vertex.
 pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 3]>> {
+    ring_fill_from(ring, mode, None)
+}
+
+pub(super) fn ring_fill_from(
+    ring: &[Point3],
+    mode: RingRows,
+    pole: Option<&crate::nurbs::PolarDisk>,
+) -> Option<Vec<[Point3; 3]>> {
     if ring.len() < 3 {
         return None;
     }
@@ -181,7 +216,9 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
         let c = sum_uv * (1.0 / count);
         Point3::new(c.x, c.y, 0.0)
     };
-    let centre = if inside_parameter_polygon(&outer, bbox_centre) {
+    let centre = if pole.is_some() {
+        Point3::new(0., 0., 0.)
+    } else if inside_parameter_polygon(&outer, bbox_centre) {
         bbox_centre
     } else if inside_parameter_polygon(&outer, mean_centre) {
         mean_centre
@@ -206,22 +243,24 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
         }
     }
     let area = signed.abs();
-    let (inner_len, max_rows_cap, budget) = if outer_len > DENSE_RIM_THRESHOLD {
-        (INNER_RING_CAP, 48usize, MAX_FACE_TRIANGLES / 2)
+    let mut budget_cap = ring_row_limit(outer_len);
+    let anchors = if outer_len > DENSE_RIM_THRESHOLD {
+        let anchors = dense_anchors(&outer, pole);
+        // The outer strip and inner rings cost N + 2M(rows - 1).
+        let spare = MAX_FACE_TRIANGLES.saturating_sub(outer_len);
+        budget_cap = budget_cap.min(1 + spare / (2 * (anchors.len() - 1)));
+        anchors
     } else {
-        (outer_len.max(1), 96usize, MAX_FACE_TRIANGLES * 2)
+        Vec::new()
     };
-    let budget_cap = (budget / (2 * inner_len)).clamp(2, max_rows_cap);
     let rows = match mode {
-        RingRows::Chordal(chord_rows) => {
-            chord_rows.clamp(if chord_rows <= 1 { 1 } else { 2 }, budget_cap)
-        }
-        RingRows::AreaTarget(target) => {
-            ((area / (target * count)).ceil() as usize).clamp(2, budget_cap)
-        }
+        RingRows::Chordal(chord_rows) => chord_rows.clamp(1, budget_cap),
+        RingRows::AreaTarget(target) => ((area / (target * count)).ceil() as usize)
+            .max(2)
+            .min(budget_cap),
     };
 
-    if outer_len <= DENSE_RIM_THRESHOLD || rows == 1 {
+    if anchors.is_empty() || rows == 1 {
         // A reflex rim can put a row outside the region; the fill is only right when every row is in it.
         for row in 1..rows {
             let share = row as f64 / rows as f64;
@@ -256,10 +295,7 @@ pub(super) fn ring_fill(ring: &[Point3], mode: RingRows) -> Option<Vec<[Point3; 
         return Some(out);
     }
 
-    // Dense outer rim: bridge `outer` cleanly onto `inner_len` concentric inner rings.
-    let anchors: Vec<usize> = (0..=inner_len)
-        .map(|j| (j * outer_len) / inner_len)
-        .collect();
+    let inner_len = anchors.len() - 1;
     let outermost_inner_share = (rows - 1) as f64 / rows as f64;
     let inner_outer_ring: Vec<Point3> = (0..inner_len)
         .map(|j| {
@@ -806,6 +842,119 @@ pub(super) fn parameter_key(u: f64, v: f64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn disk_rim(count: usize) -> Vec<Point3> {
+        (0..count)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / count as f64;
+                Point3::new(0.5 + 0.4 * angle.cos(), 0.5 + 0.4 * angle.sin(), 0.)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn uneven_samples_leave_no_large_angular_holes_in_the_inner_ring() {
+        // A square pyramid with a collapsed first row. Pack 1024 samples into
+        // the first sixteenth of a turn. Check both sparse and dense sampling
+        // elsewhere, starting between sectors to exercise the closing strip.
+        let base = [(1., 0.), (0., 1.), (-1., 0.), (0., -1.), (1., 0.)];
+        let patch = cadio_model::NurbsSurface::new(
+            1,
+            1,
+            base.map(|(x, y)| vec![Point3::new(0., 0., 1.), Point3::new(x, y, 0.)])
+                .to_vec(),
+            vec![vec![1.; 2]; 5],
+            vec![0., 0., 1., 2., 3., 4., 4.],
+            vec![0., 0., 1., 1.],
+        )
+        .expect("pyramid");
+        let chart =
+            crate::nurbs::PolarDisk::new(&patch, cadio_model::Sense::Forward).expect("disk");
+        for steps in [8, 64] {
+            let rim: Vec<_> = (0..1024 + 15 * steps)
+                .map(|i| {
+                    let sector = if i < 1024 {
+                        i as f64 / 1024.
+                    } else {
+                        1. + (i - 1024) as f64 / steps as f64
+                    };
+                    let angle = 2.5_f64.to_radians() + std::f64::consts::TAU * sector / 16.;
+                    Point3::new(angle.cos(), angle.sin(), 0.)
+                })
+                .collect();
+            let anchors = dense_anchors(&rim, Some(&chart));
+            assert_eq!(anchors.first(), Some(&0));
+            assert_eq!(anchors.last(), Some(&rim.len()));
+            assert!(anchors.len() <= INNER_RING_TARGET + 10);
+            for pair in anchors.windows(2) {
+                let [start, end] = [pair[0], pair[1]];
+                assert!(start < end);
+                let chord = rim[start].distance(rim[end % rim.len()]);
+                // Retain angular coverage to within four degrees on a unit disk.
+                assert!(
+                    chord < 2. * 2_f64.to_radians().sin(),
+                    "angular hole at spoke {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_rings_preserve_area_winding_and_the_triangle_budget() {
+        // A compact ring has 192 spokes. With the last rim there is
+        // space for exactly seven additional rows of 192 quads each.
+        for (count, mode, expected) in [
+            (600, RingRows::Chordal(2), 1800),
+            (601, RingRows::Chordal(1), 601),
+            (601, RingRows::AreaTarget(0.0003), 601 + 4 * 192),
+            (
+                MAX_FACE_TRIANGLES - 14 * 192,
+                RingRows::Chordal(48),
+                MAX_FACE_TRIANGLES,
+            ),
+        ] {
+            let rim = disk_rim(count);
+            let triangles = ring_fill(&rim, mode).expect("convex rim");
+            assert_eq!(triangles.len(), expected, "{count} rim samples");
+            let area: f64 = triangles
+                .iter()
+                .map(|[a, b, c]| {
+                    let signed = (*b - *a).cross(*c - *a).z / 2.;
+                    assert!(signed > 0.);
+                    signed
+                })
+                .sum();
+            assert!((area - signed_parameter_area(&rim)).abs() < 1e-11);
+        }
+    }
+
+    #[test]
+    fn a_curved_patch_keeps_radial_resolution_until_the_rim_is_dense() {
+        // z = 4uv has radial curvature away from the coordinate axes.
+        // With a tight chord tolerance, both budgets should be saturated.
+        let saddle = cadio_model::NurbsSurface::new(
+            1,
+            1,
+            [0., 1.]
+                .map(|u| vec![Point3::new(u, 0., 0.), Point3::new(u, 1., 4. * u)])
+                .to_vec(),
+            vec![vec![1.; 2]; 2],
+            vec![0., 0., 1., 1.],
+            vec![0., 0., 1., 1.],
+        )
+        .expect("bilinear patch");
+        for (count, expected) in [(2, 1), (3, 96), (600, 96), (601, 48)] {
+            let rim = disk_rim(count);
+            let rows = chordal_ring_rows(&saddle, &rim, 4, Tolerance::for_scale(1.), false, 0., 1.);
+            assert_eq!(rows, expected, "{count} rim samples");
+        }
+        // At coarser tolerance the requested iso density sets the floor.
+        let coarse = Tolerance::stated(0.01, 0.1, 0.1).expect("coarse tolerance");
+        assert_eq!(
+            chordal_ring_rows(&saddle, &disk_rim(32), 48, coarse, false, 0., 1.),
+            24
+        );
+    }
 
     #[test]
     fn ring_fill_rejects_concave_and_collinear_kernel_polygons() {
