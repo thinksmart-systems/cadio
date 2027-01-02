@@ -670,10 +670,7 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) {
-        if !self.sync_finishes(style) {
-            return;
-        }
-        if !self.needs_scene_update(scene_generation) {
+        if !self.sync_finishes(style) || !self.needs_scene_update(scene_generation) {
             return;
         }
         if self.trace_hw.is_some() {
@@ -704,10 +701,7 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) {
-        if !self.sync_finishes(style) {
-            return;
-        }
-        if !self.needs_scene_update(scene_generation) {
+        if !self.sync_finishes(style) || !self.needs_scene_update(scene_generation) {
             return;
         }
         if self.trace_hw.is_some() {
@@ -1486,4 +1480,17 @@ impl StudioPathTracer {
 
 mod still;
 pub(crate) use still::render_instanced_still;
-pub use still::render_studio_rt;
+
+/// Render a deterministic headless Studio RT path-traced capture at `spp` samples per pixel.
+pub fn render_studio_rt(
+    scene: &[cadio_viewer::SceneEntity],
+    camera: &cadio_viewer::CameraState,
+    width: u32,
+    height: u32,
+    background: [u8; 3],
+    style: &CaptureStyle,
+    spp: u32,
+) -> Option<Capture> {
+    let rt = Arc::new(RtScene::from_flat(scene));
+    render_instanced_still(rt, camera, width, height, background, style, spp)
+}

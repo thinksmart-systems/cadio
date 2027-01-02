@@ -752,12 +752,9 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let mat = materials[hit.material_index];
-    let t_weight = select(
-        0.0,
-        clamp(mat.transmission * (1.0 - mat.metallic), 0.0, 1.0),
-        mat.transmission > 0.01,
-    );
-    if !front_face && t_weight > 0.0 {
+    // Preserve the primary record but return an invalid DI alpha for materials
+    // requiring the local frame or medium stack. Continuation samples those directly.
+    if mat.maps.x >= 0.0 || mat.surface_kind != 0.0 || pt.batch_info.z != 0u {
         res_initial_out[pixel_idx] = unlit;
         textureStore(surf_pos_t_out, coord, vec4<f32>(0.0));
         textureStore(surf_norm_mat_out, coord, vec4<f32>(0.0));

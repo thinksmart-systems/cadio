@@ -1112,14 +1112,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let p_spec_eff = base_prob * (p_dielectric * f_diel_v + opaque_weight * p_spec_opaque);
             let p_diff_eff = base_prob * opaque_weight * (1.0 - p_spec_opaque);
 
-            // Next Event Estimation: on bounce 0 when ReSTIR DI ran for this dispatch, consume
-            // its spatiotemporal reservoir direct lighting directly (preserving exact MIS energy
-            // conservation with bounce-1+ BSDF continuation). Otherwise run single-sample NEE.
+            // Only uniform opaque surfaces can be re-evaluated from the temporal guides.
             let use_restir_di = bounce == 0u && ((pt.batch_info.w & 2u) != 0u);
             var restir_consumed = false;
-            // Reservoirs currently assume uniform materials and air. Use the
-            // same NEE as settling for textured hits and transparent paths.
-            if use_restir_di && mat.maps.x < 0.0 && mat.surface_kind == 0.0 && pt.batch_info.z == 0u {
+            if use_restir_di {
                 let rd = textureLoad(restir_direct_in, coord, 0);
                 if rd.a > 0.5 {
                     radiance = radiance + clamp(
@@ -1131,10 +1127,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
             if !restir_consumed && (front_face || t_weight <= 0.0) {
-                let wi_nee = sample_softbox_dir(&rng);
-                let ndotl_nee = dot(n, wi_nee);
-                if ndotl_nee > 1.0e-4 && dot(geom_n, wi_nee) > 0.0 {
-                    let shadow_origin = hit_pos + geom_n * ray_eps;
+                // Canonical RIS for local finishes. Use independent draws for selection
+                // and leave the BSDF stream untouched. Secondary paths keep ordinary NEE.
+                let count = select(1u, 8u, use_restir_di);
+                var light_rng = select(rng, wang_hash(rng ^ 0x9e3779b9u), use_restir_di);
+                let shadow_origin = hit_pos + geom_n * ray_eps;
+                var weight_sum = 0.0;
+                var selected = vec3f(0.0);
+                var chroma = vec3f(0.0);
+                for (var c = 0u; c < count; c++) {
+                    let wi_nee = sample_softbox_dir(&light_rng);
+                    let ndotl_nee = dot(n, wi_nee);
+                    if ndotl_nee <= 1e-4 || dot(geom_n, wi_nee) <= 0.0 { continue; }
                     var ground_transmittance = 1.0;
                     let t_ground_nee = intersect_ground(shadow_origin, wi_nee, world_up);
                     if t_ground_nee > T_MIN {
@@ -1197,20 +1201,21 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12);
                             let unoccluded = throughput * l_soft_raw * f_cos * w_nee / max(pdf_nee, 1.0e-6);
                             if max(unoccluded.x, max(unoccluded.y, unoccluded.z)) > 1.0e-3 {
-                                let shadow_tr = trace_shadow_transmittance(
-                                    shadow_origin, wi_nee, T_MAX, med_depth, med_stack, iors,
-                                );
-                                if max(shadow_tr.x, max(shadow_tr.y, shadow_tr.z)) > 1.0e-4 {
-                                    let contribution = unoccluded * shadow_tr;
-                                    radiance = radiance + clamp(
-                                        contribution,
-                                        vec3<f32>(0.0),
-                                        vec3<f32>(INDIRECT_CLAMP),
-                                    );
+                                // unoccluded already includes the single-proposal MIS weight / q.
+                                let weight = dot(unoccluded, vec3f(0.2126, 0.7152, 0.0722));
+                                weight_sum += weight;
+                                if weight_sum == weight || rand01(&light_rng) * weight_sum < weight {
+                                    selected = wi_nee;
+                                    chroma = unoccluded / weight;
                                 }
                             }
                         }
                     }
+                }
+                if count == 1u { rng = light_rng; }
+                if weight_sum > 0.0 {
+                    let tr = trace_shadow_transmittance(shadow_origin, selected, T_MAX, med_depth, med_stack, iors);
+                    radiance += clamp(chroma * (weight_sum / f32(count)) * tr, vec3f(0.0), vec3f(INDIRECT_CLAMP));
                 }
             }
 

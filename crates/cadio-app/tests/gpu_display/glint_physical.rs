@@ -7,6 +7,7 @@ use cadio_app::gpu::pathtrace::{
 use cadio_app::session::CaptureStyle;
 use cadio_viewer::{CameraState, Projection, RenderMode, Viewport};
 use serde_json::json;
+use std::sync::Arc;
 
 fn check_finish(pixels: &[u8], blue: bool) -> [i32; 3] {
     let sample = |center: usize| {
@@ -50,7 +51,7 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
     control.transform[3] += 12.;
     scene.instances[0].transform[3] -= 12.;
     scene.instances.push(control);
-    let scene = std::sync::Arc::new(scene);
+    let scene = Arc::new(scene);
     let mut camera = CameraState::new(host.session().scene_bounds().unwrap().center(), 40.);
     camera.set_projection(Projection::Orthographic);
     let viewport = Viewport::new(96., 48.);
@@ -88,10 +89,8 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
             ProgressiveStep::InteractiveSvgf { history_frames: 1 }
         );
         if let Some(guide) = tracer.primary_guides() {
-            assert_ne!(
-                material_key.replace(guide.material_key),
-                Some(guide.material_key)
-            );
+            let key = guide.material_key;
+            assert_ne!(material_key.replace(key), Some(key));
         }
         check_finish(&pixels, blue);
         assert_eq!(
@@ -99,17 +98,17 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
             ProgressiveStep::Accumulated { sample_count: 4 }
         );
         check_finish(&pixels, blue);
-        let still = tracer
-            .render_spp_instanced(scene.clone(), &camera, bg, &style, 8)
-            .unwrap();
+        let mut render = |scene, style: &CaptureStyle, spp| {
+            let pixels = tracer
+                .render_spp_instanced(scene, &camera, bg, style, spp)
+                .unwrap();
+            (pixels, tracer.read_hdr_accum().unwrap())
+        };
+        let (still, hdr) = render(scene.clone(), &style, 8);
         controls.push(check_finish(&still, blue));
-        let hdr = tracer.read_hdr_accum().unwrap();
         let mut dark = style.clone();
         dark.dark_theme = Some(false);
-        tracer
-            .render_spp_instanced(scene.clone(), &camera, bg, &dark, 8)
-            .unwrap();
-        let alternate = tracer.read_hdr_accum().unwrap();
+        let (_, alternate) = render(scene.clone(), &dark, 8);
         let center = 4 * (24 * 96 + 25);
         assert_eq!(hdr[center..center + 3], alternate[center..center + 3]);
         let shot = Shot {
@@ -135,8 +134,7 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
         // Isolate the two data maps: changing tint alone cannot pass these checks.
         for normal in [false, true] {
             let mut varied = style.clone();
-            let pack =
-                std::sync::Arc::make_mut(&mut varied.pbr_packs.get_mut("probe").unwrap().pack);
+            let pack = Arc::make_mut(&mut varied.pbr_packs.get_mut("probe").unwrap().pack);
             if normal {
                 for texel in pack.normal_mips.chunks_exact_mut(4) {
                     texel.copy_from_slice(&[70, 190, 218, 255]);
@@ -146,10 +144,7 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
                     texel[0] = 32;
                 }
             }
-            tracer
-                .render_spp_instanced(scene.clone(), &camera, bg, &varied, 8)
-                .unwrap();
-            let changed = tracer.read_hdr_accum().unwrap();
+            let (_, changed) = render(scene.clone(), &varied, 8);
             let delta: f32 = (20..28)
                 .flat_map(|y| (21..29).map(move |x| 4 * (96 * y + x) + 2))
                 .map(|i: usize| (changed[i] - hdr[i]).abs())
@@ -159,8 +154,7 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
         // Put a finite red area emitter outside the measured patch. A zero-emission
         // duplicate in the light path occludes it without covering the camera ray.
         let mut lit = style;
-        std::sync::Arc::make_mut(&mut lit.pbr_packs.get_mut("probe").unwrap().pack).emission =
-            [12., 0., 0.];
+        Arc::make_mut(&mut lit.pbr_packs.get_mut("probe").unwrap().pack).emission = [12., 0., 0.];
         let mut measure = |z, blocked| {
             let mut rig = scene.as_ref().clone();
             rig.instances[0].transform[3] += 9.;
@@ -173,10 +167,7 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
                 flag.transform[11] += 12.;
                 rig.instances.push(flag);
             }
-            tracer
-                .render_spp_instanced(rig.into(), &camera, bg, &lit, 32)
-                .unwrap();
-            let image = tracer.read_hdr_accum().unwrap();
+            let (_, image) = render(rig.into(), &lit, 32);
             (20..28)
                 .flat_map(|y| (69..73).map(move |x| 4 * (96 * y + x)))
                 .map(|i: usize| image[i] - image[i + 1])
@@ -191,11 +182,8 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
             );
         }
     }
-    for channel in 0..3 {
-        assert!(
-            (controls[0][channel] - controls[1][channel]).abs() <= 2,
-            "{controls:?}"
-        );
+    for (before, after) in controls[0].into_iter().zip(controls[1]) {
+        assert!((before - after).abs() <= 2, "{controls:?}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
