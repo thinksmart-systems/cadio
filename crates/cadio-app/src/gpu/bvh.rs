@@ -5,7 +5,7 @@
 //! - [`GpuBvhNode`] (32 bytes, 16-byte aligned)
 //! - [`GpuTriGeom`] (48 bytes, hot intersection geometry)
 //! - [`GpuTriShade`] (48 bytes, cold shading normals + material index)
-//! - [`GpuMaterial`] (64 bytes, 16-byte aligned)
+//! - [`GpuMaterial`] (144 bytes, 16-byte aligned)
 
 use super::geometry::{cross, dot, normalize, push_band, push_entity_faces, sub};
 use super::{MaterialPreset, Vertex, drawn, pack};
@@ -142,7 +142,7 @@ pub const SURFACE_CARBON_FIBER: f32 = 2.0;
 pub const SURFACE_CAST_IRON: f32 = 3.0;
 pub const SURFACE_MACHINED_STEEL: f32 = 4.0;
 
-/// GPU-packed physically-based OpenPBR / Principled BSDF v2 material parameters (64 bytes).
+/// GPU-packed physically-based OpenPBR / Principled BSDF v2 material parameters (144 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct GpuMaterial {
@@ -158,6 +158,12 @@ pub struct GpuMaterial {
     pub coat_roughness: f32,
     pub thin_walled: f32,
     pub _pad: f32,
+    /// Texture layer (-1 for procedural), tiles per world unit, normal strength, Y sign.
+    pub maps: [f32; 4],
+    /// Linear emitted radiance and millimetres per world unit.
+    pub emission_mm: [f32; 4],
+    /// Object to world for flattened software occurrences. Hardware uses its instance table.
+    pub model: [f32; 12],
 }
 
 impl GpuMaterial {
@@ -204,6 +210,9 @@ impl GpuMaterial {
             coat_roughness: diel.coat_roughness.clamp(0.015, 1.0),
             thin_walled: if diel.thin_walled { 1.0 } else { 0.0 },
             _pad: 0.0,
+            maps: [-1., 0., 0., 0.],
+            emission_mm: [0., 0., 0., 1.],
+            model: super::pathtrace_instancing::IDENTITY_3X4,
         }
     }
 }
@@ -770,20 +779,26 @@ pub(super) fn resolve_material_slot(
     }
     let mut mat = if let Some(preset) = MaterialPreset::parse(&key) {
         GpuMaterial::from_preset(preset)
-    } else if style.pbr_packs.contains_key(&key) {
+    } else if let Some((layer, (_, loaded))) = style
+        .pbr_packs
+        .iter()
+        .enumerate()
+        .find(|(_, (k, _))| **k == key)
+    {
+        let pack = &loaded.pack;
+        let [r, g, b] = pack.emission;
         GpuMaterial {
-            base_color: [0.62, 0.64, 0.68],
-            metallic: 0.15,
-            roughness: 0.45,
-            ior: 1.5,
-            transmission: 0.0,
-            surface_kind: SURFACE_SMOOTH,
-            attenuation_color: [1.0, 1.0, 1.0],
-            attenuation_distance: 1000.0,
-            coat: 0.0,
-            coat_roughness: 0.04,
-            thin_walled: 0.0,
-            _pad: 0.0,
+            base_color: pack.base_tint.map(|c| c.clamp(0., 1.)),
+            metallic: pack.metallic.clamp(0., 1.),
+            roughness: pack.roughness_scale.clamp(0.05, 2.),
+            maps: [
+                layer as f32,
+                1. / pack.tile_mm.max(0.001),
+                pack.normal_strength.clamp(0., 2.),
+                if pack.flip_normal_y { -1. } else { 1. },
+            ],
+            emission_mm: [r, g, b, 1.],
+            ..GpuMaterial::from_preset(MaterialPreset::Clay)
         }
     } else {
         GpuMaterial::from_preset(MaterialPreset::default())
@@ -793,6 +808,8 @@ pub(super) fn resolve_material_slot(
     } else {
         1.0
     };
+    mat.maps[1] *= unit_scale_mm;
+    mat.emission_mm[3] = unit_scale_mm;
     mat.attenuation_distance = (mat.attenuation_distance / unit_scale_mm).max(1.0e-5);
     let slot = materials.len() as u32;
     materials.push(mat);

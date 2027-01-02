@@ -20,8 +20,8 @@ pub use super::pbr_table::{PbrGlobals, PbrTable};
 
 /// Texture resolution (width = height) for every layer in the GPU PBR texture arrays.
 pub const PBR_TEX_SIZE: u32 = 256;
-/// Mipmap count (`256 -> 128 -> 64 -> 32 -> 16`).
-pub const PBR_MIP_LEVELS: u32 = 5;
+/// Include the 1x1 average for footprints wider than a full tile.
+pub const PBR_MIP_LEVELS: u32 = PBR_TEX_SIZE.ilog2() + 1;
 /// Number of built-in procedural PBR texture layers.
 const BUILTIN_TEXTURE_LAYERS: usize = 9;
 /// Pre-allocated texture array layer capacity (9 built-in procedural layers + 10 dynamic packs).
@@ -49,6 +49,8 @@ pub struct PbrPackManifest {
     /// `"dx"` (DirectX Y-down, e.g. Comfy Tatami / AmbientCG NormalDX) or `"gl"` (OpenGL Y-up).
     pub normal_convention: Option<String>,
     pub base_tint: Option<[f32; 3]>,
+    /// Two-sided self-emission in scene-linear radiance units (Studio RT).
+    pub emission: Option<[f32; 3]>,
     pub license: Option<String>,
     pub source: Option<String>,
 }
@@ -65,6 +67,7 @@ pub struct PbrTexturePack {
     /// Linear RGBA8 packed mip chain: `R = roughness`, `G = ao`, `B = height`, `A = 255`.
     pub mra_mips: Vec<u8>,
     pub base_tint: [f32; 3],
+    pub emission: [f32; 3],
     pub roughness_scale: f32,
     pub metallic: f32,
     pub tile_mm: f32,
@@ -498,7 +501,12 @@ impl PbrLibrary {
     }
 }
 
-fn upload_layer_mips(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, mips: &[u8]) {
+pub(super) fn upload_layer_mips(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    layer: u32,
+    mips: &[u8],
+) {
     let mut offset = 0usize;
     for level in 0..PBR_MIP_LEVELS {
         let dim = PBR_TEX_SIZE >> level;
@@ -711,6 +719,10 @@ pub fn load_pbr_pack_from_dir(
         albedo_mips: build_mip_chain(&albedo_base, MipFilter::Srgb),
         normal_mips: build_mip_chain(&normal_base, MipFilter::Normal),
         mra_mips: build_mip_chain(&mra_base, MipFilter::Linear),
+        emission: manifest
+            .emission
+            .unwrap_or_default()
+            .map(|c| c.clamp(0., 65504.)),
         base_tint: manifest.base_tint.unwrap_or([1.0, 1.0, 1.0]),
         roughness_scale: manifest.roughness_scale.unwrap_or(1.0),
         metallic: manifest.metallic.unwrap_or(0.0),
@@ -772,7 +784,7 @@ fn linear_to_srgb_u8(linear: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Generate a 5-level mipmap chain from a `PBR_TEX_SIZE × PBR_TEX_SIZE` RGBA8 base image.
+/// Generate a complete mipmap chain from a `PBR_TEX_SIZE × PBR_TEX_SIZE` RGBA8 base image.
 fn build_mip_chain(base: &[u8], filter: MipFilter) -> Vec<u8> {
     let mut total_bytes = 0usize;
     for level in 0..PBR_MIP_LEVELS {
@@ -934,6 +946,7 @@ fn pack_procedural(
         albedo_mips: build_mip_chain(&albedo, MipFilter::Srgb),
         normal_mips: build_mip_chain(&normals, MipFilter::Normal),
         mra_mips: build_mip_chain(&mra, MipFilter::Linear),
+        emission: [0.; 3],
         base_tint: [1.0, 1.0, 1.0],
         roughness_scale: 1.0,
         metallic: gpu.params[0],

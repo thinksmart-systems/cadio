@@ -699,7 +699,17 @@ impl InstancedSceneData {
             ])
         };
 
-        for inst in &self.instances {
+        let mut materials = self.materials.clone();
+        for (i, inst) in self.instances.iter().enumerate() {
+            let mut material_index = inst.material_index;
+            let mut mat = materials[material_index as usize];
+            if (mat.maps[0] >= 0. || mat.surface_kind != 0.)
+                && self.instance_transforms[i] != IDENTITY_3X4
+            {
+                mat.model = self.instance_transforms[i];
+                material_index = materials.len() as u32;
+                materials.push(mat);
+            }
             let start = inst.tri_offset as usize;
             let end = start
                 .saturating_add(inst.tri_count as usize)
@@ -731,7 +741,7 @@ impl InstancedSceneData {
                 }
                 raw_tris.push(GpuTri {
                     v0,
-                    material_index: inst.material_index,
+                    material_index,
                     e1,
                     _pad1: 0,
                     e2,
@@ -745,7 +755,7 @@ impl InstancedSceneData {
                 });
             }
         }
-        BvhScene::from_triangles(raw_tris, self.materials.clone())
+        BvhScene::from_triangles(raw_tris, materials)
     }
 }
 

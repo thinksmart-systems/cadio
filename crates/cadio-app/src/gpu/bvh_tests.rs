@@ -38,7 +38,7 @@ fn gpu_struct_sizes_match_wgsl_alignment() {
     assert_eq!(std::mem::size_of::<GpuTri>(), 96);
     assert_eq!(std::mem::size_of::<GpuTriGeom>(), 48);
     assert_eq!(std::mem::size_of::<GpuTriShade>(), 48);
-    assert_eq!(std::mem::size_of::<GpuMaterial>(), 64);
+    assert_eq!(std::mem::size_of::<GpuMaterial>(), 144);
 }
 
 #[test]

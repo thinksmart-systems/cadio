@@ -12,7 +12,7 @@
 //!   specular F0 RGB + geometric confidence. Invalid motion, transmission and
 //!   sharp mirrors have zero trust until secondary correspondences exist.
 //!
-//! Normals are face-forward smooth world normals in the paired guide texture.
+//! Normals are the resolved world-space finish normals in the paired guide texture.
 //! The scene generation scopes geometry and resolved materials. The built-in
 //! studio rig is fixed, with theme and world-up in the frame style. History
 //! consumers must compare that style and material revision before reuse.
@@ -73,7 +73,7 @@ impl StudioPathTracer {
             internal,
             drawable: self.output_grid(),
             scene_generation: self.last_scene_generation?,
-            material_key: self.hw_scene.as_ref()?.materials_sig,
+            material_key: self.hw_scene.as_ref()?.materials_sig ^ self.finishes.texture_revision,
             light_key: self.visibility.light,
             exposure: super::DEFAULT_EXPOSURE,
         })

@@ -14,6 +14,7 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
+pub(super) mod finish;
 pub mod primary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
@@ -109,6 +110,7 @@ pub struct StudioPathTracer {
     cpu_adapter: bool,
     queue: wgpu::Queue,
     trace_bgl: wgpu::BindGroupLayout,
+    finishes: finish::FinishMaps,
     atrous_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
     presenter: RtPresenter,
@@ -182,7 +184,7 @@ impl StudioPathTracer {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cadio studio pathtrace shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("pathtrace.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(finish::SOFTWARE_SHADER.into()),
         });
 
         let trace_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -203,6 +205,10 @@ impl StudioPathTracer {
                 unfilterable_tex_entry(17),
                 storage_ro_entry(18),
                 storage_tex_entry(19, wgpu::TextureFormat::Rgba32Float),
+                finish::layout(24),
+                finish::layout(25),
+                finish::layout(26),
+                finish::layout(27),
             ],
         });
 
@@ -324,6 +330,7 @@ impl StudioPathTracer {
         Self {
             #[cfg(feature = "nsh-workbench")]
             host: None,
+            finishes: finish::FinishMaps::new(&device, &queue, Default::default()),
             cpu_adapter: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
             device,
             queue,
@@ -556,6 +563,9 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) -> InstancedUpdateKind {
+        if !self.sync_finishes(style) {
+            return InstancedUpdateKind::Empty;
+        }
         if !self.needs_scene_update(scene_generation) {
             return if self.has_scene() {
                 InstancedUpdateKind::TlasOnly {
@@ -660,7 +670,7 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) {
-        if !self.needs_scene_update(scene_generation) {
+        if !self.sync_finishes(style) || !self.needs_scene_update(scene_generation) {
             return;
         }
         if self.trace_hw.is_some() {
@@ -691,7 +701,7 @@ impl StudioPathTracer {
         style: &CaptureStyle,
         scene_generation: u64,
     ) {
-        if !self.needs_scene_update(scene_generation) {
+        if !self.sync_finishes(style) || !self.needs_scene_update(scene_generation) {
             return;
         }
         if self.trace_hw.is_some() {
@@ -1243,7 +1253,8 @@ impl StudioPathTracer {
         let read_idx = self.accum_index;
         let write_idx = 1 - self.accum_index;
 
-        let mut entries = Vec::with_capacity(17);
+        let mut entries = Vec::with_capacity(21);
+        self.finishes.bind(&mut entries);
         entries.push(wgpu::BindGroupEntry {
             binding: 0,
             resource: self.pt_uniforms.as_entire_binding(),
@@ -1467,6 +1478,9 @@ impl StudioPathTracer {
     }
 }
 
+mod still;
+pub(crate) use still::render_instanced_still;
+
 /// Render a deterministic headless Studio RT path-traced capture at `spp` samples per pixel.
 pub fn render_studio_rt(
     scene: &[cadio_viewer::SceneEntity],
@@ -1477,12 +1491,6 @@ pub fn render_studio_rt(
     style: &CaptureStyle,
     spp: u32,
 ) -> Option<Capture> {
-    let mut tracer = StudioPathTracer::new(width, height)?;
-    let rgba = tracer.render_spp(scene, camera, background, style, spp)?;
-    let image = image::RgbaImage::from_raw(width, height, rgba)?;
-    let mut png = Vec::new();
-    image::DynamicImage::ImageRgba8(image)
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
-    Some(Capture { png, width, height })
+    let rt = Arc::new(RtScene::from_flat(scene));
+    render_instanced_still(rt, camera, width, height, background, style, spp)
 }

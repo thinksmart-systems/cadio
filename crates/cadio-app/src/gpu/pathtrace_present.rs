@@ -670,9 +670,8 @@ pub(super) fn build_pt_uniforms(
         srgb_byte_to_linear(background[1]),
         srgb_byte_to_linear(background[2]),
     ];
-    let dark_theme = style.dark_theme.unwrap_or_else(|| {
-        ((u16::from(background[0]) + u16::from(background[1]) + u16::from(background[2])) / 3) < 128
-    });
+    // Only the requested photographic background selects the cyclorama.
+    let dark_backdrop = background.map(u16::from).into_iter().sum::<u16>() < 3 * 128;
 
     let center = [
         (bounds_min[0] + bounds_max[0]) * 0.5,
@@ -713,7 +712,7 @@ pub(super) fn build_pt_uniforms(
                 bg_lin[0],
                 bg_lin[1],
                 bg_lin[2],
-                if dark_theme { 1.0 } else { 0.0 },
+                if dark_backdrop { 1.0 } else { 0.0 },
             ],
             ground_info: [
                 ground_height,

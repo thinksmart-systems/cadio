@@ -569,7 +569,9 @@ impl HwTrace {
                 concat!(
                     include_str!("pathtrace_hw.wgsl"),
                     "\n",
-                    include_str!("pathtrace_primary.wgsl")
+                    include_str!("pathtrace_primary.wgsl"),
+                    "\n",
+                    include_str!("pathtrace_finish.wgsl")
                 )
                 .into(),
             ),
@@ -604,6 +606,10 @@ impl HwTrace {
                 storage_ro_entry(18),
                 storage_tex_entry(19, wgpu::TextureFormat::Rgba32Float),
                 super::pathtrace_restir::storage_rw_entry(23),
+                super::pathtrace::finish::layout(24),
+                super::pathtrace::finish::layout(25),
+                super::pathtrace::finish::layout(26),
+                super::pathtrace::finish::layout(27),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

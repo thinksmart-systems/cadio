@@ -254,6 +254,9 @@ pub(super) fn render_session_capture_frame(
         }
     }
     let scene = ctx.session.scene();
+    let instances = (style.render_mode == cadio_viewer::RenderMode::StudioRt
+        && backend != CaptureBackend::Software)
+        .then(|| ctx.session.rt_scene_shared());
     let (capture, label) = render_capture_frame(
         &scene,
         camera,
@@ -264,6 +267,7 @@ pub(super) fn render_session_capture_frame(
         style,
         backend,
         ctx.ui.capture,
+        instances,
     )?;
     Ok((capture, label, Vec::new()))
 }
@@ -280,6 +284,7 @@ pub(super) fn render_capture_frame(
     style: crate::session::CaptureStyle,
     backend: CaptureBackend,
     gpu_hook: Option<crate::session::CaptureFn>,
+    instances: Option<crate::session::CaptureInstances>,
 ) -> Result<(crate::session::Capture, &'static str), CommandError> {
     let software_view = requested_view.to_software_view();
     match backend {
@@ -312,7 +317,7 @@ pub(super) fn render_capture_frame(
                         .to_owned(),
                 )
             })?;
-            let capture = crate::session::with_capture_style(style, || {
+            let capture = crate::session::with_capture_input(style, instances, || {
                 render(scene, camera, width, height, background)
             })
             .ok_or_else(|| {
@@ -340,9 +345,10 @@ pub(super) fn render_capture_frame(
                 })?;
                 Ok((capture, "software"))
             } else if let Some(render) = gpu_hook
-                && let Some(gpu_cap) = crate::session::with_capture_style(style.clone(), || {
-                    render(scene, camera, width, height, background)
-                })
+                && let Some(gpu_cap) =
+                    crate::session::with_capture_input(style.clone(), instances, || {
+                        render(scene, camera, width, height, background)
+                    })
             {
                 Ok((gpu_cap, "gpu"))
             } else {
@@ -640,6 +646,7 @@ fn render_contact_sheet(
                 style.clone(),
                 active_backend,
                 ctx.ui.capture,
+                None,
             )?;
             (cap, lbl, Vec::new())
         } else {
@@ -949,6 +956,7 @@ fn run_review_sheet(
                 section_style,
                 locked_backend,
                 ctx.ui.capture,
+                None,
             )?;
             (cap, lbl, Vec::new())
         } else {

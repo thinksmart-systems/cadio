@@ -344,6 +344,7 @@ fn glint_same_name_packs_are_revisioned_per_registration_and_tab() {
             normal_mips: vec![],
             mra_mips: vec![],
             base_tint: [1.; 3],
+            emission: [0.; 3],
             roughness_scale: 1.,
             metallic,
             tile_mm: 1.,
