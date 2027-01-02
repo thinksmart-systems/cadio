@@ -86,7 +86,7 @@ def timing(inputs, frames):
     """One trace, confirmed native times relative to the input window start."""
     result = dict(status="unavailable", inputs=len(inputs), records=len(frames))
     if not frames or any(not f.get("frame") or f.get("source") != "native_present" or
-                         f.get("marker", f["frame"]) != f["frame"] for f in frames):
+                         "marker" in f and f["marker"] != f["frame"] for f in frames):
         return result
     result["status"] = "fail"
     if len(inputs) != COUNT or inputs[0] < 0 or inputs[-1] >= 60*NS or any(
@@ -215,6 +215,7 @@ def summarize(run, events, rows):
     run.update(received=len(inputs), missing=run["expected"]-len(inputs),
                encoded_states=len({r["source"]["state"]["seq"] for r in relevant}))
     run["dropped"] = sum(r["dropped"] for r in relevant)
+    run["unconfirmed"] = sum(not r["dropped"] and r["present_ns"] is None for r in relevant)
     confirmed = []
     for r in relevant:
         src = r["source"]
@@ -228,8 +229,8 @@ def summarize(run, events, rows):
         confirmed.append(dict(ns=r["present_ns"]-inputs[0], seq=state["seq"]-first+1,
                               frame=r["frame"], source="native_present", pose=state["pose"]))
     run["timing"] = timing([x-inputs[0] for x in inputs], confirmed)
-    run["unconfirmed"] = len(relevant)-len(confirmed)-run["dropped"]
-    if run["unconfirmed"] or len({r["window"] for r in relevant}) > 1:
+    run["ineligible"] = len(relevant)-len(confirmed)-run["dropped"]-run["unconfirmed"]
+    if run["unconfirmed"] or run["ineligible"] or len({r["window"] for r in relevant}) > 1:
         run["timing"]["status"] = "unavailable"
 
 
@@ -460,10 +461,14 @@ def main():
             events.extend(dict(event="visible_marker", frame=n, decoded=n) for n in observed & encoded)
         rows = joined(events)
         displayed = {r["frame"] for r in rows if r["present_ns"] is not None}
+        traced = {r["frame"] for r in rows if r["frame"] in displayed
+                  and r["source"]["path"] in ("direct", "offload") and r["gpu_done_ns"] is not None
+                  and r["source"].get("state")}
         report.update(presented=len(displayed), dropped=sum(r["dropped"] for r in rows))
         if "observed_markers" in report:
             report["matched"] = sorted(displayed.intersection(report["observed_markers"]))
             report["unmatched"] = sorted(set(report["observed_markers"]) - displayed)
+            report["matched_rt"] = sorted(traced.intersection(report["matched"]))
         with (args.out/"frames.jsonl").open("w") as out:
             for frame in rows:
                 out.write(json.dumps(frame)+"\n")
@@ -483,7 +488,7 @@ def main():
             report["reason"] = "independent marker verification required"
             if args.marker_run:
                 marker = json.loads((args.marker_run/"report.json").read_text())
-                if (not marker.get("smoke") or "error" in marker or len(marker.get("matched", [])) < 2
+                if (not marker.get("smoke") or "error" in marker or len(marker.get("matched_rt", [])) < 2
                         or marker["unknown_markers"] or marker["unmatched"]
                         or any(report[k] != marker[k] for k in
                                ("case", "path", "control", "exe_sha256", "manifest_sha256", "os"))):

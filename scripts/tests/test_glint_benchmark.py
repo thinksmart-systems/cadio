@@ -87,6 +87,10 @@ class GlintBenchmark(unittest.TestCase):
         row, run = summary(dict(present, display_ns=0))
         self.assertIsNone(row["present_ns"])
         self.assertEqual((run["dropped"], run["unconfirmed"]), (1, 0))
+        enc["drawable"] = [720, 480]
+        _, run = summary(present)
+        self.assertEqual((run["unconfirmed"], run["ineligible"], run["timing"]["status"]),
+                         (0, 1, "unavailable"))
         with self.assertRaises(ValueError):
             summary(present, present)
 
