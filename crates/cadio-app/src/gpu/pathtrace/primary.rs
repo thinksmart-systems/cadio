@@ -2,7 +2,6 @@
 //! DI writes the intersection plus a proposal, temporal reads the proposal, and
 //! continuation reads the intersection and replaces the proposal with guides.
 //! No CPU transfer or separate shading pass is needed. Consume before the next trace.
-//!
 //! Each 48-byte record is indexed by the internal sample grid, top left first:
 //! - 0..20: u32 occurrence (bit 31 = back face, MAX = miss, MAX-1 = ground),
 //!   u32 local primitive, f32 ray distance and two barycentrics. Occurrence IDs
@@ -11,7 +10,7 @@
 //! - 20..32: f32 positive view depth (zero for sky), pack2x16float motion
 //!   (unjittered previous minus current, in drawable pixels, +Y down), u32
 //!   camera queries. Secondary and shadow rays are excluded.
-//! - 32..48: four pack2x16float pairs, linear diffuse RGB + linear roughness,
+//! - 32..48: four pack2x16float pairs, linear diffuse RGB + GGX alpha,
 //!   specular F0 RGB + geometric confidence. Invalid motion, transmission and
 //!   sharp mirrors have zero trust until secondary correspondences exist.
 //!

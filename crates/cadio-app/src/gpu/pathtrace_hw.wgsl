@@ -557,7 +557,7 @@ fn primary_lobes(mat: GpuMaterial, micro: MicroSurface, valid: bool) -> vec4u {
     let diffuse = micro.base_color * ((1.0 - mat.metallic) * (1.0 - mat.transmission));
     // Primary correspondence is insufficient for glass or sharp reflection.
     let trust = select(0.0, smoothstep(0.05, 0.3, micro.roughness), valid && mat.transmission <= 0.01);
-    return pack_lobes(diffuse, f0, micro.roughness, trust);
+    return pack_lobes(diffuse, f0, micro.roughness * micro.roughness, trust);
 }
 
 fn pack_surface_id(body_id: u32, material_index: u32) -> f32 {

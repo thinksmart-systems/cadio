@@ -74,10 +74,8 @@ fn closest(scene: &RtScene, origin: Vec3, dir: Vec3) -> Option<(u32, f32, f32, f
         .instances
         .iter()
         .filter_map(|inst| {
-            let p = scene.definitions[inst.definition_index]
-                .local
-                .faces
-                .last()?;
+            let def = &scene.definitions[inst.definition_index];
+            let p = def.local.faces.last()?;
             let a = p[0] + Vec3::new(inst.transform[3], 0., 0.);
             let (e, f) = (p[1] - p[0], p[2] - p[0]);
             let t = (a.z - origin.z) / dir.z;
@@ -196,7 +194,10 @@ fn primary_visibility_matches_independent_rays_and_tracks_output_motion() {
                 assert!((f32::from_bits(*a) - b).abs() < 1e-4);
             }
             assert!((depth - t * (-d.z)).abs() < 1e-4);
-            if body == 2 {
+            if body == 1 {
+                let alpha = style.material.studio_uniforms().0[3].powi(2);
+                assert!((pair(p[9])[1] - alpha).abs() < 1e-3);
+            } else if body == 2 {
                 assert_eq!(pair(p[11])[1], 0., "glass history must be rejected");
                 assert!(pair(p[8])[0] < 0.06);
             } else if body == 3 {
