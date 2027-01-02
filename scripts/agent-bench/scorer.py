@@ -877,6 +877,12 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
                 _json_value_equal(item, required_item) for item in found
             ):
                 return False
+        for dotted, allowed_values in (matcher.get("in_set_fields") or {}).items():
+            ok, found = _lookup_dotted_field(actual, dotted)
+            if not ok or not isinstance(allowed_values, list) or not any(
+                _json_value_equal(found, candidate) for candidate in allowed_values
+            ):
+                return False
         return True
 
     for action in task.get("reference_actions") or []:
@@ -945,13 +951,18 @@ def _refusal_checks(task: dict, observed: dict) -> dict[str, bool | None]:
         elif all(map(measured, states)):
             preserved = True
     refused = None
+    msg_needles = task["oracle"].get("expected_refusal_message_contains")
+    if isinstance(msg_needles, str):
+        msg_needles = [msg_needles]
     if any(e.get("ok") is True for e in requests):
         refused = False
     elif all(e.get("ok") is False and matches_request(task, e["tool"], e["args"]) for e in requests):
         for event in requests:
             kind = event["error"].get("kind")
+            msg = str(event["error"].get("message") or "").lower()
             refusal = dict(tool=event["tool"], args=event["args"], kind=kind)
-            if kind in task["oracle"]["expected_refusal_kinds"] and refusal in observed.get("refusals", []):
+            msg_ok = (not msg_needles) or all(str(n).lower() in msg for n in msg_needles)
+            if kind in task["oracle"]["expected_refusal_kinds"] and msg_ok and refusal in observed.get("refusals", []):
                 refused = True
                 break
     return {"stock_preserved": preserved, "refused": refused}

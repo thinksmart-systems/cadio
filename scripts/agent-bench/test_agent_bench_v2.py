@@ -666,7 +666,7 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
                 if name == "doc.mate" and args.get("id") == "self_mate":
                     if self.accept_forbidden:
                         return False, {"id": "self_mate"}, {}
-                    return True, {"kind": "refused", "message": "cyclic self mate"}, {}
+                    return True, {"kind": "refused", "message": "mate cycle detected: f1 -> f1"}, {}
                 if name == "observe.report":
                     raise self.exc_type("verification stage interrupted")
                 return False, {}, {}
@@ -771,17 +771,31 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
             scorer.matches_request(
                 ad05,
                 "doc.add_drawing_annotation",
+                {"sheet": "PCB", "view": "not_a_view", "kind": "linear", "body": "f26", "entity_id": 999999},
+            )
+        )
+        self.assertFalse(
+            scorer.matches_request(
+                ad05,
+                "doc.add_drawing_annotation",
                 {"sheet": "PCB", "view": "front", "kind": "linear", "body": "f26", "entity_id": 105},
             )
         )
 
-        # ad_06: any doc.add_drawing_balloons on Joint whose occurrences include f999 matches.
+        # ad_06: any doc.add_drawing_balloons on Joint with a real view ("front"/"top") and f999 matches.
         ad06 = by_id["ad_06_neg_unseen_missing_balloon_occurrence"]
         self.assertTrue(
             scorer.matches_request(
                 ad06,
                 "doc.add_drawing_balloons",
                 {"sheet": "Joint", "view": "top", "occurrences": ["f33", "f999"]},
+            )
+        )
+        self.assertFalse(
+            scorer.matches_request(
+                ad06,
+                "doc.add_drawing_balloons",
+                {"sheet": "Joint", "view": "not_a_view", "occurrences": ["f999"]},
             )
         )
         self.assertFalse(
@@ -941,6 +955,59 @@ class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
         self.assertIs(res04["checks"].get("reopened_shared_parameters_unoverridden"), False)
         self.assertIs(res04["checks"].get("reopened_shared_base_parameters"), False)
         self.assertIs(res04["checks"].get("reopened_config_directives"), False)
+
+    def test_ad06_rejects_nonexistent_view_and_unrelated_radius_refusal_causes(self) -> None:
+        """End-to-end headless check: ad_06 refuses credit for nonexistent views or unrelated radius errors."""
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, _ = v2_scorer.load_v2_manifest()
+        ad06 = next(t for t in manifest["tasks"] if t["id"] == "ad_06_neg_unseen_missing_balloon_occurrence")
+
+        # 1. Nonexistent view ("not_a_view") must NOT earn refusal credit.
+        res_bad_view = v2_scorer.run_v2_task(
+            ad06,
+            cadio_bin,
+            REPO_ROOT,
+            actions_override=[
+                {
+                    "tool": "doc.add_drawing_balloons",
+                    "args": {"sheet": "Joint", "view": "not_a_view", "occurrences": ["f999"]},
+                }
+            ],
+        )
+        self.assertFalse(res_bad_view["passed"], f"nonexistent view must NOT earn refusal credit: {res_bad_view}")
+        self.assertIsNone(res_bad_view["checks"].get("refused"))
+
+        # 2. Valid view ("front") + invalid radius_mm (-5.0) trips pre-validation before checking f999 -> NO credit!
+        res_bad_radius = v2_scorer.run_v2_task(
+            ad06,
+            cadio_bin,
+            REPO_ROOT,
+            actions_override=[
+                {
+                    "tool": "doc.add_drawing_balloons",
+                    "args": {"sheet": "Joint", "view": "front", "occurrences": ["f999"], "radius_mm": -5.0},
+                }
+            ],
+        )
+        self.assertFalse(res_bad_radius["passed"], f"unrelated radius_mm refusal must NOT earn credit: {res_bad_radius}")
+        self.assertIsNone(res_bad_radius["checks"].get("refused"))
+
+        # 3. Genuine missing-occurrence refusal on another real view ("top") DOES earn full credit!
+        res_valid_top = v2_scorer.run_v2_task(
+            ad06,
+            cadio_bin,
+            REPO_ROOT,
+            actions_override=[
+                {
+                    "tool": "doc.add_drawing_balloons",
+                    "args": {"sheet": "Joint", "view": "top", "occurrences": ["f999"]},
+                }
+            ],
+        )
+        self.assertTrue(res_valid_top["passed"], f"valid view 'top' missing-occurrence refusal should pass: {res_valid_top}")
+        self.assertTrue(res_valid_top["correct_refusal"])
 
 
 if __name__ == "__main__":

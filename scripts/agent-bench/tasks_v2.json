@@ -1900,7 +1900,10 @@
           "nonempty_string_fields": [
             "id"
           ]
-        }
+        },
+        "expected_refusal_message_contains": [
+          "mate cycle"
+        ]
       }
     },
     {
@@ -2205,7 +2208,10 @@
           "finite_number_fields": [
             "value"
           ]
-        }
+        },
+        "expected_refusal_message_contains": [
+          "nonexistent_slide"
+        ]
       }
     },
     {
@@ -5943,7 +5949,10 @@
         "require_zero_clashes": true,
         "require_zero_floating_bodies": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "expected_refusal_message_contains": [
+          "NonExistentSKU"
+        ]
       }
     },
     {
@@ -6055,7 +6064,10 @@
         "require_zero_clashes": true,
         "require_zero_floating_bodies": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "expected_refusal_message_contains": [
+          "wall"
+        ]
       }
     },
     {
@@ -7763,10 +7775,16 @@
             "body": "f26",
             "entity_id": 999999
           },
-          "nonempty_string_fields": [
-            "view"
-          ]
-        }
+          "in_set_fields": {
+            "view": [
+              "front",
+              "top"
+            ]
+          }
+        },
+        "expected_refusal_message_contains": [
+          "999999"
+        ]
       }
     },
     {
@@ -8103,13 +8121,19 @@
           "exact_fields": {
             "sheet": "Joint"
           },
-          "nonempty_string_fields": [
-            "view"
-          ],
+          "in_set_fields": {
+            "view": [
+              "front",
+              "top"
+            ]
+          },
           "list_contains_fields": {
             "occurrences": "f999"
           }
-        }
+        },
+        "expected_refusal_message_contains": [
+          "f999"
+        ]
       }
     }
   ],
