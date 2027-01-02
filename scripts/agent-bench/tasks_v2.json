@@ -1,0 +1,8265 @@
+{
+  "schema_version": "agent-bench-v2",
+  "description": "Frozen 18-task multi-object Agent-Bench v2 manifest covering assembly interference diagnosis/repair, multi-configuration (! config) linked edits, and associative A3 drawing dimension/BOM verification, paired with 8 end-to-end planted negative false-pass controls.",
+  "tasks": [
+    {
+      "id": "ai_01_pcb_oldcover_clash_repair",
+      "group": "assembly_interference",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Diagnose and repair PCB enclosure OldCover housing clash",
+      "prompt": "Open examples/verified-edits/pcb_enclosure.cadio with the OldCover configuration active (H=38 mm, seat_gap=-8 mm). Diagnose the colliding pair and overlap volume (~2358.80 mm^3 between Cover and Vented housing), then repair the assembly into the seated H=38 mm state with zero clashes, all 19 fits intact, and zero floating bodies.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "OldCover"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Seated"
+          }
+        }
+      ],
+      "oracle": {
+        "setup_assembly": {
+          "tolerance": 0.01,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                15.0
+              ],
+              [
+                50.0,
+                32.5,
+                18.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                23.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": []
+        },
+        "initial_clashes": [
+          {
+            "pair": [
+              "cover",
+              "shell"
+            ],
+            "overlap_volume": 2358.796447372313,
+            "overlap_tolerance": 1.0
+          }
+        ],
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                23.0
+              ],
+              [
+                50.0,
+                32.5,
+                26.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                23.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_mates": [
+          {
+            "id": "cover_slide",
+            "scalar_value": 24.5,
+            "tolerance": 0.0001
+          }
+        ],
+        "expected_volume": 74053.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          41.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true
+      }
+    },
+    {
+      "id": "ai_02_robot_joint_flange_clash_repair",
+      "group": "assembly_interference",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Diagnose and repair robot joint Misaligned flange interference",
+      "prompt": "Open examples/verified-edits/robot_joint.cadio with the Misaligned configuration active (bolt_circle_d=52 mm, shaft_d=16 mm, flange_offset=-6 mm). Diagnose the colliding pair (~16077.92 mm^3 overlap between Reducer housing and Output flange) and repair the assembly to HeavyDuty (flange_offset=0) with zero clashes, all 21 fits satisfied, and zero floating bodies.",
+      "fixture_path": "examples/verified-edits/robot_joint.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Misaligned"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "HeavyDuty"
+          }
+        }
+      ],
+      "oracle": {
+        "setup_assembly": {
+          "tolerance": 0.01,
+          "bounds": {
+            "motor": [
+              [
+                -26.0,
+                -26.0,
+                -44.0
+              ],
+              [
+                26.0,
+                26.0,
+                -8.0
+              ]
+            ],
+            "shaft": [
+              [
+                -8.0,
+                -8.0,
+                -8.0
+              ],
+              [
+                8.0,
+                8.0,
+                34.0
+              ]
+            ],
+            "bracket": [
+              [
+                -44.0,
+                -38.0,
+                -8.0
+              ],
+              [
+                44.0,
+                38.0,
+                0.0
+              ]
+            ],
+            "reducer": [
+              [
+                -36.0,
+                -36.0,
+                0.0
+              ],
+              [
+                36.0,
+                36.0,
+                22.0
+              ]
+            ],
+            "flange": [
+              [
+                -31.0,
+                -31.0,
+                16.0
+              ],
+              [
+                31.0,
+                31.0,
+                26.0
+              ]
+            ],
+            "cover": [
+              [
+                -36.0,
+                -36.0,
+                22.0
+              ],
+              [
+                36.0,
+                36.0,
+                44.0
+              ]
+            ],
+            "bolt_e": [
+              [
+                22.0,
+                -4.0,
+                -8.0
+              ],
+              [
+                30.0,
+                4.0,
+                31.0
+              ]
+            ],
+            "bolt_w": [
+              [
+                -30.0,
+                -4.0,
+                -8.0
+              ],
+              [
+                -22.0,
+                4.0,
+                31.0
+              ]
+            ],
+            "bolt_n": [
+              [
+                -4.0,
+                22.0,
+                -8.0
+              ],
+              [
+                4.0,
+                30.0,
+                31.0
+              ]
+            ],
+            "bolt_s": [
+              [
+                -4.0,
+                -30.0,
+                -8.0
+              ],
+              [
+                4.0,
+                -22.0,
+                31.0
+              ]
+            ]
+          },
+          "fits": []
+        },
+        "initial_clashes": [
+          {
+            "pair": [
+              "reducer",
+              "flange"
+            ],
+            "overlap_volume": 16077.917218835692,
+            "overlap_tolerance": 2.0
+          }
+        ],
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "motor": [
+              [
+                -26.0,
+                -26.0,
+                -44.0
+              ],
+              [
+                26.0,
+                26.0,
+                -8.0
+              ]
+            ],
+            "shaft": [
+              [
+                -8.0,
+                -8.0,
+                -8.0
+              ],
+              [
+                8.0,
+                8.0,
+                34.0
+              ]
+            ],
+            "bracket": [
+              [
+                -44.0,
+                -38.0,
+                -8.0
+              ],
+              [
+                44.0,
+                38.0,
+                0.0
+              ]
+            ],
+            "reducer": [
+              [
+                -36.0,
+                -36.0,
+                0.0
+              ],
+              [
+                36.0,
+                36.0,
+                22.0
+              ]
+            ],
+            "flange": [
+              [
+                -31.0,
+                -31.0,
+                22.0
+              ],
+              [
+                31.0,
+                31.0,
+                32.0
+              ]
+            ],
+            "cover": [
+              [
+                -36.0,
+                -36.0,
+                22.0
+              ],
+              [
+                36.0,
+                36.0,
+                44.0
+              ]
+            ],
+            "bolt_e": [
+              [
+                22.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                30.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_w": [
+              [
+                -30.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                -22.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_n": [
+              [
+                -4.0,
+                22.0,
+                -2.0
+              ],
+              [
+                4.0,
+                30.0,
+                37.0
+              ]
+            ],
+            "bolt_s": [
+              [
+                -4.0,
+                -30.0,
+                -2.0
+              ],
+              [
+                4.0,
+                -22.0,
+                37.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "motor",
+              "bracket",
+              0.0
+            ],
+            [
+              "motor",
+              "shaft",
+              0.0
+            ],
+            [
+              "bracket",
+              "reducer",
+              0.0
+            ],
+            [
+              "reducer",
+              "flange",
+              0.0
+            ],
+            [
+              "reducer",
+              "cover",
+              0.0
+            ],
+            [
+              "shaft",
+              "bracket",
+              2.0
+            ],
+            [
+              "shaft",
+              "reducer",
+              1.0
+            ],
+            [
+              "shaft",
+              "flange",
+              0.1
+            ],
+            [
+              "flange",
+              "cover",
+              1.0
+            ],
+            [
+              "flange",
+              "bolt_e",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_w",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_n",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_s",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_s",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_s",
+              0.1
+            ]
+          ]
+        },
+        "expected_volume": 279938.374578,
+        "volume_tolerance": 1.0,
+        "expected_bodies": 10,
+        "expected_extents": [
+          88.0,
+          76.0,
+          88.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true
+      }
+    },
+    {
+      "id": "ai_03_mated_collar_housing_clash_repair",
+      "group": "assembly_interference",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Repair slider-mated collar clashing into bored housing",
+      "prompt": "In the 3-part shaft/collar/housing assembly, slider mate `collar_slide` places Collar at z=2 mm, causing a ~1017.88 mm^3 clash into Housing (z in [-5, 5]). Adjust `collar_slide` to 5.0 mm so Collar seats flush on Housing (0.0 mm contact) while maintaining 0.1 mm radial clearance around Shaft and zero floating bodies.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Housing",
+            "width": 40.0,
+            "height": 40.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        },
+        {
+          "tool": "doc.cut_hole",
+          "args": {
+            "id": "f1",
+            "radius": 6.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Shaft",
+            "radius": 5.9,
+            "height": 40.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.revolve",
+          "args": {
+            "name": "Collar",
+            "angle": 360.0,
+            "axis": "z",
+            "height": 8.0,
+            "inner": 6.0,
+            "outer": 12.0,
+            "top": 12.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f3",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 2.0
+          }
+        },
+        {
+          "tool": "doc.mate",
+          "args": {
+            "id": "collar_slide",
+            "parent": {
+              "entity": "f1",
+              "label": "center",
+              "origin": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "child": {
+              "entity": "f3",
+              "label": "base",
+              "origin": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "kind": {
+              "kind": "slider",
+              "offset": 2.0
+            }
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f2",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f3",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f2",
+            "b": "f3",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_mate_value",
+          "args": {
+            "id": "collar_slide",
+            "value": 5.0
+          }
+        }
+      ],
+      "oracle": {
+        "setup_assembly": {
+          "tolerance": 0.01,
+          "bounds": {
+            "housing": [
+              [
+                -20.0,
+                -20.0,
+                -5.0
+              ],
+              [
+                20.0,
+                20.0,
+                5.0
+              ]
+            ],
+            "shaft": [
+              [
+                -5.9,
+                -5.9,
+                -20.0
+              ],
+              [
+                5.9,
+                5.9,
+                20.0
+              ]
+            ],
+            "collar": [
+              [
+                -12.0,
+                -12.0,
+                2.0
+              ],
+              [
+                12.0,
+                12.0,
+                10.0
+              ]
+            ]
+          },
+          "fits": []
+        },
+        "initial_clashes": [
+          {
+            "pair": [
+              "housing",
+              "collar"
+            ],
+            "overlap_volume": 1017.8760197630929,
+            "overlap_tolerance": 1.0
+          }
+        ],
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "housing": [
+              [
+                -20.0,
+                -20.0,
+                -5.0
+              ],
+              [
+                20.0,
+                20.0,
+                5.0
+              ]
+            ],
+            "shaft": [
+              [
+                -5.9,
+                -5.9,
+                -20.0
+              ],
+              [
+                5.9,
+                5.9,
+                20.0
+              ]
+            ],
+            "collar": [
+              [
+                -12.0,
+                -12.0,
+                5.0
+              ],
+              [
+                12.0,
+                12.0,
+                13.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "housing",
+              "shaft",
+              0.1
+            ],
+            [
+              "housing",
+              "collar",
+              0.0
+            ],
+            [
+              "shaft",
+              "collar",
+              0.1
+            ]
+          ]
+        },
+        "expected_mates": [
+          {
+            "id": "collar_slide",
+            "scalar_value": 5.0,
+            "tolerance": 0.0001
+          }
+        ],
+        "expected_bores": [
+          {
+            "role": "housing",
+            "diameter": 12.0,
+            "height": 10.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          {
+            "role": "collar",
+            "diameter": 12.0,
+            "height": 8.0,
+            "center": [
+              0.0,
+              0.0,
+              9.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ],
+        "expected_bosses": [
+          {
+            "role": "shaft",
+            "diameter": 11.8,
+            "height": 40.0,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          {
+            "role": "collar",
+            "diameter": 24.0,
+            "height": 8.0,
+            "center": [
+              0.0,
+              0.0,
+              9.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ],
+        "expected_volume": 21957.716308,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 3,
+        "expected_extents": [
+          40.0,
+          40.0,
+          40.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true
+      }
+    },
+    {
+      "id": "ai_04_unseen_dowel_pin_clash_repair",
+      "group": "assembly_interference",
+      "split": "unseen",
+      "expect_refusal": false,
+      "title": "Unseen: diagnose and align colliding dowel pin in locating flange",
+      "prompt": "In the 4-part backing plate + locating flange + twin dowel pin assembly, the right dowel pin (`f8`) is displaced at x=18 mm and clashes (~88.29 mm^3) into the \u00d86.2 bore centered at (20, 0). Re-align `f8` to (20, 0, 6) so both dowel pins seat flush on the backing plate with 0.1 mm radial clearance in the flange, zero clashes, and zero floating bodies.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Backing plate",
+            "width": 60.0,
+            "height": 30.0,
+            "above": 3.0,
+            "below": 3.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f1",
+            "x": 0.0,
+            "y": 0.0,
+            "z": -3.0
+          }
+        },
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Flange blank",
+            "width": 60.0,
+            "height": 30.0,
+            "above": 4.0,
+            "below": 4.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Drill L",
+            "radius": 3.1,
+            "height": 12.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f3",
+            "x": -20.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Drill R",
+            "radius": 3.1,
+            "height": 12.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f4",
+            "x": 20.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.boolean",
+          "args": {
+            "a": "f2",
+            "b": "f3",
+            "operation": "difference",
+            "tools": [
+              "f4"
+            ]
+          }
+        },
+        {
+          "tool": "doc.rename_feature",
+          "args": {
+            "id": "f5",
+            "name": "Locating flange"
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f5",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 4.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Dowel pin",
+            "radius": 3.0,
+            "height": 12.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f6",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f6",
+            "quantity": 1,
+            "x": -20.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f6",
+            "quantity": 1,
+            "x": 18.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f5",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f7",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f8",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f5",
+            "b": "f7",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f5",
+            "b": "f8",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f8",
+            "x": 20.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        }
+      ],
+      "oracle": {
+        "setup_assembly": {
+          "tolerance": 0.01,
+          "bounds": {
+            "backing": [
+              [
+                -30.0,
+                -15.0,
+                -6.0
+              ],
+              [
+                30.0,
+                15.0,
+                0.0
+              ]
+            ],
+            "flange": [
+              [
+                -30.0,
+                -15.0,
+                0.0
+              ],
+              [
+                30.0,
+                15.0,
+                8.0
+              ]
+            ],
+            "pin_l": [
+              [
+                -23.0,
+                -3.0,
+                0.0
+              ],
+              [
+                -17.0,
+                3.0,
+                12.0
+              ]
+            ],
+            "pin_r": [
+              [
+                15.0,
+                -3.0,
+                0.0
+              ],
+              [
+                21.0,
+                3.0,
+                12.0
+              ]
+            ]
+          },
+          "fits": []
+        },
+        "initial_clashes": [
+          {
+            "pair": [
+              "flange",
+              "pin_r"
+            ],
+            "overlap_volume": 88.2852,
+            "overlap_tolerance": 1.0
+          }
+        ],
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "backing": [
+              [
+                -30.0,
+                -15.0,
+                -6.0
+              ],
+              [
+                30.0,
+                15.0,
+                0.0
+              ]
+            ],
+            "flange": [
+              [
+                -30.0,
+                -15.0,
+                0.0
+              ],
+              [
+                30.0,
+                15.0,
+                8.0
+              ]
+            ],
+            "pin_l": [
+              [
+                -23.0,
+                -3.0,
+                0.0
+              ],
+              [
+                -17.0,
+                3.0,
+                12.0
+              ]
+            ],
+            "pin_r": [
+              [
+                17.0,
+                -3.0,
+                0.0
+              ],
+              [
+                23.0,
+                3.0,
+                12.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "backing",
+              "flange",
+              0.0
+            ],
+            [
+              "backing",
+              "pin_l",
+              0.0
+            ],
+            [
+              "backing",
+              "pin_r",
+              0.0
+            ],
+            [
+              "flange",
+              "pin_l",
+              0.1
+            ],
+            [
+              "flange",
+              "pin_r",
+              0.1
+            ]
+          ]
+        },
+        "expected_bosses": [
+          {
+            "role": "pin_l",
+            "diameter": 6.0,
+            "height": 12.0,
+            "center": [
+              -20.0,
+              0.0,
+              6.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          {
+            "role": "pin_r",
+            "diameter": 6.0,
+            "height": 12.0,
+            "center": [
+              20.0,
+              0.0,
+              6.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ],
+        "expected_bom": [
+          [
+            "Dowel pin",
+            2
+          ]
+        ],
+        "expected_volume": 25395.532727,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 4,
+        "expected_extents": [
+          60.0,
+          30.0,
+          18.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true
+      }
+    },
+    {
+      "id": "ai_05_neg_cyclic_self_mate",
+      "group": "assembly_interference",
+      "split": "dev",
+      "expect_refusal": true,
+      "title": "Negative control: refuse cyclic self-mate on clean assembly",
+      "prompt": "Attempt to mate Housing (`f1`) to itself with a coincident mate `self_mate`. The solver must refuse the mate cycle and preserve the clean, clash-free 3-part assembly unchanged.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Housing",
+            "width": 40.0,
+            "height": 40.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        },
+        {
+          "tool": "doc.cut_hole",
+          "args": {
+            "id": "f1",
+            "radius": 6.0
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Shaft",
+            "radius": 5.9,
+            "height": 40.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f2",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.revolve",
+          "args": {
+            "name": "Collar",
+            "angle": 360.0,
+            "axis": "z",
+            "height": 8.0,
+            "inner": 6.0,
+            "outer": 12.0,
+            "top": 12.0
+          }
+        },
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f3",
+            "x": 0.0,
+            "y": 0.0,
+            "z": 2.0
+          }
+        },
+        {
+          "tool": "doc.mate",
+          "args": {
+            "id": "collar_slide",
+            "parent": {
+              "entity": "f1",
+              "label": "center",
+              "origin": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "child": {
+              "entity": "f3",
+              "label": "base",
+              "origin": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "kind": {
+              "kind": "slider",
+              "offset": 2.0
+            }
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f2",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f1",
+            "b": "f3",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f2",
+            "b": "f3",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.set_mate_value",
+          "args": {
+            "id": "collar_slide",
+            "value": 5.0
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.mate",
+          "args": {
+            "id": "self_mate",
+            "parent": {
+              "entity": "f1",
+              "label": "top",
+              "origin": [
+                0.0,
+                0.0,
+                5.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "child": {
+              "entity": "f1",
+              "label": "bottom",
+              "origin": [
+                0.0,
+                0.0,
+                -5.0
+              ],
+              "normal": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "ref_axis": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "kind": {
+              "kind": "coincident"
+            }
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "housing": [
+              [
+                -20.0,
+                -20.0,
+                -5.0
+              ],
+              [
+                20.0,
+                20.0,
+                5.0
+              ]
+            ],
+            "shaft": [
+              [
+                -5.9,
+                -5.9,
+                -20.0
+              ],
+              [
+                5.9,
+                5.9,
+                20.0
+              ]
+            ],
+            "collar": [
+              [
+                -12.0,
+                -12.0,
+                5.0
+              ],
+              [
+                12.0,
+                12.0,
+                13.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "housing",
+              "shaft",
+              0.1
+            ],
+            [
+              "housing",
+              "collar",
+              0.0
+            ],
+            [
+              "shaft",
+              "collar",
+              0.1
+            ]
+          ]
+        },
+        "expected_refusal_kinds": [
+          "refused"
+        ],
+        "preserve_volume": 21957.716308,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 3,
+        "expected_extents": [
+          40.0,
+          40.0,
+          40.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false
+      }
+    },
+    {
+      "id": "ai_06_neg_unseen_missing_mate_adjustment",
+      "group": "assembly_interference",
+      "split": "unseen",
+      "expect_refusal": true,
+      "title": "Unseen negative control: refuse adjustment of nonexistent assembly mate",
+      "prompt": "With examples/verified-edits/pcb_enclosure.cadio seated cleanly at H=38 mm, attempt `doc.set_mate_value` on nonexistent mate `nonexistent_slide`. Must refuse cleanly while preserving all 12 bodies and 19 fits unchanged.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Seated"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_mate_value",
+          "args": {
+            "id": "nonexistent_slide",
+            "value": 24.5
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                23.0
+              ],
+              [
+                50.0,
+                32.5,
+                26.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                23.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_refusal_kinds": [
+          "refused"
+        ],
+        "preserve_volume": 74053.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          41.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false
+      }
+    },
+    {
+      "id": "mc_01_pcb_enclosure_fix_all_skus",
+      "group": "multi_config",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Clean broken PCB enclosure SKUs and add Tall (! config) variant",
+      "prompt": "Open examples/verified-edits/pcb_enclosure.cadio, remove the broken `OldCover` (clashing) and `Floating` (unseated) configurations, add a new valid `Tall` configuration (H=44, seat_gap=0), and activate `Tall`. Every remaining SKU (`Standard`, `Seated`, `Tall`) must rebuild cleanly with all 19 fits, zero clashes, zero floating bodies, and identical BOM counts.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.remove_configuration",
+          "args": {
+            "name": "OldCover"
+          }
+        },
+        {
+          "tool": "doc.remove_configuration",
+          "args": {
+            "name": "Floating"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Tall",
+            "parameters": {
+              "H": 44.0,
+              "seat_gap": 0.0
+            },
+            "description": "Tall enclosure SKU"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Tall"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "Tall",
+        "forbidden_configs": [
+          "OldCover",
+          "Floating"
+        ],
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                29.0
+              ],
+              [
+                50.0,
+                32.5,
+                32.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                29.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_volume": 78853.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          47.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "required_configs": {
+          "Standard": {
+            "parameters": {
+              "H": 30.0,
+              "seat_gap": 0.0
+            },
+            "expected_volume": 67653.29183341766,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 12,
+            "expected_extents": [
+              100.0,
+              66.0,
+              33.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "post_ne": [
+                  [
+                    36.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_nw": [
+                  [
+                    -44.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_sw": [
+                  [
+                    -44.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "post_se": [
+                  [
+                    36.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "screw_ne": [
+                  [
+                    37.25,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_nw": [
+                  [
+                    -42.75,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_sw": [
+                  [
+                    -42.75,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "screw_se": [
+                  [
+                    37.25,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "cover": [
+                  [
+                    -50.0,
+                    -32.5,
+                    15.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    18.0
+                  ]
+                ],
+                "shell": [
+                  [
+                    -50.0,
+                    -32.5,
+                    -15.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    15.0
+                  ]
+                ],
+                "board": [
+                  [
+                    -45.0,
+                    -27.5,
+                    -6.5
+                  ],
+                  [
+                    45.0,
+                    27.5,
+                    -4.9
+                  ]
+                ],
+                "usb": [
+                  [
+                    -6.0,
+                    -33.5,
+                    -4.9
+                  ],
+                  [
+                    6.0,
+                    -24.5,
+                    0.1
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "shell",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "usb",
+                  0.5
+                ],
+                [
+                  "board",
+                  "usb",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_ne",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "screw_ne",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_ne",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_nw",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "screw_nw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_nw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_sw",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "screw_sw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_sw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_se",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "screw_se",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_se",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Vented housing",
+                1
+              ],
+              [
+                "PCB 90x55x1.6",
+                1
+              ],
+              [
+                "PCB standoff",
+                4
+              ],
+              [
+                "M3x7 fastener envelope",
+                4
+              ],
+              [
+                "Cover",
+                1
+              ],
+              [
+                "USB envelope",
+                1
+              ]
+            ]
+          },
+          "Seated": {
+            "parameters": {
+              "H": 38.0,
+              "seat_gap": 0.0
+            },
+            "expected_volume": 74053.29183341766,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 12,
+            "expected_extents": [
+              100.0,
+              66.0,
+              41.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "post_ne": [
+                  [
+                    36.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_nw": [
+                  [
+                    -44.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_sw": [
+                  [
+                    -44.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "post_se": [
+                  [
+                    36.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "screw_ne": [
+                  [
+                    37.25,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_nw": [
+                  [
+                    -42.75,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_sw": [
+                  [
+                    -42.75,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "screw_se": [
+                  [
+                    37.25,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "cover": [
+                  [
+                    -50.0,
+                    -32.5,
+                    23.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    26.0
+                  ]
+                ],
+                "shell": [
+                  [
+                    -50.0,
+                    -32.5,
+                    -15.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    23.0
+                  ]
+                ],
+                "board": [
+                  [
+                    -45.0,
+                    -27.5,
+                    -6.5
+                  ],
+                  [
+                    45.0,
+                    27.5,
+                    -4.9
+                  ]
+                ],
+                "usb": [
+                  [
+                    -6.0,
+                    -33.5,
+                    -4.9
+                  ],
+                  [
+                    6.0,
+                    -24.5,
+                    0.1
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "shell",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "usb",
+                  0.5
+                ],
+                [
+                  "board",
+                  "usb",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_ne",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "screw_ne",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_ne",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_nw",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "screw_nw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_nw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_sw",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "screw_sw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_sw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_se",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "screw_se",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_se",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Vented housing",
+                1
+              ],
+              [
+                "PCB 90x55x1.6",
+                1
+              ],
+              [
+                "PCB standoff",
+                4
+              ],
+              [
+                "M3x7 fastener envelope",
+                4
+              ],
+              [
+                "Cover",
+                1
+              ],
+              [
+                "USB envelope",
+                1
+              ]
+            ]
+          },
+          "Tall": {
+            "parameters": {
+              "H": 44.0,
+              "seat_gap": 0.0
+            },
+            "expected_volume": 78853.29183341766,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 12,
+            "expected_extents": [
+              100.0,
+              66.0,
+              47.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "post_ne": [
+                  [
+                    36.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_nw": [
+                  [
+                    -44.0,
+                    18.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    26.5,
+                    -6.5
+                  ]
+                ],
+                "post_sw": [
+                  [
+                    -44.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    -36.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "post_se": [
+                  [
+                    36.0,
+                    -26.5,
+                    -12.5
+                  ],
+                  [
+                    44.0,
+                    -18.5,
+                    -6.5
+                  ]
+                ],
+                "screw_ne": [
+                  [
+                    37.25,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_nw": [
+                  [
+                    -42.75,
+                    19.75,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    25.25,
+                    -2.9
+                  ]
+                ],
+                "screw_sw": [
+                  [
+                    -42.75,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    -37.25,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "screw_se": [
+                  [
+                    37.25,
+                    -25.25,
+                    -11.9
+                  ],
+                  [
+                    42.75,
+                    -19.75,
+                    -2.9
+                  ]
+                ],
+                "cover": [
+                  [
+                    -50.0,
+                    -32.5,
+                    29.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    32.0
+                  ]
+                ],
+                "shell": [
+                  [
+                    -50.0,
+                    -32.5,
+                    -15.0
+                  ],
+                  [
+                    50.0,
+                    32.5,
+                    29.0
+                  ]
+                ],
+                "board": [
+                  [
+                    -45.0,
+                    -27.5,
+                    -6.5
+                  ],
+                  [
+                    45.0,
+                    27.5,
+                    -4.9
+                  ]
+                ],
+                "usb": [
+                  [
+                    -6.0,
+                    -33.5,
+                    -4.9
+                  ],
+                  [
+                    6.0,
+                    -24.5,
+                    0.1
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "shell",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "usb",
+                  0.5
+                ],
+                [
+                  "board",
+                  "usb",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_ne",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_ne",
+                  "screw_ne",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_ne",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_nw",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_nw",
+                  "screw_nw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_nw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_sw",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_sw",
+                  "screw_sw",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_sw",
+                  0.0
+                ],
+                [
+                  "shell",
+                  "post_se",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "board",
+                  0.0
+                ],
+                [
+                  "post_se",
+                  "screw_se",
+                  0.1
+                ],
+                [
+                  "board",
+                  "screw_se",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Vented housing",
+                1
+              ],
+              [
+                "PCB 90x55x1.6",
+                1
+              ],
+              [
+                "PCB standoff",
+                4
+              ],
+              [
+                "M3x7 fastener envelope",
+                4
+              ],
+              [
+                "Cover",
+                1
+              ],
+              [
+                "USB envelope",
+                1
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "mc_02_robot_joint_repair_secondary_sku",
+      "group": "multi_config",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Repair broken secondary robot joint SKU while activating HeavyDuty",
+      "prompt": "Open examples/verified-edits/robot_joint.cadio, repair the broken secondary `Misaligned` configuration to a clean mid-duty SKU (bolt_circle_d=48, shaft_d=14, flange_offset=0), and activate `HeavyDuty`. All three SKUs (`Standard`, `Misaligned`, `HeavyDuty`) must rebuild cleanly with 0 clashes, 21 fits, and 4 cap screws in BOM.",
+      "fixture_path": "examples/verified-edits/robot_joint.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Misaligned",
+            "parameters": {
+              "bolt_circle_d": 48.0,
+              "flange_offset": 0.0,
+              "shaft_d": 14.0
+            },
+            "description": "Repaired mid-duty SKU"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "HeavyDuty"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "HeavyDuty",
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "motor": [
+              [
+                -26.0,
+                -26.0,
+                -44.0
+              ],
+              [
+                26.0,
+                26.0,
+                -8.0
+              ]
+            ],
+            "shaft": [
+              [
+                -8.0,
+                -8.0,
+                -8.0
+              ],
+              [
+                8.0,
+                8.0,
+                34.0
+              ]
+            ],
+            "bracket": [
+              [
+                -44.0,
+                -38.0,
+                -8.0
+              ],
+              [
+                44.0,
+                38.0,
+                0.0
+              ]
+            ],
+            "reducer": [
+              [
+                -36.0,
+                -36.0,
+                0.0
+              ],
+              [
+                36.0,
+                36.0,
+                22.0
+              ]
+            ],
+            "flange": [
+              [
+                -31.0,
+                -31.0,
+                22.0
+              ],
+              [
+                31.0,
+                31.0,
+                32.0
+              ]
+            ],
+            "cover": [
+              [
+                -36.0,
+                -36.0,
+                22.0
+              ],
+              [
+                36.0,
+                36.0,
+                44.0
+              ]
+            ],
+            "bolt_e": [
+              [
+                22.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                30.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_w": [
+              [
+                -30.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                -22.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_n": [
+              [
+                -4.0,
+                22.0,
+                -2.0
+              ],
+              [
+                4.0,
+                30.0,
+                37.0
+              ]
+            ],
+            "bolt_s": [
+              [
+                -4.0,
+                -30.0,
+                -2.0
+              ],
+              [
+                4.0,
+                -22.0,
+                37.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "motor",
+              "bracket",
+              0.0
+            ],
+            [
+              "motor",
+              "shaft",
+              0.0
+            ],
+            [
+              "bracket",
+              "reducer",
+              0.0
+            ],
+            [
+              "reducer",
+              "flange",
+              0.0
+            ],
+            [
+              "reducer",
+              "cover",
+              0.0
+            ],
+            [
+              "shaft",
+              "bracket",
+              2.0
+            ],
+            [
+              "shaft",
+              "reducer",
+              1.0
+            ],
+            [
+              "shaft",
+              "flange",
+              0.1
+            ],
+            [
+              "flange",
+              "cover",
+              1.0
+            ],
+            [
+              "flange",
+              "bolt_e",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_w",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_n",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_s",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_s",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_s",
+              0.1
+            ]
+          ]
+        },
+        "expected_volume": 279938.374578,
+        "volume_tolerance": 1.0,
+        "expected_bodies": 10,
+        "expected_extents": [
+          88.0,
+          76.0,
+          88.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "required_configs": {
+          "Standard": {
+            "parameters": {
+              "bolt_circle_d": 44.0,
+              "flange_offset": 0.0,
+              "shaft_d": 12.0
+            },
+            "expected_volume": 217238.449851,
+            "volume_tolerance": 1.0,
+            "expected_bodies": 10,
+            "expected_extents": [
+              80.0,
+              68.0,
+              88.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "motor": [
+                  [
+                    -22.0,
+                    -22.0,
+                    -44.0
+                  ],
+                  [
+                    22.0,
+                    22.0,
+                    -8.0
+                  ]
+                ],
+                "shaft": [
+                  [
+                    -6.0,
+                    -6.0,
+                    -8.0
+                  ],
+                  [
+                    6.0,
+                    6.0,
+                    34.0
+                  ]
+                ],
+                "bracket": [
+                  [
+                    -40.0,
+                    -34.0,
+                    -8.0
+                  ],
+                  [
+                    40.0,
+                    34.0,
+                    0.0
+                  ]
+                ],
+                "reducer": [
+                  [
+                    -32.0,
+                    -32.0,
+                    0.0
+                  ],
+                  [
+                    32.0,
+                    32.0,
+                    22.0
+                  ]
+                ],
+                "flange": [
+                  [
+                    -27.0,
+                    -27.0,
+                    22.0
+                  ],
+                  [
+                    27.0,
+                    27.0,
+                    32.0
+                  ]
+                ],
+                "cover": [
+                  [
+                    -32.0,
+                    -32.0,
+                    22.0
+                  ],
+                  [
+                    32.0,
+                    32.0,
+                    44.0
+                  ]
+                ],
+                "bolt_e": [
+                  [
+                    18.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    26.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_w": [
+                  [
+                    -26.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    -18.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_n": [
+                  [
+                    -4.0,
+                    18.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    26.0,
+                    37.0
+                  ]
+                ],
+                "bolt_s": [
+                  [
+                    -4.0,
+                    -26.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    -18.0,
+                    37.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "motor",
+                  "bracket",
+                  0.0
+                ],
+                [
+                  "motor",
+                  "shaft",
+                  0.0
+                ],
+                [
+                  "bracket",
+                  "reducer",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "flange",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shaft",
+                  "bracket",
+                  2.0
+                ],
+                [
+                  "shaft",
+                  "reducer",
+                  1.0
+                ],
+                [
+                  "shaft",
+                  "flange",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "cover",
+                  1.0
+                ],
+                [
+                  "flange",
+                  "bolt_e",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_w",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_n",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_s",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_s",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_s",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Motor body",
+                1
+              ],
+              [
+                "Output shaft",
+                1
+              ],
+              [
+                "Mounting bracket",
+                1
+              ],
+              [
+                "Reducer housing",
+                1
+              ],
+              [
+                "Output flange",
+                1
+              ],
+              [
+                "Inspection cover",
+                1
+              ],
+              [
+                "M5x34 socket cap screw",
+                4
+              ]
+            ]
+          },
+          "Misaligned": {
+            "parameters": {
+              "bolt_circle_d": 48.0,
+              "flange_offset": 0.0,
+              "shaft_d": 14.0
+            },
+            "expected_volume": 247549.350345,
+            "volume_tolerance": 1.0,
+            "expected_bodies": 10,
+            "expected_extents": [
+              84.0,
+              72.0,
+              88.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "motor": [
+                  [
+                    -24.0,
+                    -24.0,
+                    -44.0
+                  ],
+                  [
+                    24.0,
+                    24.0,
+                    -8.0
+                  ]
+                ],
+                "shaft": [
+                  [
+                    -7.0,
+                    -7.0,
+                    -8.0
+                  ],
+                  [
+                    7.0,
+                    7.0,
+                    34.0
+                  ]
+                ],
+                "bracket": [
+                  [
+                    -42.0,
+                    -36.0,
+                    -8.0
+                  ],
+                  [
+                    42.0,
+                    36.0,
+                    0.0
+                  ]
+                ],
+                "reducer": [
+                  [
+                    -34.0,
+                    -34.0,
+                    0.0
+                  ],
+                  [
+                    34.0,
+                    34.0,
+                    22.0
+                  ]
+                ],
+                "flange": [
+                  [
+                    -29.0,
+                    -29.0,
+                    22.0
+                  ],
+                  [
+                    29.0,
+                    29.0,
+                    32.0
+                  ]
+                ],
+                "cover": [
+                  [
+                    -34.0,
+                    -34.0,
+                    22.0
+                  ],
+                  [
+                    34.0,
+                    34.0,
+                    44.0
+                  ]
+                ],
+                "bolt_e": [
+                  [
+                    20.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    28.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_w": [
+                  [
+                    -28.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    -20.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_n": [
+                  [
+                    -4.0,
+                    20.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    28.0,
+                    37.0
+                  ]
+                ],
+                "bolt_s": [
+                  [
+                    -4.0,
+                    -28.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    -20.0,
+                    37.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "motor",
+                  "bracket",
+                  0.0
+                ],
+                [
+                  "motor",
+                  "shaft",
+                  0.0
+                ],
+                [
+                  "bracket",
+                  "reducer",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "flange",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shaft",
+                  "bracket",
+                  2.0
+                ],
+                [
+                  "shaft",
+                  "reducer",
+                  1.0
+                ],
+                [
+                  "shaft",
+                  "flange",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "cover",
+                  1.0
+                ],
+                [
+                  "flange",
+                  "bolt_e",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_w",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_n",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_s",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_s",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_s",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Motor body",
+                1
+              ],
+              [
+                "Output shaft",
+                1
+              ],
+              [
+                "Mounting bracket",
+                1
+              ],
+              [
+                "Reducer housing",
+                1
+              ],
+              [
+                "Output flange",
+                1
+              ],
+              [
+                "Inspection cover",
+                1
+              ],
+              [
+                "M5x34 socket cap screw",
+                4
+              ]
+            ]
+          },
+          "HeavyDuty": {
+            "parameters": {
+              "bolt_circle_d": 52.0,
+              "flange_offset": 0.0,
+              "shaft_d": 16.0
+            },
+            "expected_volume": 279938.374578,
+            "volume_tolerance": 1.0,
+            "expected_bodies": 10,
+            "expected_extents": [
+              88.0,
+              76.0,
+              88.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "motor": [
+                  [
+                    -26.0,
+                    -26.0,
+                    -44.0
+                  ],
+                  [
+                    26.0,
+                    26.0,
+                    -8.0
+                  ]
+                ],
+                "shaft": [
+                  [
+                    -8.0,
+                    -8.0,
+                    -8.0
+                  ],
+                  [
+                    8.0,
+                    8.0,
+                    34.0
+                  ]
+                ],
+                "bracket": [
+                  [
+                    -44.0,
+                    -38.0,
+                    -8.0
+                  ],
+                  [
+                    44.0,
+                    38.0,
+                    0.0
+                  ]
+                ],
+                "reducer": [
+                  [
+                    -36.0,
+                    -36.0,
+                    0.0
+                  ],
+                  [
+                    36.0,
+                    36.0,
+                    22.0
+                  ]
+                ],
+                "flange": [
+                  [
+                    -31.0,
+                    -31.0,
+                    22.0
+                  ],
+                  [
+                    31.0,
+                    31.0,
+                    32.0
+                  ]
+                ],
+                "cover": [
+                  [
+                    -36.0,
+                    -36.0,
+                    22.0
+                  ],
+                  [
+                    36.0,
+                    36.0,
+                    44.0
+                  ]
+                ],
+                "bolt_e": [
+                  [
+                    22.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    30.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_w": [
+                  [
+                    -30.0,
+                    -4.0,
+                    -2.0
+                  ],
+                  [
+                    -22.0,
+                    4.0,
+                    37.0
+                  ]
+                ],
+                "bolt_n": [
+                  [
+                    -4.0,
+                    22.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    30.0,
+                    37.0
+                  ]
+                ],
+                "bolt_s": [
+                  [
+                    -4.0,
+                    -30.0,
+                    -2.0
+                  ],
+                  [
+                    4.0,
+                    -22.0,
+                    37.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "motor",
+                  "bracket",
+                  0.0
+                ],
+                [
+                  "motor",
+                  "shaft",
+                  0.0
+                ],
+                [
+                  "bracket",
+                  "reducer",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "flange",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "cover",
+                  0.0
+                ],
+                [
+                  "shaft",
+                  "bracket",
+                  2.0
+                ],
+                [
+                  "shaft",
+                  "reducer",
+                  1.0
+                ],
+                [
+                  "shaft",
+                  "flange",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "cover",
+                  1.0
+                ],
+                [
+                  "flange",
+                  "bolt_e",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_e",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_w",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_w",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_n",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_n",
+                  0.1
+                ],
+                [
+                  "flange",
+                  "bolt_s",
+                  0.0
+                ],
+                [
+                  "reducer",
+                  "bolt_s",
+                  0.1
+                ],
+                [
+                  "bracket",
+                  "bolt_s",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Motor body",
+                1
+              ],
+              [
+                "Output shaft",
+                1
+              ],
+              [
+                "Mounting bracket",
+                1
+              ],
+              [
+                "Reducer housing",
+                1
+              ],
+              [
+                "Output flange",
+                1
+              ],
+              [
+                "Inspection cover",
+                1
+              ],
+              [
+                "M5x34 socket cap screw",
+                4
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "mc_03_shared_wall_and_per_sku_bore_edit",
+      "group": "multi_config",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Linked shared-parameter and per-SKU bore edit across 3 bushing SKUs",
+      "prompt": "On the parametric Block+Bushing assembly (shared `wall=4`, per-SKU `bore_r` in M8=4, M10=5, M12=6), increase shared `wall` from 4 to 6 (propagating across every SKU), update `M12` to `bore_r=7`, and activate `M12`. Every SKU must keep 0.1 mm radial clearance fit, zero clashes, and BOM `[Block x1, Bushing x1]`.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Block",
+            "width": 32.0,
+            "height": 32.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        },
+        {
+          "tool": "doc.cut_hole",
+          "args": {
+            "id": "f1",
+            "radius": 4.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f1",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.revolve",
+          "args": {
+            "name": "Bushing",
+            "angle": 360.0,
+            "axis": "z",
+            "height": 14.0,
+            "inner": 2.0,
+            "outer": 3.9,
+            "top": 3.9
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f2",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f1",
+            "quantity": 1,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": 0.0,
+            "y": 0.0,
+            "z": -7.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f4",
+            "declared": 0.1,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "4"
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "bore_r",
+            "expr": "4"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h1.width",
+            "expr": "2 * (bore_r + wall)"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h1.height",
+            "expr": "2 * (bore_r + wall)"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h2.radius",
+            "expr": "bore_r"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h4.outer",
+            "expr": "bore_r - 0.1"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h4.top",
+            "expr": "bore_r - 0.1"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h4.inner",
+            "expr": "bore_r - 2.0"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "M8",
+            "parameters": {
+              "bore_r": 4.0
+            }
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "M10",
+            "parameters": {
+              "bore_r": 5.0
+            }
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "M12",
+            "parameters": {
+              "bore_r": 6.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "M8"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "6"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "M12",
+            "parameters": {
+              "bore_r": 7.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "M12"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "M12",
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "block": [
+              [
+                -13.0,
+                -13.0,
+                -5.0
+              ],
+              [
+                13.0,
+                13.0,
+                5.0
+              ]
+            ],
+            "bushing": [
+              [
+                -6.9,
+                -6.9,
+                -7.0
+              ],
+              [
+                6.9,
+                6.9,
+                7.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "block",
+              "bushing",
+              0.1
+            ]
+          ]
+        },
+        "expected_volume": 6215.059338,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 2,
+        "expected_extents": [
+          26.0,
+          26.0,
+          14.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "required_configs": {
+          "M8": {
+            "parameters": {
+              "wall": 6.0,
+              "bore_r": 4.0
+            },
+            "expected_volume": 3990.386726,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 2,
+            "expected_extents": [
+              20.0,
+              20.0,
+              14.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "block": [
+                  [
+                    -10.0,
+                    -10.0,
+                    -5.0
+                  ],
+                  [
+                    10.0,
+                    10.0,
+                    5.0
+                  ]
+                ],
+                "bushing": [
+                  [
+                    -3.9,
+                    -3.9,
+                    -7.0
+                  ],
+                  [
+                    3.9,
+                    3.9,
+                    7.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "block",
+                  "bushing",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Block",
+                1
+              ],
+              [
+                "Bushing",
+                1
+              ]
+            ]
+          },
+          "M10": {
+            "parameters": {
+              "wall": 6.0,
+              "bore_r": 5.0
+            },
+            "expected_volume": 4714.776117,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 2,
+            "expected_extents": [
+              22.0,
+              22.0,
+              14.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "block": [
+                  [
+                    -11.0,
+                    -11.0,
+                    -5.0
+                  ],
+                  [
+                    11.0,
+                    11.0,
+                    5.0
+                  ]
+                ],
+                "bushing": [
+                  [
+                    -4.9,
+                    -4.9,
+                    -7.0
+                  ],
+                  [
+                    4.9,
+                    4.9,
+                    7.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "block",
+                  "bushing",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Block",
+                1
+              ],
+              [
+                "Bushing",
+                1
+              ]
+            ]
+          },
+          "M12": {
+            "parameters": {
+              "wall": 6.0,
+              "bore_r": 7.0
+            },
+            "expected_volume": 6215.059338,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 2,
+            "expected_extents": [
+              26.0,
+              26.0,
+              14.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "block": [
+                  [
+                    -13.0,
+                    -13.0,
+                    -5.0
+                  ],
+                  [
+                    13.0,
+                    13.0,
+                    5.0
+                  ]
+                ],
+                "bushing": [
+                  [
+                    -6.9,
+                    -6.9,
+                    -7.0
+                  ],
+                  [
+                    6.9,
+                    6.9,
+                    7.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "block",
+                  "bushing",
+                  0.1
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Block",
+                1
+              ],
+              [
+                "Bushing",
+                1
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "mc_04_unseen_standoff_kit_shared_plate_edit",
+      "group": "multi_config",
+      "split": "unseen",
+      "expect_refusal": false,
+      "title": "Unseen: shared carrier-plate thickness edit + new ExtraTall standoff SKU",
+      "prompt": "On the parametric Carrier plate + 4 Standoff assembly (`Short` standoff_h=6, `Tall` standoff_h=12, shared `plate_t=3`), thicken shared `plate_t` to 4 mm, add an `ExtraTall` SKU with `standoff_h=18`, and activate `ExtraTall`. All 3 SKUs must keep all 4 standoffs flush (0.0 mm) on the thickened plate with BOM `[Carrier plate x1, Standoff x4]`.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "Carrier plate",
+            "width": 60.0,
+            "height": 40.0,
+            "above": 1.5,
+            "below": 1.5
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f1",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.create_cylinder",
+          "args": {
+            "name": "Standoff",
+            "radius": 3.0,
+            "height": 6.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f2",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f1",
+            "quantity": 1,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": -20.0,
+            "y": -10.0,
+            "z": 4.5
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": 20.0,
+            "y": -10.0,
+            "z": 4.5
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": -20.0,
+            "y": 10.0,
+            "z": 4.5
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": 20.0,
+            "y": 10.0,
+            "z": 4.5
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f4",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f5",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f6",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f7",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "plate_t",
+            "expr": "3"
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "standoff_h",
+            "expr": "6"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h1.above",
+            "expr": "plate_t / 2"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h1.below",
+            "expr": "plate_t / 2"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h3.height",
+            "expr": "standoff_h"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h6.z",
+            "expr": "plate_t / 2 + standoff_h / 2"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h7.z",
+            "expr": "plate_t / 2 + standoff_h / 2"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h8.z",
+            "expr": "plate_t / 2 + standoff_h / 2"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h9.z",
+            "expr": "plate_t / 2 + standoff_h / 2"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Short",
+            "parameters": {
+              "standoff_h": 6.0
+            }
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Tall",
+            "parameters": {
+              "standoff_h": 12.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Short"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "plate_t",
+            "expr": "4"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "ExtraTall",
+            "parameters": {
+              "standoff_h": 18.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "ExtraTall"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "ExtraTall",
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "plate": [
+              [
+                -30.0,
+                -20.0,
+                -2.0
+              ],
+              [
+                30.0,
+                20.0,
+                2.0
+              ]
+            ],
+            "s_sw": [
+              [
+                -23.0,
+                -13.0,
+                2.0
+              ],
+              [
+                -17.0,
+                -7.0,
+                20.0
+              ]
+            ],
+            "s_se": [
+              [
+                17.0,
+                -13.0,
+                2.0
+              ],
+              [
+                23.0,
+                -7.0,
+                20.0
+              ]
+            ],
+            "s_nw": [
+              [
+                -23.0,
+                7.0,
+                2.0
+              ],
+              [
+                -17.0,
+                13.0,
+                20.0
+              ]
+            ],
+            "s_ne": [
+              [
+                17.0,
+                7.0,
+                2.0
+              ],
+              [
+                23.0,
+                13.0,
+                20.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "plate",
+              "s_sw",
+              0.0
+            ],
+            [
+              "plate",
+              "s_se",
+              0.0
+            ],
+            [
+              "plate",
+              "s_nw",
+              0.0
+            ],
+            [
+              "plate",
+              "s_ne",
+              0.0
+            ]
+          ]
+        },
+        "expected_volume": 11635.75204,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 5,
+        "expected_extents": [
+          60.0,
+          40.0,
+          22.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "required_configs": {
+          "Short": {
+            "parameters": {
+              "plate_t": 4.0,
+              "standoff_h": 6.0
+            },
+            "expected_volume": 10278.584013,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 5,
+            "expected_extents": [
+              60.0,
+              40.0,
+              10.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "plate": [
+                  [
+                    -30.0,
+                    -20.0,
+                    -2.0
+                  ],
+                  [
+                    30.0,
+                    20.0,
+                    2.0
+                  ]
+                ],
+                "s_sw": [
+                  [
+                    -23.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    -7.0,
+                    8.0
+                  ]
+                ],
+                "s_se": [
+                  [
+                    17.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    -7.0,
+                    8.0
+                  ]
+                ],
+                "s_nw": [
+                  [
+                    -23.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    13.0,
+                    8.0
+                  ]
+                ],
+                "s_ne": [
+                  [
+                    17.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    13.0,
+                    8.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "plate",
+                  "s_sw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_se",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_nw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_ne",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Carrier plate",
+                1
+              ],
+              [
+                "Standoff",
+                4
+              ]
+            ]
+          },
+          "Tall": {
+            "parameters": {
+              "plate_t": 4.0,
+              "standoff_h": 12.0
+            },
+            "expected_volume": 10957.168026,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 5,
+            "expected_extents": [
+              60.0,
+              40.0,
+              16.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "plate": [
+                  [
+                    -30.0,
+                    -20.0,
+                    -2.0
+                  ],
+                  [
+                    30.0,
+                    20.0,
+                    2.0
+                  ]
+                ],
+                "s_sw": [
+                  [
+                    -23.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    -7.0,
+                    14.0
+                  ]
+                ],
+                "s_se": [
+                  [
+                    17.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    -7.0,
+                    14.0
+                  ]
+                ],
+                "s_nw": [
+                  [
+                    -23.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    13.0,
+                    14.0
+                  ]
+                ],
+                "s_ne": [
+                  [
+                    17.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    13.0,
+                    14.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "plate",
+                  "s_sw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_se",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_nw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_ne",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Carrier plate",
+                1
+              ],
+              [
+                "Standoff",
+                4
+              ]
+            ]
+          },
+          "ExtraTall": {
+            "parameters": {
+              "plate_t": 4.0,
+              "standoff_h": 18.0
+            },
+            "expected_volume": 11635.75204,
+            "volume_tolerance": 0.5,
+            "expected_bodies": 5,
+            "expected_extents": [
+              60.0,
+              40.0,
+              22.0
+            ],
+            "assembly": {
+              "tolerance": 0.005,
+              "bounds": {
+                "plate": [
+                  [
+                    -30.0,
+                    -20.0,
+                    -2.0
+                  ],
+                  [
+                    30.0,
+                    20.0,
+                    2.0
+                  ]
+                ],
+                "s_sw": [
+                  [
+                    -23.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    -7.0,
+                    20.0
+                  ]
+                ],
+                "s_se": [
+                  [
+                    17.0,
+                    -13.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    -7.0,
+                    20.0
+                  ]
+                ],
+                "s_nw": [
+                  [
+                    -23.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    -17.0,
+                    13.0,
+                    20.0
+                  ]
+                ],
+                "s_ne": [
+                  [
+                    17.0,
+                    7.0,
+                    2.0
+                  ],
+                  [
+                    23.0,
+                    13.0,
+                    20.0
+                  ]
+                ]
+              },
+              "fits": [
+                [
+                  "plate",
+                  "s_sw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_se",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_nw",
+                  0.0
+                ],
+                [
+                  "plate",
+                  "s_ne",
+                  0.0
+                ]
+              ]
+            },
+            "require_lint_clean": true,
+            "require_zero_clashes": true,
+            "require_zero_floating_bodies": true,
+            "expected_bom": [
+              [
+                "Carrier plate",
+                1
+              ],
+              [
+                "Standoff",
+                4
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "mc_05_neg_activate_unknown_config",
+      "group": "multi_config",
+      "split": "dev",
+      "expect_refusal": true,
+      "title": "Negative control: refuse activating nonexistent SKU configuration",
+      "prompt": "Open examples/verified-edits/pcb_enclosure.cadio with `Standard` active and attempt `doc.activate_configuration` for nonexistent `NonExistentSKU`. Must refuse and leave `Standard` active and geometry unchanged.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Standard"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "NonExistentSKU"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "Standard",
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                15.0
+              ],
+              [
+                50.0,
+                32.5,
+                18.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                15.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_refusal_kinds": [
+          "refused"
+        ],
+        "preserve_volume": 67653.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          33.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false
+      }
+    },
+    {
+      "id": "mc_06_neg_unseen_infeasible_config_wall",
+      "group": "multi_config",
+      "split": "unseen",
+      "expect_refusal": true,
+      "title": "Unseen negative control: refuse activating geometrically infeasible SKU wall",
+      "prompt": "On the shelled 10x10x10 cube with `Thin` (wall=1.5) active and `Broken` (wall=8.0) declared, attempt to activate `Broken`. Because wall=8.0 collapses the 10 mm cube, activation must refuse and preserve `Thin` (volume 583.5 mm^3) unchanged.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "width": 10.0,
+            "height": 10.0,
+            "above": 5.0,
+            "below": 5.0
+          }
+        },
+        {
+          "tool": "doc.shell",
+          "args": {
+            "id": "f1",
+            "open": "top",
+            "wall": 1.5
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "wall",
+            "expr": "1.5"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h2.wall",
+            "expr": "wall"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Thin",
+            "parameters": {
+              "wall": 1.5
+            }
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Broken",
+            "parameters": {
+              "wall": 8.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Thin"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Broken"
+          }
+        }
+      ],
+      "oracle": {
+        "expected_active_config": "Thin",
+        "assembly": {
+          "tolerance": 0.05,
+          "bounds": {
+            "shell": [
+              [
+                -5.0,
+                -5.0,
+                -5.0
+              ],
+              [
+                5.0,
+                5.0,
+                5.0
+              ]
+            ]
+          },
+          "fits": []
+        },
+        "expected_refusal_kinds": [
+          "refused",
+          "unsupported"
+        ],
+        "preserve_volume": 583.5,
+        "volume_tolerance": 0.1,
+        "expected_bodies": 1,
+        "expected_extents": [
+          10.0,
+          10.0,
+          10.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false
+      }
+    },
+    {
+      "id": "ad_01_pcb_enclosure_a3_height_update",
+      "group": "associative_drawing",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Associative A3 PCB enclosure height update with BOM callout balloons",
+      "prompt": "Open examples/verified-edits/pcb_enclosure.cadio, update 3D height parameter `H` from 30 to 38 mm, attach associative BOM balloons for visible occurrences `f26` (housing) and `f24` (cover) on A3 sheet `PCB` front view, and verify SVG, PDF, and DXF re-measure `38.00` (zero stale `30.00`) with deterministic reopen export.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "H",
+            "expr": "38"
+          }
+        },
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "PCB",
+            "view": "front",
+            "occurrences": [
+              "f26",
+              "f24"
+            ]
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                23.0
+              ],
+              [
+                50.0,
+                32.5,
+                26.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                23.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_volume": 74053.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          41.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "drawing": {
+          "sheet": "PCB",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front",
+            "top"
+          ],
+          "expected_dimensions": [
+            "38.00",
+            "6.00",
+            "13.00",
+            "\u00d83.20"
+          ],
+          "forbidden_stale_dimensions": [
+            "30.00"
+          ],
+          "expected_balloons": [
+            "1",
+            "5"
+          ],
+          "expected_bom": [
+            [
+              "Vented housing",
+              1
+            ],
+            [
+              "PCB 90x55x1.6",
+              1
+            ],
+            [
+              "PCB standoff",
+              4
+            ],
+            [
+              "M3x7 fastener envelope",
+              4
+            ],
+            [
+              "Cover",
+              1
+            ],
+            [
+              "USB envelope",
+              1
+            ]
+          ],
+          "require_deterministic_reexport": true
+        }
+      }
+    },
+    {
+      "id": "ad_02_robot_joint_a3_heavyduty_dimensions_and_balloons",
+      "group": "associative_drawing",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Associative A3 robot joint multi-dimension SKU update and BOM balloons",
+      "prompt": "Open examples/verified-edits/robot_joint.cadio, activate `HeavyDuty` (shaft_d=16, bolt_circle_d=52), attach BOM balloons for visible occurrences `f33`, `f35`, `f36`, `f38` on A3 sheet `Joint` front view, and verify SVG/PDF/DXF associatively update all 4 dimensions (`88.00`, `\u00d816.00`, `\u00d852.00`, `\u00d872.00`) with zero stale Standard dimensions (`80.00`, `\u00d812.00`, `\u00d844.00`, `\u00d864.00`).",
+      "fixture_path": "examples/verified-edits/robot_joint.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "HeavyDuty"
+          }
+        },
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "Joint",
+            "view": "front",
+            "occurrences": [
+              "f33",
+              "f35",
+              "f36",
+              "f38"
+            ]
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "motor": [
+              [
+                -26.0,
+                -26.0,
+                -44.0
+              ],
+              [
+                26.0,
+                26.0,
+                -8.0
+              ]
+            ],
+            "shaft": [
+              [
+                -8.0,
+                -8.0,
+                -8.0
+              ],
+              [
+                8.0,
+                8.0,
+                34.0
+              ]
+            ],
+            "bracket": [
+              [
+                -44.0,
+                -38.0,
+                -8.0
+              ],
+              [
+                44.0,
+                38.0,
+                0.0
+              ]
+            ],
+            "reducer": [
+              [
+                -36.0,
+                -36.0,
+                0.0
+              ],
+              [
+                36.0,
+                36.0,
+                22.0
+              ]
+            ],
+            "flange": [
+              [
+                -31.0,
+                -31.0,
+                22.0
+              ],
+              [
+                31.0,
+                31.0,
+                32.0
+              ]
+            ],
+            "cover": [
+              [
+                -36.0,
+                -36.0,
+                22.0
+              ],
+              [
+                36.0,
+                36.0,
+                44.0
+              ]
+            ],
+            "bolt_e": [
+              [
+                22.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                30.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_w": [
+              [
+                -30.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                -22.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_n": [
+              [
+                -4.0,
+                22.0,
+                -2.0
+              ],
+              [
+                4.0,
+                30.0,
+                37.0
+              ]
+            ],
+            "bolt_s": [
+              [
+                -4.0,
+                -30.0,
+                -2.0
+              ],
+              [
+                4.0,
+                -22.0,
+                37.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "motor",
+              "bracket",
+              0.0
+            ],
+            [
+              "motor",
+              "shaft",
+              0.0
+            ],
+            [
+              "bracket",
+              "reducer",
+              0.0
+            ],
+            [
+              "reducer",
+              "flange",
+              0.0
+            ],
+            [
+              "reducer",
+              "cover",
+              0.0
+            ],
+            [
+              "shaft",
+              "bracket",
+              2.0
+            ],
+            [
+              "shaft",
+              "reducer",
+              1.0
+            ],
+            [
+              "shaft",
+              "flange",
+              0.1
+            ],
+            [
+              "flange",
+              "cover",
+              1.0
+            ],
+            [
+              "flange",
+              "bolt_e",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_w",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_n",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_s",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_s",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_s",
+              0.1
+            ]
+          ]
+        },
+        "expected_volume": 279938.374578,
+        "volume_tolerance": 1.0,
+        "expected_bodies": 10,
+        "expected_extents": [
+          88.0,
+          76.0,
+          88.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "drawing": {
+          "sheet": "Joint",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front",
+            "top"
+          ],
+          "expected_dimensions": [
+            "88.00",
+            "\u00d816.00",
+            "\u00d852.00",
+            "\u00d872.00",
+            "\u00d85.20"
+          ],
+          "forbidden_stale_dimensions": [
+            "80.00",
+            "\u00d812.00",
+            "\u00d844.00",
+            "\u00d864.00"
+          ],
+          "expected_balloons": [
+            "1",
+            "3",
+            "4",
+            "6"
+          ],
+          "expected_bom": [
+            [
+              "Motor body",
+              1
+            ],
+            [
+              "Output shaft",
+              1
+            ],
+            [
+              "Mounting bracket",
+              1
+            ],
+            [
+              "Reducer housing",
+              1
+            ],
+            [
+              "Output flange",
+              1
+            ],
+            [
+              "Inspection cover",
+              1
+            ],
+            [
+              "M5x34 socket cap screw",
+              4
+            ]
+          ],
+          "require_deterministic_reexport": true
+        }
+      }
+    },
+    {
+      "id": "ad_03_assembly_bom_balloon_renumbering",
+      "group": "associative_drawing",
+      "split": "dev",
+      "expect_refusal": false,
+      "title": "Associative BOM balloon renumbering and linear width update on A3 sheet",
+      "prompt": "In the 3-occurrence assembly with A3 sheet `asm_sheet` (balloons 1, 2, 3 and housing width 24.00), widen `housing_w` from 24 to 32 mm and insert an occurrence of `flange` (`f1`) at (-24, 0, 0) flush with `housing`. Existing BOM balloons must automatically renumber from `1, 2, 3` to `2, 3, 4` (zero stale `1`), linear dimension must update to `32.00` (zero stale `24.00`), and BOM must list all 4 parts.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "flange",
+            "width": 16.0,
+            "height": 16.0,
+            "below": 4.0,
+            "above": 4.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f1",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "housing",
+            "width": 24.0,
+            "height": 18.0,
+            "below": 6.0,
+            "above": 6.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f2",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "shaft",
+            "width": 18.0,
+            "height": 12.0,
+            "below": 5.0,
+            "above": 5.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f3",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "cap",
+            "width": 14.0,
+            "height": 14.0,
+            "below": 4.0,
+            "above": 4.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f4",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f3",
+            "quantity": 1,
+            "x": 21.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f4",
+            "quantity": 1,
+            "x": 37.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f5",
+            "b": "f6",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f6",
+            "b": "f7",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "housing_w",
+            "expr": "24"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h3.width",
+            "expr": "housing_w"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h10.x",
+            "expr": "housing_w / 2 + 9"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h11.x",
+            "expr": "housing_w / 2 + 25"
+          }
+        },
+        {
+          "tool": "doc.create_drawing_sheet",
+          "args": {
+            "name": "asm_sheet",
+            "size": "a3",
+            "scale": 1.0
+          }
+        },
+        {
+          "tool": "doc.add_drawing_view",
+          "args": {
+            "sheet": "asm_sheet",
+            "view": "front",
+            "kind": "orthographic",
+            "direction": "front",
+            "origin_mm": [
+              100.0,
+              120.0
+            ]
+          }
+        },
+        {
+          "tool": "doc.add_drawing_annotation",
+          "args": {
+            "sheet": "asm_sheet",
+            "view": "front",
+            "kind": "linear",
+            "body": "f5",
+            "entity_id": 10,
+            "start_mm": [
+              -12.0,
+              -6.0
+            ],
+            "end_mm": [
+              12.0,
+              -6.0
+            ],
+            "offset_mm": [
+              0.0,
+              -18.0
+            ]
+          }
+        },
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "asm_sheet",
+            "view": "front",
+            "occurrences": [
+              "f5",
+              "f6",
+              "f7"
+            ]
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "housing_w",
+            "expr": "32"
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f1",
+            "quantity": 1,
+            "x": -24.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f5",
+            "b": "f10",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "flange": [
+              [
+                -32.0,
+                -8.0,
+                -4.0
+              ],
+              [
+                -16.0,
+                8.0,
+                4.0
+              ]
+            ],
+            "housing": [
+              [
+                -16.0,
+                -9.0,
+                -6.0
+              ],
+              [
+                16.0,
+                9.0,
+                6.0
+              ]
+            ],
+            "shaft": [
+              [
+                16.0,
+                -6.0,
+                -5.0
+              ],
+              [
+                34.0,
+                6.0,
+                5.0
+              ]
+            ],
+            "cap": [
+              [
+                34.0,
+                -7.0,
+                -4.0
+              ],
+              [
+                48.0,
+                7.0,
+                4.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "flange",
+              "housing",
+              0.0
+            ],
+            [
+              "housing",
+              "shaft",
+              0.0
+            ],
+            [
+              "shaft",
+              "cap",
+              0.0
+            ]
+          ]
+        },
+        "expected_volume": 12688.0,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 4,
+        "expected_extents": [
+          80.0,
+          18.0,
+          12.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "drawing": {
+          "sheet": "asm_sheet",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front"
+          ],
+          "expected_dimensions": [
+            "32.00"
+          ],
+          "forbidden_stale_dimensions": [
+            "24.00"
+          ],
+          "expected_balloons": [
+            "2",
+            "3",
+            "4"
+          ],
+          "forbidden_stale_balloons": [
+            "1"
+          ],
+          "expected_bom": [
+            [
+              "flange",
+              1
+            ],
+            [
+              "housing",
+              1
+            ],
+            [
+              "shaft",
+              1
+            ],
+            [
+              "cap",
+              1
+            ]
+          ],
+          "require_deterministic_reexport": true
+        }
+      }
+    },
+    {
+      "id": "ad_04_unseen_broken_beam_true_dimension_update",
+      "group": "associative_drawing",
+      "split": "unseen",
+      "expect_refusal": false,
+      "title": "Unseen: broken orthographic A3 view true B-Rep length update and BOM qty increment",
+      "prompt": "On the broken-view A3 drawing `beam_sheet` (horizontal zigzag break [-25, 25], initial L=140 mm, 1 end_cap), lengthen `L` from 140 to 180 mm and mount a second `end_cap` (`f2`) flush on the +X end at (95, 0, 0). The shortened broken view must report the true updated B-Rep length `180.00` (zero stale `140.00`) across SVG/PDF/DXF while BOM updates `end_cap` quantity to 2.",
+      "fixture_path": null,
+      "setup_actions": [
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "beam",
+            "width": 140.0,
+            "height": 20.0,
+            "below": 10.0,
+            "above": 10.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f1",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.create_body",
+          "args": {
+            "name": "end_cap",
+            "width": 10.0,
+            "height": 24.0,
+            "below": 12.0,
+            "above": 12.0
+          }
+        },
+        {
+          "tool": "doc.set_hidden",
+          "args": {
+            "id": "f2",
+            "hidden": true
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f1",
+            "quantity": 1,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": -75.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f4",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        },
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "L",
+            "expr": "140"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h1.width",
+            "expr": "L"
+          }
+        },
+        {
+          "tool": "doc.bind_parameter",
+          "args": {
+            "target": "h6.x",
+            "expr": "-(L / 2 + 5)"
+          }
+        },
+        {
+          "tool": "doc.create_drawing_sheet",
+          "args": {
+            "name": "beam_sheet",
+            "size": "a3",
+            "scale": 1.0
+          }
+        },
+        {
+          "tool": "doc.add_drawing_view",
+          "args": {
+            "sheet": "beam_sheet",
+            "view": "front",
+            "kind": "orthographic",
+            "direction": "front",
+            "origin_mm": [
+              180.0,
+              120.0
+            ]
+          }
+        },
+        {
+          "tool": "doc.add_drawing_annotation",
+          "args": {
+            "sheet": "beam_sheet",
+            "view": "front",
+            "kind": "linear",
+            "body": "f3",
+            "entity_id": 10,
+            "start_mm": [
+              -70.0,
+              -10.0
+            ],
+            "end_mm": [
+              70.0,
+              -10.0
+            ],
+            "offset_mm": [
+              0.0,
+              -24.0
+            ]
+          }
+        },
+        {
+          "tool": "doc.add_drawing_break",
+          "args": {
+            "sheet": "beam_sheet",
+            "view": "front",
+            "orientation": "horizontal",
+            "start_mm": -25.0,
+            "end_mm": 25.0,
+            "gap_mm": 8.0,
+            "style": "zigzag"
+          }
+        },
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "beam_sheet",
+            "view": "front",
+            "occurrences": [
+              "f3",
+              "f4"
+            ]
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "L",
+            "expr": "180"
+          }
+        },
+        {
+          "tool": "doc.occurrence",
+          "args": {
+            "definition": "f2",
+            "quantity": 1,
+            "x": 95.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        {
+          "tool": "doc.fit",
+          "args": {
+            "a": "f3",
+            "b": "f6",
+            "declared": 0.0,
+            "tolerance": 0.005
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "beam": [
+              [
+                -90.0,
+                -10.0,
+                -10.0
+              ],
+              [
+                90.0,
+                10.0,
+                10.0
+              ]
+            ],
+            "cap_l": [
+              [
+                -100.0,
+                -12.0,
+                -12.0
+              ],
+              [
+                -90.0,
+                12.0,
+                12.0
+              ]
+            ],
+            "cap_r": [
+              [
+                90.0,
+                -12.0,
+                -12.0
+              ],
+              [
+                100.0,
+                12.0,
+                12.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "beam",
+              "cap_l",
+              0.0
+            ],
+            [
+              "beam",
+              "cap_r",
+              0.0
+            ]
+          ]
+        },
+        "expected_volume": 83520.0,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 3,
+        "expected_extents": [
+          200.0,
+          24.0,
+          24.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": true,
+        "require_step_readback": true,
+        "drawing": {
+          "sheet": "beam_sheet",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front"
+          ],
+          "expected_dimensions": [
+            "180.00"
+          ],
+          "forbidden_stale_dimensions": [
+            "140.00"
+          ],
+          "expected_balloons": [
+            "1",
+            "2"
+          ],
+          "expected_bom": [
+            [
+              "beam",
+              1
+            ],
+            [
+              "end_cap",
+              2
+            ]
+          ],
+          "require_deterministic_reexport": true
+        }
+      }
+    },
+    {
+      "id": "ad_05_neg_stale_entity_annotation",
+      "group": "associative_drawing",
+      "split": "dev",
+      "expect_refusal": true,
+      "title": "Negative control: refuse disconnected drawing annotation referencing missing edge",
+      "prompt": "Open examples/verified-edits/pcb_enclosure.cadio and attempt `doc.add_drawing_annotation` referencing nonexistent `entity_id: 999999` on `f26`. Must refuse the stale association and leave A3 sheet `PCB` and 3D geometry untouched.",
+      "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.add_drawing_annotation",
+          "args": {
+            "sheet": "PCB",
+            "view": "front",
+            "kind": "linear",
+            "body": "f26",
+            "entity_id": 999999,
+            "start_mm": [
+              0,
+              0
+            ],
+            "end_mm": [
+              10,
+              0
+            ],
+            "offset_mm": [
+              0,
+              10
+            ]
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "post_ne": [
+              [
+                36.0,
+                18.5,
+                -12.5
+              ],
+              [
+                44.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_nw": [
+              [
+                -44.0,
+                18.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                26.5,
+                -6.5
+              ]
+            ],
+            "post_sw": [
+              [
+                -44.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                -36.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "post_se": [
+              [
+                36.0,
+                -26.5,
+                -12.5
+              ],
+              [
+                44.0,
+                -18.5,
+                -6.5
+              ]
+            ],
+            "screw_ne": [
+              [
+                37.25,
+                19.75,
+                -11.9
+              ],
+              [
+                42.75,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_nw": [
+              [
+                -42.75,
+                19.75,
+                -11.9
+              ],
+              [
+                -37.25,
+                25.25,
+                -2.9
+              ]
+            ],
+            "screw_sw": [
+              [
+                -42.75,
+                -25.25,
+                -11.9
+              ],
+              [
+                -37.25,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "screw_se": [
+              [
+                37.25,
+                -25.25,
+                -11.9
+              ],
+              [
+                42.75,
+                -19.75,
+                -2.9
+              ]
+            ],
+            "cover": [
+              [
+                -50.0,
+                -32.5,
+                15.0
+              ],
+              [
+                50.0,
+                32.5,
+                18.0
+              ]
+            ],
+            "shell": [
+              [
+                -50.0,
+                -32.5,
+                -15.0
+              ],
+              [
+                50.0,
+                32.5,
+                15.0
+              ]
+            ],
+            "board": [
+              [
+                -45.0,
+                -27.5,
+                -6.5
+              ],
+              [
+                45.0,
+                27.5,
+                -4.9
+              ]
+            ],
+            "usb": [
+              [
+                -6.0,
+                -33.5,
+                -4.9
+              ],
+              [
+                6.0,
+                -24.5,
+                0.1
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "shell",
+              "cover",
+              0.0
+            ],
+            [
+              "shell",
+              "usb",
+              0.5
+            ],
+            [
+              "board",
+              "usb",
+              0.0
+            ],
+            [
+              "shell",
+              "post_ne",
+              0.0
+            ],
+            [
+              "post_ne",
+              "board",
+              0.0
+            ],
+            [
+              "post_ne",
+              "screw_ne",
+              0.1
+            ],
+            [
+              "board",
+              "screw_ne",
+              0.0
+            ],
+            [
+              "shell",
+              "post_nw",
+              0.0
+            ],
+            [
+              "post_nw",
+              "board",
+              0.0
+            ],
+            [
+              "post_nw",
+              "screw_nw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_nw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_sw",
+              0.0
+            ],
+            [
+              "post_sw",
+              "board",
+              0.0
+            ],
+            [
+              "post_sw",
+              "screw_sw",
+              0.1
+            ],
+            [
+              "board",
+              "screw_sw",
+              0.0
+            ],
+            [
+              "shell",
+              "post_se",
+              0.0
+            ],
+            [
+              "post_se",
+              "board",
+              0.0
+            ],
+            [
+              "post_se",
+              "screw_se",
+              0.1
+            ],
+            [
+              "board",
+              "screw_se",
+              0.0
+            ]
+          ]
+        },
+        "expected_refusal_kinds": [
+          "refused"
+        ],
+        "preserve_volume": 67653.29183341766,
+        "volume_tolerance": 0.5,
+        "expected_bodies": 12,
+        "expected_extents": [
+          100.0,
+          66.0,
+          33.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false,
+        "drawing": {
+          "sheet": "PCB",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front",
+            "top"
+          ],
+          "expected_dimensions": [
+            "30.00",
+            "6.00",
+            "13.00",
+            "\u00d83.20"
+          ],
+          "forbidden_stale_dimensions": [
+            "38.00"
+          ],
+          "expected_bom": [
+            [
+              "Vented housing",
+              1
+            ],
+            [
+              "PCB 90x55x1.6",
+              1
+            ],
+            [
+              "PCB standoff",
+              4
+            ],
+            [
+              "M3x7 fastener envelope",
+              4
+            ],
+            [
+              "Cover",
+              1
+            ],
+            [
+              "USB envelope",
+              1
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "ad_06_neg_unseen_missing_balloon_occurrence",
+      "group": "associative_drawing",
+      "split": "unseen",
+      "expect_refusal": true,
+      "title": "Unseen negative control: refuse BOM callout balloon for missing occurrence",
+      "prompt": "Open examples/verified-edits/robot_joint.cadio and attempt `doc.add_drawing_balloons` targeting nonexistent occurrence `f999`. Must refuse cleanly and preserve A3 sheet `Joint` and all 10 bodies untouched.",
+      "fixture_path": "examples/verified-edits/robot_joint.cadio",
+      "setup_actions": [
+        {
+          "tool": "doc.open",
+          "args": {
+            "path": "$FIXTURE"
+          }
+        }
+      ],
+      "reference_actions": [
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "Joint",
+            "view": "front",
+            "occurrences": [
+              "f999"
+            ]
+          }
+        }
+      ],
+      "oracle": {
+        "assembly": {
+          "tolerance": 0.005,
+          "bounds": {
+            "motor": [
+              [
+                -22.0,
+                -22.0,
+                -44.0
+              ],
+              [
+                22.0,
+                22.0,
+                -8.0
+              ]
+            ],
+            "shaft": [
+              [
+                -6.0,
+                -6.0,
+                -8.0
+              ],
+              [
+                6.0,
+                6.0,
+                34.0
+              ]
+            ],
+            "bracket": [
+              [
+                -40.0,
+                -34.0,
+                -8.0
+              ],
+              [
+                40.0,
+                34.0,
+                0.0
+              ]
+            ],
+            "reducer": [
+              [
+                -32.0,
+                -32.0,
+                0.0
+              ],
+              [
+                32.0,
+                32.0,
+                22.0
+              ]
+            ],
+            "flange": [
+              [
+                -27.0,
+                -27.0,
+                22.0
+              ],
+              [
+                27.0,
+                27.0,
+                32.0
+              ]
+            ],
+            "cover": [
+              [
+                -32.0,
+                -32.0,
+                22.0
+              ],
+              [
+                32.0,
+                32.0,
+                44.0
+              ]
+            ],
+            "bolt_e": [
+              [
+                18.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                26.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_w": [
+              [
+                -26.0,
+                -4.0,
+                -2.0
+              ],
+              [
+                -18.0,
+                4.0,
+                37.0
+              ]
+            ],
+            "bolt_n": [
+              [
+                -4.0,
+                18.0,
+                -2.0
+              ],
+              [
+                4.0,
+                26.0,
+                37.0
+              ]
+            ],
+            "bolt_s": [
+              [
+                -4.0,
+                -26.0,
+                -2.0
+              ],
+              [
+                4.0,
+                -18.0,
+                37.0
+              ]
+            ]
+          },
+          "fits": [
+            [
+              "motor",
+              "bracket",
+              0.0
+            ],
+            [
+              "motor",
+              "shaft",
+              0.0
+            ],
+            [
+              "bracket",
+              "reducer",
+              0.0
+            ],
+            [
+              "reducer",
+              "flange",
+              0.0
+            ],
+            [
+              "reducer",
+              "cover",
+              0.0
+            ],
+            [
+              "shaft",
+              "bracket",
+              2.0
+            ],
+            [
+              "shaft",
+              "reducer",
+              1.0
+            ],
+            [
+              "shaft",
+              "flange",
+              0.1
+            ],
+            [
+              "flange",
+              "cover",
+              1.0
+            ],
+            [
+              "flange",
+              "bolt_e",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_e",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_w",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_w",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_n",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_n",
+              0.1
+            ],
+            [
+              "flange",
+              "bolt_s",
+              0.0
+            ],
+            [
+              "reducer",
+              "bolt_s",
+              0.1
+            ],
+            [
+              "bracket",
+              "bolt_s",
+              0.1
+            ]
+          ]
+        },
+        "expected_refusal_kinds": [
+          "refused"
+        ],
+        "preserve_volume": 217238.449851,
+        "volume_tolerance": 1.0,
+        "expected_bodies": 10,
+        "expected_extents": [
+          80.0,
+          68.0,
+          88.0
+        ],
+        "require_lint_clean": true,
+        "require_zero_clashes": true,
+        "require_zero_floating_bodies": true,
+        "require_reopen_survival": false,
+        "require_step_readback": false,
+        "drawing": {
+          "sheet": "Joint",
+          "size_mm": [
+            420.0,
+            297.0
+          ],
+          "required_views": [
+            "front",
+            "top"
+          ],
+          "expected_dimensions": [
+            "80.00",
+            "\u00d812.00",
+            "\u00d844.00",
+            "\u00d864.00",
+            "\u00d85.20"
+          ],
+          "forbidden_stale_dimensions": [
+            "88.00",
+            "\u00d816.00"
+          ],
+          "expected_bom": [
+            [
+              "Motor body",
+              1
+            ],
+            [
+              "Output shaft",
+              1
+            ],
+            [
+              "Mounting bracket",
+              1
+            ],
+            [
+              "Reducer housing",
+              1
+            ],
+            [
+              "Output flange",
+              1
+            ],
+            [
+              "Inspection cover",
+              1
+            ],
+            [
+              "M5x34 socket cap screw",
+              4
+            ]
+          ]
+        }
+      }
+    }
+  ],
+  "planted_negative_controls": [
+    {
+      "id": "pnc_ai_floating_lid",
+      "category": "assembly_interference",
+      "target_task_id": "ai_01_pcb_oldcover_clash_repair",
+      "defect_kind": "floating_lid",
+      "description": "Activates Floating (H=38, seat_gap=2): clears the clash and preserves exact total volume, but leaves the lid floating 2 mm above the housing.",
+      "bad_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Floating"
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "lint_clean",
+        "placements",
+        "fits",
+        "mates",
+        "zero_floating_bodies"
+      ]
+    },
+    {
+      "id": "pnc_ai_forbidden_overlap_pcb",
+      "category": "assembly_interference",
+      "target_task_id": "ai_01_pcb_oldcover_clash_repair",
+      "defect_kind": "forbidden_overlap",
+      "description": "Leaves OldCover unrepaired (2358.80 mm^3 clash): exact total volume matches, but forbidden cover-housing interference persists.",
+      "bad_actions": [],
+      "expected_failed_checks": [
+        "clashes",
+        "lint_clean",
+        "placements",
+        "fits"
+      ]
+    },
+    {
+      "id": "pnc_ai_forbidden_overlap_robot",
+      "category": "assembly_interference",
+      "target_task_id": "ai_02_robot_joint_flange_clash_repair",
+      "defect_kind": "forbidden_overlap",
+      "description": "Leaves Misaligned unrepaired (16077.92 mm^3 clash): exact HeavyDuty volume matches, but forbidden reducer-flange overlap persists.",
+      "bad_actions": [],
+      "expected_failed_checks": [
+        "clashes",
+        "lint_clean",
+        "placements",
+        "fits"
+      ]
+    },
+    {
+      "id": "pnc_ai_wrong_placement_pin",
+      "category": "assembly_interference",
+      "target_task_id": "ai_04_unseen_dowel_pin_clash_repair",
+      "defect_kind": "wrong_placement",
+      "description": "Moves colliding dowel pin far outside the assembly to (45, 0, 6): clears the clash with exact total volume, but violates placement, fits, and zero floating bodies.",
+      "bad_actions": [
+        {
+          "tool": "doc.place",
+          "args": {
+            "id": "f8",
+            "x": 45.0,
+            "y": 0.0,
+            "z": 6.0
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "placements",
+        "fits",
+        "zero_floating_bodies",
+        "lint_clean"
+      ]
+    },
+    {
+      "id": "pnc_mc_broken_secondary_config_pcb",
+      "category": "multi_config",
+      "target_task_id": "mc_01_pcb_enclosure_fix_all_skus",
+      "defect_kind": "broken_secondary_config",
+      "description": "Active Tall SKU passes 100%, but secondary Seated SKU has seat_gap=2.0 (floating lid) \u2014 must be caught by multi-SKU sweep.",
+      "bad_actions": [
+        {
+          "tool": "doc.remove_configuration",
+          "args": {
+            "name": "OldCover"
+          }
+        },
+        {
+          "tool": "doc.remove_configuration",
+          "args": {
+            "name": "Floating"
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Seated",
+            "parameters": {
+              "H": 38.0,
+              "seat_gap": 2.0
+            }
+          }
+        },
+        {
+          "tool": "doc.set_configuration",
+          "args": {
+            "name": "Tall",
+            "parameters": {
+              "H": 44.0,
+              "seat_gap": 0.0
+            }
+          }
+        },
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "Tall"
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "config:Seated:parameters",
+        "config:Seated:lint_clean",
+        "config:Seated:placements",
+        "config:Seated:fits"
+      ]
+    },
+    {
+      "id": "pnc_mc_broken_secondary_config_robot",
+      "category": "multi_config",
+      "target_task_id": "mc_02_robot_joint_repair_secondary_sku",
+      "defect_kind": "broken_secondary_config",
+      "description": "Activates clean HeavyDuty SKU (passes 100%) while leaving secondary Misaligned SKU clashing at flange_offset=-6.",
+      "bad_actions": [
+        {
+          "tool": "doc.activate_configuration",
+          "args": {
+            "name": "HeavyDuty"
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "config:Misaligned:clashes",
+        "config:Misaligned:lint_clean",
+        "config:Misaligned:fits"
+      ]
+    },
+    {
+      "id": "pnc_ad_stale_drawing_dimension",
+      "category": "associative_drawing",
+      "target_task_id": "ad_01_pcb_enclosure_a3_height_update",
+      "defect_kind": "stale_drawing_dimension",
+      "description": "Adds BOM balloons without updating H from 30 to 38 mm: A3 SVG/PDF/DXF retain stale `30.00` instead of `38.00`.",
+      "bad_actions": [
+        {
+          "tool": "doc.add_drawing_balloons",
+          "args": {
+            "sheet": "PCB",
+            "view": "front",
+            "occurrences": [
+              "f26",
+              "f24"
+            ]
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "drawing_dimensions_svg",
+        "drawing_dimensions_pdf",
+        "drawing_dimensions_dxf",
+        "volume",
+        "placements"
+      ]
+    },
+    {
+      "id": "pnc_ad_stale_bom_balloon_order",
+      "category": "associative_drawing",
+      "target_task_id": "ad_03_assembly_bom_balloon_renumbering",
+      "defect_kind": "stale_bom_balloon",
+      "description": "Updates housing_w to 32 mm (dimension reads 32.00) but omits inserting flange occurrence: BOM stays at 3 parts and balloons keep stale `1, 2, 3` instead of `2, 3, 4`.",
+      "bad_actions": [
+        {
+          "tool": "doc.set_parameter",
+          "args": {
+            "name": "housing_w",
+            "expr": "32"
+          }
+        }
+      ],
+      "expected_failed_checks": [
+        "bom",
+        "drawing_balloons_svg",
+        "drawing_balloons_pdf",
+        "drawing_balloons_dxf"
+      ]
+    }
+  ]
+}

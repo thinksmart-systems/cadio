@@ -14,6 +14,7 @@ Supports two modes:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import itertools
 import json
@@ -231,6 +232,10 @@ class McpClient:
             stderr=subprocess.PIPE,
             env=env,
         )
+        assert self.proc.stdout is not None
+        self._stdout_fd = self.proc.stdout.fileno()
+        self._selector = selectors.DefaultSelector()
+        self._selector.register(self._stdout_fd, selectors.EVENT_READ)
         try:
             self.call_raw("initialize", {})
         except Exception:
@@ -246,36 +251,29 @@ class McpClient:
             pass
 
     def _readline_with_timeout(self) -> str:
-        assert self.proc.stdout is not None
-        fd = self.proc.stdout.fileno()
         deadline = time.monotonic() + self.timeout_sec
-        sel = selectors.DefaultSelector()
-        sel.register(fd, selectors.EVENT_READ)
-        try:
-            while True:
-                nl = self._buf.find(b"\n")
-                if nl != -1:
-                    raw_line = bytes(self._buf[: nl + 1])
-                    del self._buf[: nl + 1]
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                raw_line = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return raw_line.decode("utf-8")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._kill_and_reap()
+                raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+            events = self._selector.select(timeout=remaining)
+            if not events:
+                self._kill_and_reap()
+                raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
+            chunk = os.read(self._stdout_fd, 65536)
+            if not chunk:
+                if self._buf:
+                    raw_line = bytes(self._buf)
+                    self._buf.clear()
                     return raw_line.decode("utf-8")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._kill_and_reap()
-                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
-                events = sel.select(timeout=remaining)
-                if not events:
-                    self._kill_and_reap()
-                    raise subprocess.TimeoutExpired(cmd=self._cmd, timeout=self.timeout_sec)
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    if self._buf:
-                        raw_line = bytes(self._buf)
-                        self._buf.clear()
-                        return raw_line.decode("utf-8")
-                    return ""
-                self._buf.extend(chunk)
-        finally:
-            sel.close()
+                return ""
+            self._buf.extend(chunk)
 
     def call_raw(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._id += 1
@@ -289,19 +287,26 @@ class McpClient:
             raise RuntimeError(f"cadio mcp exited unexpectedly: {stderr.strip()}")
         return json.loads(line)
 
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> tuple[bool, Any, dict[str, Any]]:
         resp = self.call_raw("tools/call", {"name": name, "arguments": arguments})
         if "error" in resp:
             return True, {"kind": "rpc_error", "message": str(resp["error"])}, resp
         result = resp.get("result", {})
         is_error = bool(result.get("isError", False))
         sc = result.get("structuredContent")
-        if not isinstance(sc, dict):
+        if not isinstance(sc, (dict, list)):
             sc = {}
         return is_error, sc, result
 
     def close(self) -> None:
         try:
+            if self._selector is not None:
+                try:
+                    self._selector.unregister(self._stdout_fd)
+                except Exception:
+                    pass
+                self._selector.close()
+                self._selector = None
             if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             self.proc.wait(timeout=10)
@@ -316,6 +321,39 @@ class McpClient:
                     pass
             if self._owns_data_home:
                 shutil.rmtree(self.data_home, ignore_errors=True)
+
+
+_REAL_MCP_CLIENT = McpClient
+
+
+def measure_step_occt(occt_bin: Path | None, step_path: Path) -> dict[str, Any] | None:
+    """Measure a STEP file via independent Open CASCADE `check-step-transfer --measure-solids`."""
+    if not occt_bin or not occt_bin.exists() or not step_path.exists():
+        return None
+    try:
+        proc = subprocess.run(
+            [str(occt_bin), str(step_path), "--measure-solids"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            # The checker emits rows incrementally. Discard every row on failure.
+            return {
+                "ok": False,
+                "rejected": proc.returncode == 3,
+                "error": (proc.stderr or proc.stdout).strip()[:200],
+            }
+        solids = 0
+        total_vol = 0.0
+        for line in proc.stdout.splitlines():
+            parts = line.strip().split()
+            if parts and parts[0] == "SOLID" and len(parts) >= 14:
+                solids += 1
+                total_vol += float(parts[13])
+        return {"ok": solids > 0, "solids": solids, "volume": total_vol}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
 
 
 def _substitute_args(args: dict[str, Any], fixture_abs: str | None) -> dict[str, Any]:
@@ -665,13 +703,13 @@ def edit_checks(oracle: dict, observed: dict, *, reopened: bool) -> dict[str, bo
 
 def _geometry_checks(
     client: McpClient, oracle: dict[str, Any], observed: dict, *, step: bool = False, reopened: bool = False,
-) -> dict[str, bool | None]:
+) -> tuple[dict[str, bool | None], dict | None]:
     """Record each completed measurement before asking the session for the next one."""
     rep_err, report, _ = client.call_tool("observe.report", {})
     observed.update(volume=None if rep_err else report.get("volume"),
                     bodies=None if rep_err else report.get("bodies"))
     facts_err, facts, _ = client.call_tool("observe.facts", {})
-    bodies = facts.get("bodies") if not facts_err else None
+    bodies = facts.get("bodies") if not facts_err and isinstance(facts, dict) else None
     available = isinstance(bodies, list) and all(isinstance(b, dict) for b in bodies)
     layout = oracle.get("assembly")
     # Retain only the inputs used to recompute the geometric checks.
@@ -686,7 +724,7 @@ def _geometry_checks(
     observed.update(inspect_lint(client, bodies if available else None, layout, step=step))
     if not step and "parameter_edit" in oracle:
         measure_edit(client, oracle["parameter_edit"], observed, reopened=reopened)
-    return _observed_checks(observed, oracle, step=step, reopened=reopened)
+    return _observed_checks(observed, oracle, step=step, reopened=reopened), (facts if not facts_err and isinstance(facts, dict) else None)
 
 
 def _observed_checks(observed: dict, oracle: dict, *, step: bool, reopened: bool = False) -> dict[str, bool | None]:
@@ -735,20 +773,47 @@ def _observed_checks(observed: dict, oracle: dict, *, step: bool, reopened: bool
     return checks
 
 
-def stock_state(client: McpClient) -> dict | None:
-    """Fingerprint the live target independently of the save location or dirty flag."""
+def _strip_display_names(rows: list[Any]) -> list[Any]:
+    return [
+        {k: v for k, v in row.items() if k != "name"} if isinstance(row, dict) else row
+        for row in rows
+    ]
+
+
+def stock_state(client: McpClient, *, facts: dict[str, Any] | None = None) -> dict | None:
+    """Fingerprint the live target independently of the save location or dirty flag.
+
+    Returns both the exact full-state digest (`sha256` + `revision`) for strict intra-session
+    immutability and native `.cadio` revision binding, and `geometry_sha256` (stripping only
+    non-geometric feature/body display names) for semantic binding on setup-constructed controls.
+    When `facts` was already fetched from the exact same unmutated session state immediately
+    beforehand, callers may pass it directly to avoid redundant B-Rep fact recompilation.
+    """
     err, document, _ = client.call_tool("observe.document", {})
     if err or type(document.get("revision")) is not int or not document.get("features"):
         return None
-    err, facts, _ = client.call_tool("observe.facts", {})
-    if err or not facts.get("bodies"):
+    if facts is None:
+        err, facts, _ = client.call_tool("observe.facts", {})
+        if err or not isinstance(facts, dict):
+            return None
+    if not facts.get("bodies"):
         return None
     err, parameters, _ = client.call_tool("observe.parameters", {})
     if err or not all(isinstance(parameters.get(k), list) for k in ("parameters", "bindings")):
         return None
     state = [document.get("unit"), document["features"], facts["bodies"], parameters]
     digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
-    return {"revision": document["revision"], "sha256": digest}
+    geom_state = [
+        document.get("unit"),
+        _strip_display_names(document["features"]),
+        _strip_display_names(facts["bodies"]),
+        parameters,
+    ]
+    geom_digest = hashlib.sha256(json.dumps(geom_state, sort_keys=True).encode()).hexdigest()
+    return {"revision": document["revision"], "sha256": digest, "geometry_sha256": geom_digest}
+
+
+_REAL_STOCK_STATE = stock_state
 
 
 def matches_request(task: dict, tool: str, args: dict) -> bool:
@@ -777,10 +842,18 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
     return False
 
 
-def observe_call(client: McpClient, tool: str, args: dict, observed: dict, *, track_stock: bool) -> tuple[bool, dict]:
+def observe_call(
+    client: McpClient,
+    tool: str,
+    args: dict,
+    observed: dict,
+    *,
+    track_stock: bool,
+    before_stock: dict | None = None,
+) -> tuple[bool, dict]:
     """Keep completed requests even if a subsequent stock observation fails."""
     if track_stock:
-        event = dict(tool=tool, args=args, ok=None, before=stock_state(client))
+        event = dict(tool=tool, args=args, ok=None, before=before_stock if before_stock is not None else stock_state(client))
         observed["requests"].append(event)
     failed, data, _ = client.call_tool(tool, args)
     if failed:
@@ -793,9 +866,17 @@ def observe_call(client: McpClient, tool: str, args: dict, observed: dict, *, tr
     return failed, data
 
 
-def trial_call(client: McpClient, task: dict, tool: str, args: dict, observed: dict) -> tuple[bool, dict]:
+def trial_call(
+    client: McpClient,
+    task: dict,
+    tool: str,
+    args: dict,
+    observed: dict,
+    *,
+    before_stock: dict | None = None,
+) -> tuple[bool, dict]:
     requested = task["expect_refusal"] and matches_request(task, tool, args)
-    return observe_call(client, tool, args, observed, track_stock=requested)
+    return observe_call(client, tool, args, observed, track_stock=requested, before_stock=before_stock)
 
 
 def _refusal_checks(task: dict, observed: dict) -> dict[str, bool | None]:
@@ -892,13 +973,17 @@ def verify_live_session(
     allow_paths: list[str],
     work_dir: Path,
     observed: dict[str, Any],
+    *,
+    occt_bin: Path | None = None,
+    prewarmed_reopen: concurrent.futures.Future | None = None,
+    prewarmed_step: concurrent.futures.Future | None = None,
 ) -> dict[str, Any]:
     """Verify the current MCP session state against a task's declared oracle."""
     oracle = task["oracle"]
-    checks = _geometry_checks(client, oracle, observed)
 
     if task["expect_refusal"]:
-        observed["final_stock"] = stock_state(client)
+        checks, live_facts = _geometry_checks(client, oracle, observed)
+        observed["final_stock"] = stock_state(client, facts=live_facts) if stock_state is _REAL_STOCK_STATE else stock_state(client)
         checks.update(_refusal_checks(task, observed))
         false_pass = _confirmed_false_pass(checks)
         has_missing = any(v is None for v in checks.values())
@@ -916,59 +1001,196 @@ def verify_live_session(
             "observed": observed,
         }
 
-    def check_readback(session: McpClient, stage: str) -> bool:
-        observed[stage] = {}
-        results = _geometry_checks(session, oracle, observed[stage], step=stage == "step", reopened=stage == "reopened")
-        checks.update({f"{stage}_{key}": value for key, value in results.items()})
-        return all(results.values())
+    req_reopen = bool(oracle.get("require_reopen_survival"))
+    req_step = bool(oracle.get("require_step_readback"))
+    can_pipeline = (McpClient is _REAL_MCP_CLIENT) and (req_reopen or req_step)
 
-    # Rebuild + reopen survival check.
-    reopen_survived: bool | None = None
-    if oracle.get("require_reopen_survival"):
-        save_path = str(work_dir / f"{task['id']}.cadio")
-        save_err, _, _ = client.call_tool("doc.save", {"path": save_path})
-        if save_err or not os.path.isfile(save_path):
-            reopen_survived = False
-        else:
-            reopen_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
-            try:
-                open_err, _, _ = reopen_client.call_tool("doc.open", {"path": save_path})
-                if open_err:
-                    reopen_survived = False
-                else:
-                    reopen_survived = check_readback(reopen_client, "reopened")
-            finally:
-                reopen_client.close()
-        checks["reopen_survival"] = reopen_survived
+    def _run_reopen_stage(save_path: str, reopen_client: McpClient) -> tuple[bool, dict, dict[str, bool | None]]:
+        stage_obs: dict[str, Any] = {}
+        stage_checks: dict[str, bool | None] = {}
+        try:
+            open_err, _, _ = reopen_client.call_tool("doc.open", {"path": save_path})
+            if open_err:
+                return False, stage_obs, stage_checks
+            results, _ = _geometry_checks(reopen_client, oracle, stage_obs, step=False, reopened=True)
+            stage_checks = {f"reopened_{key}": value for key, value in results.items()}
+            return all(results.values()), stage_obs, stage_checks
+        finally:
+            reopen_client.close()
 
-    # Independent STEP export + fresh-session readback check.
-    step_readback_ok: bool | None = None
-    if oracle.get("require_step_readback"):
-        step_path = str(work_dir / f"{task['id']}.step")
-        exp_err, exp_sc, _ = client.call_tool("doc.export_step", {"path": step_path})
-        if exp_err or not os.path.isfile(step_path):
-            step_readback_ok = False
-        else:
-            step_text = Path(step_path).read_text(encoding="utf-8", errors="replace").strip()
-            header_ok = step_text.startswith("ISO-10303-21;") and step_text.endswith("END-ISO-10303-21;")
-            if not header_ok:
+    def _run_step_stage(
+        step_path: str, import_fn: str, rb_client: McpClient
+    ) -> tuple[bool, dict, dict[str, bool | None]]:
+        stage_obs: dict[str, Any] = {}
+        stage_checks: dict[str, bool | None] = {}
+        try:
+            imp_err, _, _ = rb_client.call_tool(import_fn, {"path": step_path})
+            if imp_err:
+                return False, stage_obs, stage_checks
+            results, _ = _geometry_checks(rb_client, oracle, stage_obs, step=True, reopened=False)
+            stage_checks = {f"step_{key}": value for key, value in results.items()}
+            return all(results.values()), stage_obs, stage_checks
+        finally:
+            rb_client.close()
+
+    def _check_occt(step_path: str) -> tuple[bool | None, dict[str, Any] | None]:
+        if occt_bin is None:
+            return None, None
+        reading = measure_step_occt(occt_bin, Path(step_path))
+        if not reading or not reading.get("ok"):
+            return False, reading
+        vol_ok = abs(float(reading["volume"]) - float(oracle["expected_volume"])) <= float(oracle["volume_tolerance"])
+        bodies_ok = int(reading["solids"]) == int(oracle["expected_bodies"])
+        return (vol_ok and bodies_ok), reading
+
+    if can_pipeline:
+        # Emit immutable read-only `.cadio` and `.step` snapshots first so live geometry checks,
+        # fresh-session reopen, fresh-session STEP readback, and independent OCCT verification
+        # all overlap on separate CPU cores without weakening any assertion or isolation boundary.
+        save_path: str | None = None
+        reopen_survived: bool | None = None
+        if req_reopen:
+            candidate = str(work_dir / f"{task['id']}.cadio")
+            save_err, _, _ = client.call_tool("doc.save", {"path": candidate})
+            if save_err or not os.path.isfile(candidate):
+                reopen_survived = False
+            else:
+                save_path = candidate
+
+        step_path: str | None = None
+        step_import_fn = "doc.import_step"
+        step_readback_ok: bool | None = None
+        if req_step:
+            candidate = str(work_dir / f"{task['id']}.step")
+            exp_err, exp_sc, _ = client.call_tool("doc.export_step", {"path": candidate})
+            if exp_err or not os.path.isfile(candidate):
                 step_readback_ok = False
             else:
-                rb_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
-                try:
-                    import_fn = (
+                step_text = Path(candidate).read_text(encoding="utf-8", errors="replace").strip()
+                if not (step_text.startswith("ISO-10303-21;") and step_text.endswith("END-ISO-10303-21;")):
+                    step_readback_ok = False
+                else:
+                    step_path = candidate
+                    step_import_fn = (
                         "doc.import_assembly"
-                        if exp_sc.get("kind") == "assembly" or int(oracle.get("expected_bodies", 1)) > 1
+                        if (isinstance(exp_sc, dict) and exp_sc.get("kind") == "assembly")
+                        or int(oracle.get("expected_bodies", 1)) > 1
                         else "doc.import_step"
                     )
-                    imp_err, _, _ = rb_client.call_tool(import_fn, {"path": step_path})
-                    if imp_err:
+
+        def _obtain(fut: concurrent.futures.Future | None) -> McpClient:
+            if fut is not None:
+                return fut.result()
+            return McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
+
+        def _discard(fut: concurrent.futures.Future | None) -> None:
+            if fut is None:
+                return
+            try:
+                fut.result().close()
+            except Exception:
+                pass
+
+        reopen_fut = None
+        step_fut = None
+        occt_fut = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as stage_pool:
+            if save_path is not None:
+                reopen_fut = stage_pool.submit(lambda: _run_reopen_stage(save_path, _obtain(prewarmed_reopen)))
+            else:
+                _discard(prewarmed_reopen)
+            if step_path is not None:
+                step_fut = stage_pool.submit(lambda: _run_step_stage(step_path, step_import_fn, _obtain(prewarmed_step)))
+                if occt_bin is not None:
+                    occt_fut = stage_pool.submit(_check_occt, step_path)
+            else:
+                _discard(prewarmed_step)
+
+            # Run live session geometry checks concurrently on this thread while reopen/step/OCCT execute.
+            checks, _ = _geometry_checks(client, oracle, observed)
+
+            if reopen_fut is not None:
+                reopen_survived, observed["reopened"], reopen_checks = reopen_fut.result()
+                checks.update(reopen_checks)
+            if req_reopen:
+                checks["reopen_survival"] = reopen_survived
+
+            if step_fut is not None:
+                step_readback_ok, observed["step"], step_checks = step_fut.result()
+                checks.update(step_checks)
+            if occt_fut is not None:
+                occt_ok, occt_reading = occt_fut.result()
+                observed["occt"] = occt_reading
+                if occt_ok is not None:
+                    checks["occt_readback"] = occt_ok
+                    if not occt_ok:
                         step_readback_ok = False
+            if req_step:
+                checks["independent_readback"] = step_readback_ok
+    else:
+        checks, _ = _geometry_checks(client, oracle, observed)
+
+        def check_readback(session: McpClient, stage: str) -> bool:
+            observed[stage] = {}
+            results, _ = _geometry_checks(session, oracle, observed[stage], step=stage == "step", reopened=stage == "reopened")
+            checks.update({f"{stage}_{key}": value for key, value in results.items()})
+            return all(results.values())
+
+        # Rebuild + reopen survival check.
+        reopen_survived = None
+        if req_reopen:
+            save_path = str(work_dir / f"{task['id']}.cadio")
+            save_err, _, _ = client.call_tool("doc.save", {"path": save_path})
+            if save_err or not os.path.isfile(save_path):
+                reopen_survived = False
+            else:
+                reopen_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
+                try:
+                    open_err, _, _ = reopen_client.call_tool("doc.open", {"path": save_path})
+                    if open_err:
+                        reopen_survived = False
                     else:
-                        step_readback_ok = check_readback(rb_client, "step")
+                        reopen_survived = check_readback(reopen_client, "reopened")
                 finally:
-                    rb_client.close()
-        checks["independent_readback"] = step_readback_ok
+                    reopen_client.close()
+            checks["reopen_survival"] = reopen_survived
+
+        # Independent STEP export + fresh-session readback check.
+        step_readback_ok = None
+        if req_step:
+            step_path = str(work_dir / f"{task['id']}.step")
+            exp_err, exp_sc, _ = client.call_tool("doc.export_step", {"path": step_path})
+            if exp_err or not os.path.isfile(step_path):
+                step_readback_ok = False
+            else:
+                step_text = Path(step_path).read_text(encoding="utf-8", errors="replace").strip()
+                header_ok = step_text.startswith("ISO-10303-21;") and step_text.endswith("END-ISO-10303-21;")
+                if not header_ok:
+                    step_readback_ok = False
+                else:
+                    rb_client = McpClient(cadio_bin, allow_paths, timeout_sec=client.timeout_sec)
+                    try:
+                        import_fn = (
+                            "doc.import_assembly"
+                            if (isinstance(exp_sc, dict) and exp_sc.get("kind") == "assembly")
+                            or int(oracle.get("expected_bodies", 1)) > 1
+                            else "doc.import_step"
+                        )
+                        imp_err, _, _ = rb_client.call_tool(import_fn, {"path": step_path})
+                        if imp_err:
+                            step_readback_ok = False
+                        else:
+                            step_readback_ok = check_readback(rb_client, "step")
+                    finally:
+                        rb_client.close()
+                    if occt_bin is not None:
+                        occt_ok, occt_reading = _check_occt(step_path)
+                        observed["occt"] = occt_reading
+                        if occt_ok is not None:
+                            checks["occt_readback"] = occt_ok
+                            if not occt_ok:
+                                step_readback_ok = False
+            checks["independent_readback"] = step_readback_ok
 
     has_missing = any(v is None for v in checks.values())
     all_ok = (not has_missing) and all(v is True for v in checks.values())
@@ -987,6 +1209,15 @@ def verify_live_session(
     }
 
 
+def _close_future_client(fut: concurrent.futures.Future | None) -> None:
+    if fut is None:
+        return
+    try:
+        fut.result().close()
+    except Exception:
+        pass
+
+
 def run_offline_task(
     task: dict[str, Any],
     cadio_bin: str,
@@ -995,6 +1226,7 @@ def run_offline_task(
     attempt: int = 1,
     timeout_sec: float = 120.0,
     cmd_override: list[str] | None = None,
+    occt_bin: Path | None = None,
 ) -> dict[str, Any]:
     """Execute one task's deterministic offline reference actions and verify its oracle."""
     if channel != "typed":
@@ -1006,7 +1238,28 @@ def run_offline_task(
     start = time.perf_counter()
     client: McpClient | None = None
     observed = trial_observations(task)
+    oracle = task["oracle"]
+    prewarm_pool: concurrent.futures.ThreadPoolExecutor | None = None
+    prewarmed_reopen: concurrent.futures.Future | None = None
+    prewarmed_step: concurrent.futures.Future | None = None
     try:
+        if (
+            McpClient is _REAL_MCP_CLIENT
+            and cmd_override is None
+            and not task["expect_refusal"]
+            and (oracle.get("require_reopen_survival") or oracle.get("require_step_readback"))
+        ):
+            # Overlap cold startup of isolated reopen/step sessions with live session boot & edits.
+            prewarm_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            if oracle.get("require_reopen_survival"):
+                prewarmed_reopen = prewarm_pool.submit(
+                    McpClient, cadio_bin, allow_paths, timeout_sec=timeout_sec
+                )
+            if oracle.get("require_step_readback"):
+                prewarmed_step = prewarm_pool.submit(
+                    McpClient, cadio_bin, allow_paths, timeout_sec=timeout_sec
+                )
+
         client = McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec, cmd_override=cmd_override)
         for action in task.get("setup_actions") or []:
             is_err, sc, _ = client.call_tool(
@@ -1025,8 +1278,8 @@ def run_offline_task(
                     "correct_refusal": False,
                     "false_pass": False,
                     "missing_check": True,
-                    "reopen_survived": False if task["oracle"].get("require_reopen_survival") else None,
-                    "independent_readback_ok": False if task["oracle"].get("require_step_readback") else None,
+                    "reopen_survived": False if oracle.get("require_reopen_survival") else None,
+                    "independent_readback_ok": False if oracle.get("require_step_readback") else None,
                     "human_interventions": 0,
                     "elapsed_ms": round(elapsed_ms, 2),
                     "error": sc,
@@ -1034,9 +1287,12 @@ def run_offline_task(
 
         if task["expect_refusal"]:
             observed["initial_stock"] = stock_state(client)
-        for action in task.get("reference_actions") or []:
+        for idx, action in enumerate(task.get("reference_actions") or []):
             args = _substitute_args(action.get("args") or {}, fixture_abs)
-            trial_call(client, task, action["tool"], args, observed)
+            # On the first reference action, `initial_stock` was just captured with zero intervening
+            # mutations; pass it directly instead of recompiling identical B-Rep facts twice.
+            reuse_before = observed.get("initial_stock") if (idx == 0 and task["expect_refusal"]) else None
+            trial_call(client, task, action["tool"], args, observed, before_stock=reuse_before)
 
         verdict = verify_live_session(
             client=client,
@@ -1045,7 +1301,13 @@ def run_offline_task(
             allow_paths=allow_paths,
             work_dir=work_dir,
             observed=observed,
+            occt_bin=occt_bin,
+            prewarmed_reopen=prewarmed_reopen,
+            prewarmed_step=prewarmed_step,
         )
+        # Ownership transferred to verify_live_session.
+        prewarmed_reopen = None
+        prewarmed_step = None
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return {
             "task_id": task["id"],
@@ -1061,9 +1323,79 @@ def run_offline_task(
     except (RuntimeError, BrokenPipeError, OSError) as exc:
         return interrupted_trial(task, channel, attempt, start, "subprocess_error", observed, str(exc))
     finally:
+        _close_future_client(prewarmed_reopen)
+        _close_future_client(prewarmed_step)
+        if prewarm_pool is not None:
+            prewarm_pool.shutdown(wait=False)
         if client is not None:
             client.close()
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _task_weight(task: dict[str, Any]) -> tuple[int, int, int]:
+    """Longest-Processing-Time (LPT) priority key so heaviest assemblies launch at t=0."""
+    oracle = task.get("oracle") or {}
+    assembly = oracle.get("assembly") or {}
+    fits = len(assembly.get("fits") or [])
+    bodies = int(oracle.get("expected_bodies") or 1)
+    stages = int(bool(oracle.get("require_reopen_survival"))) + int(bool(oracle.get("require_step_readback")))
+    return (fits, bodies, stages)
+
+
+def default_offline_workers(task_count: int) -> int:
+    # Each nominal task pipelines up to 3 concurrent `cadio mcp` stages (live + reopen + step);
+    # size top-level task concurrency to ~3/8 of logical cores so active processes stay <= cores
+    # without CFS thrashing or L3 cache contention on Amdahl-critical multi-body assemblies.
+    cpus = os.cpu_count() or 4
+    target = max(2, (cpus * 3) // 8)
+    return max(1, min(task_count, target))
+
+
+def run_offline_suite(
+    tasks: list[dict[str, Any]],
+    cadio_bin: str,
+    repo_root: Path,
+    *,
+    timeout_sec: float = 120.0,
+    workers: int | None = None,
+    occt_bin: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Run all offline tasks with LPT multi-core scheduling while returning deterministic manifest order."""
+    if not tasks:
+        return []
+    max_workers = default_offline_workers(len(tasks)) if workers is None else max(1, workers)
+    if max_workers == 1 or len(tasks) == 1:
+        return [
+            run_offline_task(
+                task,
+                cadio_bin,
+                repo_root,
+                attempt=1,
+                timeout_sec=timeout_sec,
+                occt_bin=occt_bin,
+            )
+            for task in tasks
+        ]
+
+    # Schedule heaviest tasks first (LPT) to minimize tail latency against Amdahl's critical path.
+    indexed = sorted(enumerate(tasks), key=lambda pair: (-_task_weight(pair[1])[0], -_task_weight(pair[1])[1], -_task_weight(pair[1])[2], pair[0]))
+    results: list[dict[str, Any] | None] = [None] * len(tasks)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        fut_to_idx = {
+            pool.submit(
+                run_offline_task,
+                task,
+                cadio_bin,
+                repo_root,
+                attempt=1,
+                timeout_sec=timeout_sec,
+                occt_bin=occt_bin,
+            ): idx
+            for idx, task in indexed
+        }
+        for fut in concurrent.futures.as_completed(fut_to_idx):
+            results[fut_to_idx[fut]] = fut.result()
+    return [r for r in results if r is not None]
 
 
 def _percentile(values: list[float], pct: float) -> float | None:
@@ -1478,6 +1810,8 @@ def main(argv: list[str] | None = None) -> int:
         default="offline-replay",
     )
     parser.add_argument("--cadio-bin", default=os.environ.get("CADIO_BIN", "cadio"))
+    parser.add_argument("--occt-bin", type=Path, default=None, help="Optional Open CASCADE check-step-transfer binary.")
+    parser.add_argument("--workers", type=int, default=None, help="Parallel worker count for offline-replay (default: auto CPU count).")
     parser.add_argument("--channel", choices=REQUIRED_CHANNELS, help="Headless offline replay supports typed only.")
     parser.add_argument("--timeout-sec", type=float, default=120.0)
     parser.add_argument("--trials-json", type=Path, default=None, help="Scorecard JSON from this manifest for score-trials mode.")
@@ -1501,22 +1835,32 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "offline-replay":
         if args.channel not in (None, "typed"):
             parser.error("headless MCP replay only supports --channel typed")
-        records = [
-            run_offline_task(
-                task,
-                args.cadio_bin,
-                args.repo_root,
-                attempt=1,
-                timeout_sec=args.timeout_sec,
-            )
-            for task in manifest["tasks"]
-        ]
+        occt_bin = args.occt_bin.resolve() if args.occt_bin is not None else None
+        if occt_bin is not None and not occt_bin.is_file():
+            parser.error(f"--occt-bin does not exist: {occt_bin}")
+        wall_start = time.perf_counter()
+        records = run_offline_suite(
+            manifest["tasks"],
+            args.cadio_bin,
+            args.repo_root,
+            timeout_sec=args.timeout_sec,
+            workers=args.workers,
+            occt_bin=occt_bin,
+        )
+        wall_ms = round((time.perf_counter() - wall_start) * 1000.0, 2)
+        used_workers = default_offline_workers(len(manifest["tasks"])) if args.workers is None else max(1, args.workers)
         report = score_trials(
             manifest,
             records,
             mode="offline_replay",
             manifest_digest=digest,
-            metadata={"cadio_bin": args.cadio_bin, "channel": "typed"},
+            metadata={
+                "cadio_bin": args.cadio_bin,
+                "channel": "typed",
+                "workers": used_workers,
+                "wall_elapsed_ms": wall_ms,
+                **({"occt_bin": str(occt_bin)} if occt_bin is not None else {}),
+            },
         )
     else:
         if args.channel is not None:

@@ -2251,6 +2251,23 @@
           10.0,
           20.0
         ],
+        "expected_bosses": [
+          {
+            "role": "tool",
+            "diameter": 4.0,
+            "height": 20.0,
+            "center": [
+              50.0,
+              0.0,
+              0.0
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        ],
         "volume_tolerance": 0.1,
         "expected_bodies": 2,
         "require_lint_clean": true,
