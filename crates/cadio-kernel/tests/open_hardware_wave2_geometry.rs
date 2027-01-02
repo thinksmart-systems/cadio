@@ -18,7 +18,7 @@ use std::f64::consts::PI;
 
 use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::capability::Limit;
-use cadio_kernel::classify::{PointLocation, classify_point};
+use cadio_kernel::classify::{PointLocation, PreparedRayFace, classify_point};
 use cadio_kernel::extrude::{extrude, extrude_on};
 use cadio_kernel::hlr::{
     ProjectedCurve2D, ProjectedEdgeKind, ProjectionView, orthographic_sheet, project_body,
@@ -1025,4 +1025,278 @@ fn nurbs_silhouette_preserves_sub_coarse_normal_reversals_and_hodograph_cull() {
         rational_diag.segments.is_empty(),
         "rational quarter-cylinder viewed along its outward bisector (1, 1, 0) has strictly positive n·forward and must emit zero silhouettes"
     );
+}
+
+#[test]
+fn distant_ray_origin_analytic_sphere_cylinder_and_cone_hits_are_exact() {
+    let tol = Tolerance::default();
+    let far_origin = Point3::new(1e8, 0.0, 0.0);
+    let neg_x = Vector3::new(-1.0, 0.0, 0.0);
+
+    // 1. Unit sphere at the origin hit from `(1e8, 0, 0)` along `(-1, 0, 0)`.
+    let sphere_body = Body {
+        id: id(400),
+        kind: BodyKind::Solid,
+        sweep: None,
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        curves: Vec::new(),
+        surfaces: vec![SurfaceDef::Sphere {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            radius: 1.0,
+        }],
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: id(401),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                domain: Some(Domain::new(
+                    0.0,
+                    std::f64::consts::TAU,
+                    -std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::FRAC_PI_2,
+                )),
+                tolerance: tol,
+            }],
+        }],
+        tolerance: tol,
+    };
+    let prep_sphere =
+        PreparedRayFace::new(&sphere_body, &sphere_body.shells[0].faces[0], tol).expect("prep");
+    let sphere_hits = prep_sphere.hits(far_origin, neg_x);
+    assert_eq!(
+        sphere_hits.len(),
+        2,
+        "unit sphere hit from x=1e8 must return both entry and exit roots, got {sphere_hits:?}"
+    );
+    assert!(
+        (sphere_hits[0].t - (1e8 - 1.0)).abs() <= 1e-6
+            && sphere_hits[0].point.distance(Point3::new(1.0, 0.0, 0.0)) <= 1e-7,
+        "unexpected entry sphere hit: {:?}",
+        sphere_hits[0]
+    );
+    assert!(
+        (sphere_hits[1].t - (1e8 + 1.0)).abs() <= 1e-6
+            && sphere_hits[1].point.distance(Point3::new(-1.0, 0.0, 0.0)) <= 1e-7,
+        "unexpected exit sphere hit: {:?}",
+        sphere_hits[1]
+    );
+    assert!(
+        prep_sphere.any_hit_before(far_origin, neg_x, 1e8, |_| true),
+        "any_hit_before(max_t=1e8) must detect the sphere obstruction at t=1e8-1"
+    );
+
+    // 2. Unit cylinder at the origin hit from `(1e8, 0, 0)` along `(-1, 0, 0)`.
+    let cyl_body = extrude(
+        &Profile::circle(1.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("unit cylinder");
+    let cyl_face = cyl_body.shells[0]
+        .faces
+        .iter()
+        .find(|f| {
+            matches!(
+                cyl_body.surface(f.surface),
+                Some(SurfaceDef::Cylinder { .. })
+            )
+        })
+        .expect("cylindrical wall face");
+    let prep_cyl = PreparedRayFace::new(&cyl_body, cyl_face, tol).expect("prep cyl");
+    let cyl_hits = prep_cyl.hits(far_origin, neg_x);
+    assert_eq!(
+        cyl_hits.len(),
+        2,
+        "unit cylinder hit from x=1e8 must return both hits, got {cyl_hits:?}"
+    );
+    assert!(
+        cyl_hits[0].point.distance(Point3::new(1.0, 0.0, 0.0)) <= 1e-7
+            && cyl_hits[1].point.distance(Point3::new(-1.0, 0.0, 0.0)) <= 1e-7,
+        "unexpected cylinder hits: {cyl_hits:?}"
+    );
+    assert!(prep_cyl.any_hit_before(far_origin, neg_x, 1e8, |_| true));
+
+    // 3. Cone (`apex=(0,0,0), axis=+Z, slope=0.5, z in [2, 8]`) hit from `(1e8, 0, 5)`.
+    let cone_body = Body {
+        id: id(402),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        curves: Vec::new(),
+        surfaces: vec![SurfaceDef::Cone {
+            apex: Point3::new(0.0, 0.0, 0.0),
+            axis: Vector3::new(0.0, 0.0, 1.0),
+            slope: 0.5,
+        }],
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: id(403),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                domain: Some(Domain::new(0.0, std::f64::consts::TAU, 2.0, 8.0)),
+                tolerance: tol,
+            }],
+        }],
+        tolerance: tol,
+    };
+    let prep_cone =
+        PreparedRayFace::new(&cone_body, &cone_body.shells[0].faces[0], tol).expect("prep cone");
+    let cone_hits = prep_cone.hits(Point3::new(1e8, 0.0, 5.0), neg_x);
+    assert_eq!(
+        cone_hits.len(),
+        2,
+        "cone hit from x=1e8 must return both hits, got {cone_hits:?}"
+    );
+    assert!(
+        cone_hits[0].point.distance(Point3::new(2.5, 0.0, 5.0)) <= 1e-7
+            && cone_hits[1].point.distance(Point3::new(-2.5, 0.0, 5.0)) <= 1e-7,
+        "unexpected cone hits: {cone_hits:?}"
+    );
+    assert!(prep_cone.any_hit_before(Point3::new(1e8, 0.0, 5.0), neg_x, 1e8, |_| true));
+}
+
+/// Build a closed lemon-torus cap solid bounded solely by a single latitude rim circle at `v_rim`
+/// (with `face.domain = None`) and a flat planar closing disk.
+///
+/// When `closes_lower_pole` is `true`, the retained cap spans `[-v_pole, v_rim]` with rim oriented
+/// along `-u` (even if `v_rim > 0`, placing the rim above the equator!) and top closing disk `+Z`.
+/// When `false`, the retained cap spans `[v_rim, +v_pole]` with rim oriented along `+u` (even if
+/// `v_rim < 0`, placing the rim below the equator!) and bottom closing disk `-Z`.
+fn make_lemon_torus_latitude_cap(
+    centre: Point3,
+    major: f64,
+    minor: f64,
+    v_rim: f64,
+    closes_lower_pole: bool,
+) -> Body {
+    let z_dir = Vector3::new(0.0, 0.0, 1.0);
+    let (e1, _) = CurveDef::basis(z_dir);
+    let r_rim = major + minor * v_rim.cos();
+    let z_rim = minor * v_rim.sin();
+    let disk_centre = centre + z_dir * z_rim;
+    let p_rim = disk_centre + e1 * r_rim;
+
+    let rim_curve = circle_arc(disk_centre, z_dir, p_rim, std::f64::consts::TAU);
+    let (torus_rim_sense, plane_normal, plane_rim_sense) = if closes_lower_pole {
+        (Sense::Reversed, z_dir, Sense::Forward)
+    } else {
+        (Sense::Forward, z_dir * -1.0, Sense::Reversed)
+    };
+    let co = |e, sense| Coedge {
+        edge: id(e),
+        sense,
+        pcurve: None,
+    };
+    let faces = vec![
+        Face {
+            id: id(20),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![co(10, torus_rim_sense)],
+            }],
+            tolerance: Tolerance::default(),
+        },
+        Face {
+            id: id(21),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![co(10, plane_rim_sense)],
+            }],
+            tolerance: Tolerance::default(),
+        },
+    ];
+    let mut body = Body {
+        kind: BodyKind::Solid,
+        id: id(410),
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        edges: vec![edge(10, 0, [1, 1])],
+        vertices: vec![vertex(1, p_rim)],
+        surfaces: vec![
+            SurfaceDef::torus(centre, z_dir, major, minor),
+            SurfaceDef::Plane {
+                origin: disk_centre,
+                normal: plane_normal,
+            },
+        ],
+        curves: vec![rim_curve],
+        tolerance: Tolerance::default(),
+    };
+    pcurve::fill_pcurves(&mut body);
+    body
+}
+
+#[test]
+fn lemon_torus_cap_selects_closing_pole_by_orientation_not_rim_height() {
+    // Major = -1, minor = 2 -> apex poles at v = ±pi/3.
+    // Lower cap spanning `[-pi/3, +0.3]` has its latitude rim at POSITIVE height `v = +0.3`,
+    // while upper cap spanning `[-0.3, +pi/3]` has its latitude rim at NEGATIVE height `v = -0.3`.
+    // Both have identical exact curved area `~12.26344` (not the complementary `~4.949`) and
+    // identical enclosed volume.
+    let (major, minor): (f64, f64) = (-1.0, 2.0);
+    let v_pole = (-major / minor).acos();
+    let v_low = -v_pole;
+    let v_hi = 0.3_f64;
+    let expected_curved_area = std::f64::consts::TAU
+        * minor
+        * (major * (v_hi - v_low) + minor * (v_hi.sin() - v_low.sin()));
+    let n = 4096usize;
+    let dv = (v_hi - v_low) / n as f64;
+    let mut expected_vol = 0.0;
+    for i in 0..n {
+        let v = v_low + (i as f64 + 0.5) * dv;
+        let rad = major + minor * v.cos();
+        expected_vol += PI * rad * rad * (minor * v.cos()) * dv;
+    }
+
+    for (v_rim, closes_lower_pole) in [(0.3, true), (-0.3, false)] {
+        let at_origin = make_lemon_torus_latitude_cap(
+            Point3::new(0.0, 0.0, 0.0),
+            major,
+            minor,
+            v_rim,
+            closes_lower_pole,
+        );
+        let shifted = make_lemon_torus_latitude_cap(
+            Point3::new(-12.5, 27.3, -8.9),
+            major,
+            minor,
+            v_rim,
+            closes_lower_pole,
+        );
+        validate(&at_origin).expect("origin lemon cap validates");
+        validate(&shifted).expect("shifted lemon cap validates");
+
+        let curved_area =
+            mass::face_area(&at_origin, &at_origin.shells[0].faces[0]).expect("curved face area");
+        assert!(
+            (curved_area - expected_curved_area).abs() / expected_curved_area <= 1e-8,
+            "v_rim={v_rim}, closes_lower_pole={closes_lower_pole}: curved area {curved_area} vs exact {expected_curved_area}"
+        );
+        let v0 = mass::try_volume(&at_origin).expect("origin lemon cap volume");
+        let v1 = mass::try_volume(&shifted).expect("shifted lemon cap volume");
+        assert!(
+            (v0 - expected_vol).abs() / expected_vol <= 1e-5,
+            "v_rim={v_rim}, closes_lower_pole={closes_lower_pole}: volume {v0} vs exact {expected_vol}"
+        );
+        assert!(
+            (v1 - v0).abs() / v0 <= 1e-10,
+            "v_rim={v_rim}, closes_lower_pole={closes_lower_pole}: translation invariance origin={v0} vs shifted={v1}"
+        );
+    }
 }

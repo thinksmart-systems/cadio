@@ -65,7 +65,12 @@ fn analytic_hit_ts(
     surface: &SurfaceDef,
     origin: Point3,
     direction: cadio_model::Vector3,
-) -> ([f64; 2], usize) {
+) -> ([(f64, Point3); 2], usize) {
+    let empty = ([(0.0, origin); 2], 0);
+    let d_sq = direction.dot(direction);
+    if !d_sq.is_finite() || d_sq <= 1e-24 {
+        return empty;
+    }
     match surface {
         SurfaceDef::Plane {
             origin: plane_origin,
@@ -73,13 +78,13 @@ fn analytic_hit_ts(
         } => {
             let denom = normal.dot(direction);
             if denom.abs() <= 1e-15 {
-                return ([0.0, 0.0], 0);
+                return empty;
             }
             let t = (*plane_origin - origin).dot(*normal) / denom;
             if t.is_finite() {
-                ([t, 0.0], 1)
+                ([(t, origin + direction * t), (0.0, origin)], 1)
             } else {
-                ([0.0, 0.0], 0)
+                empty
             }
         }
         SurfaceDef::Cylinder {
@@ -88,42 +93,61 @@ fn analytic_hit_ts(
             radius,
         } => {
             let Some(a) = axis.normalized() else {
-                return ([0.0, 0.0], 0);
+                return empty;
             };
             let oc = origin - *cyl_origin;
-            let dp = oc - a * oc.dot(a);
-            let dd = direction - a * direction.dot(a);
+            let oa = oc.dot(a);
+            let da = direction.dot(a);
+            let dp = oc - a * oa;
+            let dd = direction - a * da;
             let aa = dd.dot(dd);
             if aa <= 1e-18 {
-                return ([0.0, 0.0], 0);
+                return empty;
             }
-            let bb = 2.0 * dp.dot(dd);
-            let cc = dp.dot(dp) - radius * radius;
-            let disc = bb * bb - 4.0 * aa * cc;
-            if disc < -1e-12 * aa * radius * radius {
-                return ([0.0, 0.0], 0);
+            // Shift to the ray's closest approach to the cylinder axis to prevent catastrophic
+            // cancellation in `dp·dp - r^2` when `origin` is far from a small cylinder.
+            let t_mid = -dp.dot(dd) / aa;
+            let q = dp + dd * t_mid;
+            let r = radius.abs();
+            let q_len = q.length();
+            let disc = (r - q_len) * (r + q_len);
+            if disc < -1e-12 * r * r {
+                return empty;
             }
-            let sq = disc.max(0.0).sqrt();
-            let inv = 0.5 / aa;
-            ([(-bb - sq) * inv, (-bb + sq) * inv], 2)
+            let h = (disc.max(0.0) / aa).sqrt();
+            let t0 = t_mid - h;
+            let t1 = t_mid + h;
+            let p0 = *cyl_origin + (q - dd * h) + a * (oa + da * t0);
+            let p1 = *cyl_origin + (q + dd * h) + a * (oa + da * t1);
+            ([(t0, p0), (t1, p1)], 2)
         }
         SurfaceDef::Sphere { centre, radius } => {
+            // Hearn-Baker closest-approach formulation avoids `|oc|^2 - r^2` cancellation for
+            // distant ray origins (e.g., `|origin - centre| = 1e8, radius = 1`).
             let oc = origin - *centre;
-            let bb = 2.0 * oc.dot(direction);
-            let cc = oc.dot(oc) - radius * radius;
-            let disc = bb * bb - 4.0 * cc;
-            if disc < -1e-12 * radius * radius {
-                return ([0.0, 0.0], 0);
+            let t_mid = -oc.dot(direction) / d_sq;
+            let q = oc + direction * t_mid;
+            let r = radius.abs();
+            let q_len = q.length();
+            let disc = (r - q_len) * (r + q_len);
+            if disc < -1e-12 * r * r {
+                return empty;
             }
-            let sq = disc.max(0.0).sqrt();
-            ([0.5 * (-bb - sq), 0.5 * (-bb + sq)], 2)
+            let h = (disc.max(0.0) / d_sq).sqrt();
+            let p0 = *centre + (q - direction * h);
+            let p1 = *centre + (q + direction * h);
+            ([(t_mid - h, p0), (t_mid + h, p1)], 2)
         }
         SurfaceDef::Cone { apex, axis, slope } => {
             let Some(a) = axis.normalized() else {
-                return ([0.0, 0.0], 0);
+                return empty;
             };
             let k2 = slope * slope;
-            let oc = origin - *apex;
+            let oc_raw = origin - *apex;
+            // Shift the ray origin to closest approach to the cone apex so distant ray origins
+            // do not overwhelm `o_perp^2 - k^2 * oa^2` in floating-point arithmetic.
+            let t_shift = -oc_raw.dot(direction) / d_sq;
+            let oc = oc_raw + direction * t_shift;
             let da = direction.dot(a);
             let oa = oc.dot(a);
             let d_perp = direction - a * da;
@@ -133,30 +157,37 @@ fn analytic_hit_ts(
             let cc = o_perp.dot(o_perp) - k2 * oa * oa;
             if aa.abs() <= 1e-14 {
                 if bb.abs() <= 1e-14 {
-                    return ([0.0, 0.0], 0);
+                    return empty;
                 }
-                let t = -cc / bb;
+                let dt = -cc / bb;
+                let t = t_shift + dt;
                 return if t.is_finite() {
-                    ([t, 0.0], 1)
+                    ([(t, *apex + oc + direction * dt), (0.0, origin)], 1)
                 } else {
-                    ([0.0, 0.0], 0)
+                    empty
                 };
             }
             let disc = bb * bb - 4.0 * aa * cc;
             let scale = aa.abs() * (o_perp.dot(o_perp) + k2 * oa * oa).max(1.0);
             if disc < -1e-12 * scale {
-                return ([0.0, 0.0], 0);
+                return empty;
             }
             let sq = disc.max(0.0).sqrt();
-            let inv = 0.5 / aa;
-            let mut t0 = (-bb - sq) * inv;
-            let mut t1 = (-bb + sq) * inv;
-            if t1 < t0 {
-                std::mem::swap(&mut t0, &mut t1);
+            let q_quad = -0.5 * (bb + if bb >= 0.0 { sq } else { -sq });
+            let (mut dt0, mut dt1) = if q_quad.abs() > 1e-30 {
+                (q_quad / aa, cc / q_quad)
+            } else {
+                let inv = 0.5 / aa;
+                ((-bb - sq) * inv, (-bb + sq) * inv)
+            };
+            if dt1 < dt0 {
+                std::mem::swap(&mut dt0, &mut dt1);
             }
-            ([t0, t1], 2)
+            let p0 = *apex + oc + direction * dt0;
+            let p1 = *apex + oc + direction * dt1;
+            ([(t_shift + dt0, p0), (t_shift + dt1, p1)], 2)
         }
-        _ => ([0.0, 0.0], 0),
+        _ => empty,
     }
 }
 
@@ -233,16 +264,15 @@ impl<'a> PreparedRayFace<'a> {
         let inv_tol = self.trim.bound.max(1e-6);
         let ((u0, u1), (v0, v1)) = self.trim.chart.range;
         let mut last_t: Option<f64> = None;
-        for &t in &ts[..count] {
+        for &(t, point) in &ts[..count] {
             if !t.is_finite() || t <= 0.0 || t > max_t {
                 continue;
             }
             if last_t.is_some_and(|prev| {
-                (t - prev).abs() <= self.trim.bound.max(GRAZE * (1.0 + t.abs()))
+                (t - prev).abs() <= self.trim.bound.max(1e-12 * (1.0 + t.abs()))
             }) {
                 continue;
             }
-            let point = origin + direction * t;
             let Some((raw_u, raw_v)) = self.trim.surface.invert(point, None, inv_tol) else {
                 continue;
             };

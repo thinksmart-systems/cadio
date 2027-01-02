@@ -443,6 +443,7 @@ fn torus_trimmed_integrals(
     let (mut periodic_uv_area, mut periodic_area, mut periodic_vol) = (0.0, 0.0, 0.0);
     let mut periodic_du_sum = 0.0;
     let mut periodic_c_dot_rho_du = 0.0;
+    let mut periodic_v_sample: Option<f64> = None;
     let mut pole_v_hint: Option<f64> = None;
 
     for loop_ in &face.loops {
@@ -552,6 +553,9 @@ fn torus_trimmed_integrals(
             periodic_uv_area += uv_area;
             periodic_area += area_loop;
             periodic_vol += vol_loop;
+            if periodic_v_sample.is_none() {
+                periodic_v_sample = previous_v;
+            }
         } else if uv_area.abs() > 1e-14 {
             let orient = if loop_.internal {
                 -uv_area.signum()
@@ -563,27 +567,39 @@ fn torus_trimmed_integrals(
         }
     }
 
-    // A lemon/spindle polar cap bounded by a single periodic latitude loop (`|periodic_du_sum| ≈ TAU`)
+    // A lemon/spindle polar cap bounded by a single periodic latitude loop (`|periodic_du_sum| > 0`)
     // closes at its apex pole `v_pole` where `R + r cos(v_pole) == 0`; include that pole boundary's
     // constant-v antiderivative term so Green's theorem integrates `[v_rim, v_pole]` exactly.
     if major_radius <= 0.0 && major_radius + minor_radius > 0.0 && periodic_du_sum.abs() > 1e-3 {
         let pole_abs = (-major_radius / minor_radius).clamp(-1.0, 1.0).acos();
+        let base_turn = periodic_v_sample.map_or(0.0, |v| (v / tau).round() * tau);
+        let domain_pole_sign = face
+            .domain
+            .filter(|d| d.v1 > d.v0 && d.v1 - d.v0 < tau)
+            .and_then(|d| {
+                let touches_pos = (d.v1 - (base_turn + pole_abs)).abs() <= 1e-5;
+                let touches_neg = (d.v0 - (base_turn - pole_abs)).abs() <= 1e-5;
+                match (touches_pos, touches_neg) {
+                    (true, false) => Some(1.0),
+                    (false, true) => Some(-1.0),
+                    _ => None,
+                }
+            });
+        // Priority: (1) an explicit pole vertex touched by a face edge (`pole_v_hint`),
+        // (2) an unambiguous single-pole `face.domain`, or (3) exact B-Rep orientation:
+        // `periodic_du_sum * face.sense.sign() > 0` means the retained face lies toward `+v_pole`,
+        // while `< 0` means it lies toward `-v_pole` regardless of the rim's height sign.
         let pole_sign = pole_v_hint
             .map(|v| if v < 0.0 { -1.0 } else { 1.0 })
+            .or(domain_pole_sign)
             .unwrap_or_else(|| {
-                let mut sum_h = 0.0;
-                for c in face.loops.iter().flat_map(|l| &l.coedges) {
-                    if let Some(e) = body.edge(c.edge) {
-                        for vid in e.vertices {
-                            if let Some(v) = body.vertex(vid) {
-                                sum_h += (v.point - centre).dot(unit_axis);
-                            }
-                        }
-                    }
+                if periodic_du_sum * face.sense.sign() > 0.0 {
+                    1.0
+                } else {
+                    -1.0
                 }
-                if sum_h < 0.0 { -1.0 } else { 1.0 }
             });
-        let v_pole = pole_sign * pole_abs;
+        let v_pole = base_turn + pole_sign * pole_abs;
         let w = -periodic_du_sum;
         let (sin_v, cos_v) = v_pole.sin_cos();
         let sin_2v = (2.0 * v_pole).sin();
