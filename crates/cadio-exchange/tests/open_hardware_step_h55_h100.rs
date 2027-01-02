@@ -370,6 +370,42 @@ fn h55_h100_cluster2_step_entity_readers_and_degenerate_torus_roundtrip() {
         check_fixture_roundtrip(tag, file, solids, vol, max_rel);
         check_fixture_cadio_and_occt_roundtrip(tag, file, solids, vol, max_rel, expect_degen);
     }
+
+    // Geometry-bearing `MAPPED_ITEM` / `REPRESENTATION_MAP` inside an actual `SHAPE_REPRESENTATION`
+    // must be explicitly refused rather than silently dropping placements or duplicate instances.
+    let mapped_shape_step = TempStep::new("refuse_mapped_shape");
+    fs::write(
+        &mapped_shape_step.0,
+        "ISO-10303-21;\n\
+         HEADER;\n\
+         FILE_DESCRIPTION(('mapped shape'),'2;1');\n\
+         FILE_NAME('mapped.step','2026-01-01T00:00:00',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
+         ENDSEC;\n\
+         DATA;\n\
+         #1 = CARTESIAN_POINT('', (0., 0., 0.));\n\
+         #2 = CARTESIAN_POINT('', (25., 0., 0.));\n\
+         #3 = DIRECTION('', (0., 0., 1.));\n\
+         #4 = DIRECTION('', (1., 0., 0.));\n\
+         #5 = AXIS2_PLACEMENT_3D('', #1, #3, #4);\n\
+         #6 = AXIS2_PLACEMENT_3D('', #2, #3, #4);\n\
+         #7 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI., .METRE.));\n\
+         #8 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#7)) REPRESENTATION_CONTEXT('', '3D'));\n\
+         #9 = ADVANCED_BREP_SHAPE_REPRESENTATION('', (), #8);\n\
+         #10 = REPRESENTATION_MAP(#5, #9);\n\
+         #11 = MAPPED_ITEM('', #10, #6);\n\
+         #12 = SHAPE_REPRESENTATION('', (#11), #8);\n\
+         ENDSEC;\n\
+         END-ISO-10303-21;\n",
+    )
+    .expect("write synthetic mapped shape STEP");
+    let err = read_step_with_report_as(&mapped_shape_step.0, Unit::Millimetre)
+        .expect_err("geometry-bearing MAPPED_ITEM in SHAPE_REPRESENTATION must be refused");
+    assert!(
+        matches!(err, StepError::Unknown { ref entity } if entity == "MAPPED_ITEM" || entity == "REPRESENTATION_MAP")
+            || matches!(err, StepError::Unsupported(_)),
+        "expected explicit Unknown/Unsupported refusal for geometry-bearing MAPPED_ITEM, got {err:?}"
+    );
 }
 
 #[test]

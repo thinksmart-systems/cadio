@@ -62,9 +62,30 @@ impl Part21 {
 
 fn shape_dependencies(entities: &BTreeMap<u64, &ParsedInstance>) -> BTreeSet<u64> {
     let carries_solid = entities.values().any(|entity| entity.is_brep_solid());
+    // Representations explicitly bound to a product shape definition remain shape roots even if
+    // combined with `DRAUGHTING_MODEL`; unbound `DRAUGHTING_MODEL` complex views (e.g. AP242
+    // presentation wrappers that mix in `TESSELLATED_SHAPE_REPRESENTATION`) are ancillary.
+    let bound_shape_reps: BTreeSet<u64> = entities
+        .values()
+        .filter_map(|instance| {
+            let ParsedInstance::Simple {
+                entity, arguments, ..
+            } = instance
+            else {
+                return None;
+            };
+            if entity != "SHAPE_DEFINITION_REPRESENTATION" {
+                return None;
+            }
+            entity_refs(arguments).nth(1)
+        })
+        .collect();
     let mut pending: Vec<_> = entities
         .values()
-        .filter(|entity| entity.is_shape_root(carries_solid))
+        .filter(|entity| {
+            !(entity.has_kind("DRAUGHTING_MODEL") && !bound_shape_reps.contains(&entity.number()))
+                && entity.is_shape_root(carries_solid)
+        })
         .map(|e| e.number())
         .collect();
     pending.extend(entities.values().filter_map(|instance| {

@@ -245,10 +245,6 @@ pub(super) struct Part21 {
     /// AP242 `TESSELLATED_SOLID` id -> triangulated face ids.
     pub(super) tessellated_solids: BTreeMap<u64, Vec<u64>>,
     pub(super) tessellated_solid_ids: Vec<u64>,
-    /// `REPRESENTATION_MAP` id -> `(mapping_origin, mapped_representation)`.
-    pub(super) representation_maps: BTreeMap<u64, (u64, u64)>,
-    /// `MAPPED_ITEM` id -> `(mapping_source, mapping_target)`.
-    pub(super) mapped_items: BTreeMap<u64, (u64, u64)>,
 }
 
 impl Part21 {
@@ -1058,25 +1054,6 @@ impl Part21 {
                         minor,
                     },
                 ));
-            }
-            "REPRESENTATION_MAP" => {
-                let items = arguments_of(inside(&arguments));
-                if items.len() != 2 {
-                    return Err(malformed(
-                        "REPRESENTATION_MAP needs mapping_origin and mapped_representation"
-                            .to_owned(),
-                    ));
-                }
-                let origin = reference_of(items[0]).map_err(malformed)?;
-                let mapped_rep = reference_of(items[1]).map_err(malformed)?;
-                self.representation_maps
-                    .insert(number, (origin, mapped_rep));
-            }
-            "MAPPED_ITEM" => {
-                let items = named(&arguments, 2).map_err(malformed)?;
-                let source = reference_of(items[0]).map_err(malformed)?;
-                let target = reference_of(items[1]).map_err(malformed)?;
-                self.mapped_items.insert(number, (source, target));
             }
             "SURFACE_OF_REVOLUTION" => {
                 let items = named(&arguments, 2).map_err(malformed)?;
