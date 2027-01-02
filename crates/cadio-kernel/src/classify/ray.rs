@@ -39,9 +39,6 @@ struct PatchCell {
     center_du: cadio_model::Vector3,
     center_dv: cadio_model::Vector3,
     center_normal: cadio_model::Vector3,
-    /// True when sampled normals across the patch stay within ~17° of `center_normal`, so a
-    /// projected tangent-plane seed is a strong first guess before trying the corner seeds.
-    monotone: bool,
 }
 
 /// Precomputed trim chart and lazily built patch bounding boxes for repeated ray queries.
@@ -229,7 +226,7 @@ impl<'a> PreparedRayFace<'a> {
                         v0 + (v1 - v0) * j as f64 / PATCH_STEPS as f64,
                         v0 + (v1 - v0) * (j + 1) as f64 / PATCH_STEPS as f64,
                     );
-                    let (bounds, obb, center_pt, center_du, center_dv, center_normal, monotone) =
+                    let (bounds, obb, center_pt, center_du, center_dv, center_normal) =
                         patch_cell_summary(
                             self.trim.surface,
                             refined_nurbs.as_ref(),
@@ -245,7 +242,6 @@ impl<'a> PreparedRayFace<'a> {
                         center_du,
                         center_dv,
                         center_normal,
-                        monotone,
                     });
                 }
             }
@@ -348,18 +344,12 @@ impl<'a> PreparedRayFace<'a> {
         }
         candidates[..count].sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum SeedOutcome {
-            Accepted,
-            ConvergedInPatch,
-            Missed,
-        }
         const CORNER_SEEDS: [(f64, f64); 4] =
             [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
         let target = (self.trim.bound * 1e-2).max(f64::MIN_POSITIVE);
         for &(_, idx) in &candidates[..count] {
             let patch = &patches[idx];
-            let mut try_seed = |seed: (f64, f64)| -> SeedOutcome {
+            let mut try_seed = |seed: (f64, f64)| -> bool {
                 let Some((u, v, t)) = newton_hit(
                     self.trim.surface,
                     seed,
@@ -369,24 +359,15 @@ impl<'a> PreparedRayFace<'a> {
                     self.trim.bound,
                     target,
                 ) else {
-                    return SeedOutcome::Missed;
-                };
-                let in_patch = u >= patch.u_range.0
-                    && u <= patch.u_range.1
-                    && v >= patch.v_range.0
-                    && v <= patch.v_range.1;
-                let miss_outcome = if in_patch {
-                    SeedOutcome::ConvergedInPatch
-                } else {
-                    SeedOutcome::Missed
+                    return false;
                 };
                 if t <= 0.0 || t > max_t {
-                    return miss_outcome;
+                    return false;
                 }
                 let point = origin + direction * t;
                 let on_rim = self.trim.chart.rim_within(point, self.trim.bound * 4.0);
                 if !on_rim && !covers_uv(&self.trim.chart, (u, v)) {
-                    return miss_outcome;
+                    return false;
                 }
                 let at = self.trim.surface.eval(u, v);
                 let grazing = on_rim || direction.dot(at.normal).abs() <= GRAZE;
@@ -397,22 +378,18 @@ impl<'a> PreparedRayFace<'a> {
                     point,
                     grazing,
                 };
-                if accept(&hit) {
-                    SeedOutcome::Accepted
-                } else {
-                    miss_outcome
-                }
+                accept(&hit)
             };
 
-            if patch.monotone && direction.dot(patch.center_normal).abs() >= 0.35 {
+            // Try the center tangent-plane projection first for an immediate early exit when it
+            // lands on an accepted hit; if not accepted, always continue through all four corner
+            // seeds so multi-crossing patches can never skip an earlier intersection.
+            if patch.center_normal.length() > 0.5
+                && direction.dot(patch.center_normal).abs() >= 0.35
+            {
                 let seed = linear_patch_seed(patch, origin, direction);
-                match try_seed(seed) {
-                    SeedOutcome::Accepted => return true,
-                    // On a monotone patch whose normal stays within ~18 deg of center_normal and
-                    // whose ray angle is at least ~20.5 deg off tangent, D·N has constant sign so
-                    // the ray crosses the patch at most once; skip the 4 redundant corner solves.
-                    SeedOutcome::ConvergedInPatch => continue,
-                    SeedOutcome::Missed => {}
+                if try_seed(seed) {
+                    return true;
                 }
             }
             for (fu, fv) in CORNER_SEEDS {
@@ -420,7 +397,7 @@ impl<'a> PreparedRayFace<'a> {
                     patch.u_range.0 + (patch.u_range.1 - patch.u_range.0) * fu,
                     patch.v_range.0 + (patch.v_range.1 - patch.v_range.0) * fv,
                 );
-                if try_seed(seed) == SeedOutcome::Accepted {
+                if try_seed(seed) {
                     return true;
                 }
             }
@@ -446,27 +423,6 @@ impl<'a> PreparedRayFace<'a> {
         for patch in self.patches() {
             if ray_patch_bounds(origin, direction, patch).is_none() {
                 continue;
-            }
-            if patch.monotone && direction.dot(patch.center_normal).abs() >= 0.35 {
-                let seed = linear_patch_seed(patch, origin, direction);
-                if let Some((u, v, t)) = newton_hit(
-                    self.trim.surface,
-                    seed,
-                    origin,
-                    direction,
-                    self.trim.chart.range,
-                    self.trim.bound,
-                    target,
-                ) {
-                    found.push((t, u, v));
-                    if u >= patch.u_range.0
-                        && u <= patch.u_range.1
-                        && v >= patch.v_range.0
-                        && v <= patch.v_range.1
-                    {
-                        continue;
-                    }
-                }
             }
             for su in 0..2 {
                 for sv in 0..2 {
@@ -586,10 +542,8 @@ fn patch_cell_summary(
     cadio_model::Vector3,
     cadio_model::Vector3,
     cadio_model::Vector3,
-    bool,
 ) {
     let mut points = Vec::with_capacity(9);
-    let mut normals = Vec::with_capacity(9);
     let mut center_pt = Point3::new(0.0, 0.0, 0.0);
     let mut center_du = cadio_model::Vector3::ZERO;
     let mut center_dv = cadio_model::Vector3::ZERO;
@@ -600,7 +554,6 @@ fn patch_cell_summary(
             let v = patch.1.0 + (patch.1.1 - patch.1.0) * j as f64 / 2.0;
             let sample = surface.eval(u, v);
             points.push(sample.point);
-            normals.push(sample.normal);
             if i == 1 && j == 1 {
                 center_pt = sample.point;
                 center_du = sample.du;
@@ -609,10 +562,6 @@ fn patch_cell_summary(
             }
         }
     }
-    let monotone = center_normal.length() > 0.5
-        && normals
-            .iter()
-            .all(|n| n.length() > 0.5 && n.dot(center_normal) >= 0.95);
     let sampled_bounds = Aabb3::from_points(points).unwrap_or_else(|| {
         let zero = cadio_model::Point3::new(0.0, 0.0, 0.0);
         Aabb3::new(zero, zero)
@@ -645,7 +594,6 @@ fn patch_cell_summary(
         center_du,
         center_dv,
         center_normal,
-        monotone,
     )
 }
 

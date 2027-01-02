@@ -1300,3 +1300,72 @@ fn lemon_torus_cap_selects_closing_pole_by_orientation_not_rim_height() {
         );
     }
 }
+
+#[test]
+fn ray_any_hit_before_and_hits_do_not_skip_corner_seeds_on_multi_crossing_nurbs() {
+    // Regular one-span cubic NURBS graph `S(u, v) = (u, v, 100000*(u-0.01)*(u-0.03)*(u-0.05))`
+    // over `[0, 1]^2`. A +X ray from `(-1, 0.47, 0)` crosses the first 1/8 subpatch three times
+    // at `u = 0.01 (t = 1.01)`, `u = 0.03 (t = 1.03)`, and `u = 0.05 (t = 1.05)`. Even if the
+    // center tangent-plane seed converges to `u = 0.05` (`t = 1.05 > max_t = 1.04`),
+    // `any_hit_before` must still explore the corner seeds and find the earlier crossing.
+    let a = 100_000.0_f64;
+    let c0 = a * (-0.01 * 0.03 * 0.05);
+    let c1 = a * (0.01 * 0.03 + 0.01 * 0.05 + 0.03 * 0.05);
+    let c2 = a * -(0.01 + 0.03 + 0.05);
+    let c3 = a;
+    let bz = [
+        c0,
+        c0 + c1 / 3.0,
+        c0 + (2.0 * c1 + c2) / 3.0,
+        c0 + c1 + c2 + c3,
+    ];
+    let control: Vec<Vec<Point3>> = (0..4)
+        .map(|k| {
+            let x = (k as f64) / 3.0;
+            vec![Point3::new(x, 0.0, bz[k]), Point3::new(x, 1.0, bz[k])]
+        })
+        .collect();
+    let patch = NurbsSurface::new(
+        3,
+        1,
+        control,
+        vec![vec![1.0, 1.0]; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("valid multi-crossing cubic NURBS");
+    let tol = Tolerance::default();
+    let body = Body {
+        id: id(420),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        curves: Vec::new(),
+        surfaces: vec![SurfaceDef::Nurbs(Box::new(patch))],
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: id(421),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+                tolerance: tol,
+            }],
+        }],
+        tolerance: tol,
+    };
+    let prep = PreparedRayFace::new(&body, &body.shells[0].faces[0], tol).expect("prep");
+    let origin = Point3::new(-1.0, 0.47, 0.0);
+    let dir = Vector3::new(1.0, 0.0, 0.0);
+    assert!(
+        prep.any_hit_before(origin, dir, 1.04, |_| true),
+        "any_hit_before(max_t=1.04) must detect the earlier crossing at t=1.03"
+    );
+    let all_hits = prep.hits(origin, dir);
+    assert!(
+        all_hits.iter().any(|h| (h.t - 1.03).abs() <= 1e-4),
+        "hits() must include the u=0.03 crossing at t=1.03, got {all_hits:?}"
+    );
+}
