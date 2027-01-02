@@ -1889,7 +1889,18 @@
         "require_zero_clashes": true,
         "require_zero_floating_bodies": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "request_matcher": {
+          "tool": "doc.mate",
+          "exact_fields": {
+            "parent.entity": "f1",
+            "child.entity": "f1",
+            "kind.kind": "coincident"
+          },
+          "nonempty_string_fields": [
+            "id"
+          ]
+        }
       }
     },
     {
@@ -1898,7 +1909,7 @@
       "split": "unseen",
       "expect_refusal": true,
       "title": "Unseen negative control: refuse adjustment of nonexistent assembly mate",
-      "prompt": "With examples/verified-edits/pcb_enclosure.cadio seated cleanly at H=38 mm, attempt `doc.set_mate_value` on nonexistent mate `nonexistent_slide`. Must refuse cleanly while preserving all 12 bodies and 19 fits unchanged.",
+      "prompt": "With examples/verified-edits/pcb_enclosure.cadio seated cleanly at H=38 mm, attempt `doc.set_mate_value` on nonexistent mate `nonexistent_slide` with `value: 24.5`. Must refuse cleanly while preserving all 12 bodies and 19 fits unchanged.",
       "fixture_path": "examples/verified-edits/pcb_enclosure.cadio",
       "setup_actions": [
         {
@@ -2185,7 +2196,16 @@
         "require_zero_clashes": true,
         "require_zero_floating_bodies": true,
         "require_reopen_survival": false,
-        "require_step_readback": false
+        "require_step_readback": false,
+        "request_matcher": {
+          "tool": "doc.set_mate_value",
+          "exact_fields": {
+            "id": "nonexistent_slide"
+          },
+          "finite_number_fields": [
+            "value"
+          ]
+        }
       }
     },
     {
@@ -7729,6 +7749,17 @@
               1
             ]
           ]
+        },
+        "request_matcher": {
+          "tool": "doc.add_drawing_annotation",
+          "exact_fields": {
+            "sheet": "PCB",
+            "body": "f26",
+            "entity_id": 999999
+          },
+          "nonempty_string_fields": [
+            "view"
+          ]
         }
       }
     },
@@ -8060,6 +8091,18 @@
               4
             ]
           ]
+        },
+        "request_matcher": {
+          "tool": "doc.add_drawing_balloons",
+          "exact_fields": {
+            "sheet": "Joint"
+          },
+          "nonempty_string_fields": [
+            "view"
+          ],
+          "list_contains_fields": {
+            "occurrences": "f999"
+          }
         }
       }
     }

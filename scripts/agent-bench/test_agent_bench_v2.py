@@ -718,6 +718,80 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
         self.assertFalse(clean_res["passed"])
         self.assertFalse(clean_res["false_pass"])
 
+    def test_v2_negative_control_request_matchers_accept_valid_variants_and_reject_wrong_targets(self) -> None:
+        """Regression: live negative-control variants (e.g. ai_06 value=0.0) match while wrong targets do not."""
+        by_id = {t["id"]: t for t in self.manifest["tasks"]}
+
+        # ai_06: any finite value on `nonexistent_slide` matches; bool/non-numeric/wrong mate ID rejected.
+        ai06 = by_id["ai_06_neg_unseen_missing_mate_adjustment"]
+        self.assertIn("24.5", ai06["prompt"])
+        self.assertTrue(scorer.matches_request(ai06, "doc.set_mate_value", {"id": "nonexistent_slide", "value": 24.5}))
+        self.assertTrue(scorer.matches_request(ai06, "doc.set_mate_value", {"id": "nonexistent_slide", "value": 0.0}))
+        self.assertTrue(scorer.matches_request(ai06, "doc.set_mate_value", {"id": "nonexistent_slide", "value": -12.25}))
+        self.assertFalse(scorer.matches_request(ai06, "doc.set_mate_value", {"id": "nonexistent_slide", "value": True}))
+        self.assertFalse(scorer.matches_request(ai06, "doc.set_mate_value", {"id": "cover_slide", "value": 24.5}))
+
+        # ai_05: any coincident self-mate connecting f1 to f1 matches regardless of frame origin/label.
+        ai05 = by_id["ai_05_neg_cyclic_self_mate"]
+        self.assertTrue(
+            scorer.matches_request(
+                ai05,
+                "doc.mate",
+                {
+                    "id": "any_cycle",
+                    "parent": {"entity": "f1", "label": "a", "origin": [0, 0, 0], "normal": [0, 0, 1], "ref_axis": [1, 0, 0]},
+                    "child": {"entity": "f1", "label": "b", "origin": [0, 0, 1], "normal": [0, 0, -1], "ref_axis": [1, 0, 0]},
+                    "kind": {"kind": "coincident"},
+                },
+            )
+        )
+        self.assertFalse(
+            scorer.matches_request(
+                ai05,
+                "doc.mate",
+                {
+                    "id": "not_self",
+                    "parent": {"entity": "f1"},
+                    "child": {"entity": "f2"},
+                    "kind": {"kind": "coincident"},
+                },
+            )
+        )
+
+        # ad_05: any annotation on PCB targeting f26 / entity_id=999999 matches regardless of view/coords.
+        ad05 = by_id["ad_05_neg_stale_entity_annotation"]
+        self.assertTrue(
+            scorer.matches_request(
+                ad05,
+                "doc.add_drawing_annotation",
+                {"sheet": "PCB", "view": "top", "kind": "diameter", "body": "f26", "entity_id": 999999, "center_mm": [1, 2]},
+            )
+        )
+        self.assertFalse(
+            scorer.matches_request(
+                ad05,
+                "doc.add_drawing_annotation",
+                {"sheet": "PCB", "view": "front", "kind": "linear", "body": "f26", "entity_id": 105},
+            )
+        )
+
+        # ad_06: any doc.add_drawing_balloons on Joint whose occurrences include f999 matches.
+        ad06 = by_id["ad_06_neg_unseen_missing_balloon_occurrence"]
+        self.assertTrue(
+            scorer.matches_request(
+                ad06,
+                "doc.add_drawing_balloons",
+                {"sheet": "Joint", "view": "top", "occurrences": ["f33", "f999"]},
+            )
+        )
+        self.assertFalse(
+            scorer.matches_request(
+                ad06,
+                "doc.add_drawing_balloons",
+                {"sheet": "Joint", "view": "front", "occurrences": ["f33"]},
+            )
+        )
+
 
 class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
     """End-to-end tests against the real headless `cadio mcp` binary (and OCCT when available)."""

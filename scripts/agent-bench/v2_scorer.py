@@ -221,6 +221,17 @@ def validate_v2_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REP
             kinds = oracle.get("expected_refusal_kinds")
             if not isinstance(kinds, list) or not kinds:
                 errors.append(f"{tid}: negative control requires expected_refusal_kinds")
+            matcher = oracle.get("request_matcher")
+            if matcher is not None:
+                if not isinstance(matcher, dict) or not isinstance(matcher.get("tool"), str) or not matcher["tool"]:
+                    errors.append(f"{tid}: invalid request_matcher")
+                else:
+                    ref_acts = task.get("reference_actions") or []
+                    if not any(
+                        isinstance(a, dict) and scorer.matches_request(task, a.get("tool", ""), a.get("args") or {})
+                        for a in ref_acts
+                    ):
+                        errors.append(f"{tid}: reference_actions do not satisfy oracle.request_matcher")
         else:
             if group == "assembly_interference":
                 init_clashes = oracle.get("initial_clashes")

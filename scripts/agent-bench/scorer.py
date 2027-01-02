@@ -816,8 +816,31 @@ def stock_state(client: McpClient, *, facts: dict[str, Any] | None = None) -> di
 _REAL_STOCK_STATE = stock_state
 
 
+def _lookup_dotted_field(mapping: dict, dotted: str) -> tuple[bool, Any]:
+    cur: Any = mapping
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _json_value_equal(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) != isinstance(expected, bool):
+        return False
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _json_value_equal(actual[k], expected[k]) for k in expected
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _json_value_equal(a, e) for a, e in zip(actual, expected)
+        )
+    return actual == expected
+
+
 def matches_request(task: dict, tool: str, args: dict) -> bool:
-    """Compare effective arguments while preserving the exact call for replay."""
+    """Compare effective arguments (or declarative `oracle.request_matcher`) while preserving exact calls."""
     if not isinstance(tool, str) or not isinstance(args, dict):
         return False
     # Only static command defaults. Never infer the selected target or revision.
@@ -831,6 +854,31 @@ def matches_request(task: dict, tool: str, args: dict) -> bool:
         return values | {k: v for k, v in defaults.items() if values.get(k) is None}
 
     actual = effective(args)
+
+    matcher = (task.get("oracle") or {}).get("request_matcher")
+    if isinstance(matcher, dict):
+        if tool != matcher.get("tool"):
+            return False
+        for dotted, expected_val in (matcher.get("exact_fields") or {}).items():
+            ok, found = _lookup_dotted_field(actual, dotted)
+            if not ok or not _json_value_equal(found, expected_val):
+                return False
+        for dotted in matcher.get("finite_number_fields") or []:
+            ok, found = _lookup_dotted_field(actual, dotted)
+            if not ok or not is_finite_number(found):
+                return False
+        for dotted in matcher.get("nonempty_string_fields") or []:
+            ok, found = _lookup_dotted_field(actual, dotted)
+            if not ok or not isinstance(found, str) or not found.strip():
+                return False
+        for dotted, required_item in (matcher.get("list_contains_fields") or {}).items():
+            ok, found = _lookup_dotted_field(actual, dotted)
+            if not ok or not isinstance(found, list) or not any(
+                _json_value_equal(item, required_item) for item in found
+            ):
+                return False
+        return True
+
     for action in task.get("reference_actions") or []:
         if tool != action["tool"]:
             continue
