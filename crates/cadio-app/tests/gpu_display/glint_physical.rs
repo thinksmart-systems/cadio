@@ -136,11 +136,11 @@ fn glint_physical_pack_reload_motion_settle_still_and_raw_reference() {
             let mut varied = style.clone();
             let pack = Arc::make_mut(&mut varied.pbr_packs.get_mut("probe").unwrap().pack);
             if normal {
-                for texel in pack.normal_mips.chunks_exact_mut(4) {
+                for texel in pack.normal_mips.as_chunks_mut::<4>().0 {
                     texel.copy_from_slice(&[70, 190, 218, 255]);
                 }
             } else {
-                for texel in pack.mra_mips.chunks_exact_mut(4) {
+                for texel in pack.mra_mips.as_chunks_mut::<4>().0 {
                     texel[0] = 32;
                 }
             }
