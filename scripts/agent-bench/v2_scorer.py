@@ -567,6 +567,53 @@ def _verify_configs(
         checks.update(sub_checks)
         obs["configs"][cfg_name] = sub_obs
 
+    # Validate EVERY remaining declared configuration not covered by `required_configs` so an agent
+    # cannot sneak a broken or unrequested SKU past `forbidden_configs` under a renamed/extra name.
+    extra_names = sorted(n for n in declared_names if isinstance(n, str) and n not in req_cfgs)
+    if not oracle.get("allow_extra_configs", False):
+        checks[prefix + "unexpected_configs_absent"] = len(extra_names) == 0
+    if extra_names:
+        obs["unexpected_configs"] = extra_names
+    for extra_name in extra_names:
+        c_prefix = f"{prefix}config:{extra_name}:"
+        act_err, act_res, _ = client.call_tool("doc.activate_configuration", {"name": extra_name})
+        if act_err or not isinstance(act_res, dict):
+            checks[c_prefix + "activate"] = False
+            continue
+        checks[c_prefix + "activate"] = True
+        f_err, facts_res, _ = client.call_tool("observe.facts", {})
+        extra_bodies = (
+            facts_res.get("bodies")
+            if (not f_err and isinstance(facts_res, dict) and isinstance(facts_res.get("bodies"), list))
+            else None
+        )
+        l_err, lint_res, _ = client.call_tool(
+            "observe.lint", {"include_contacts": True, "check_connectivity": True}
+        )
+        c_err, clash_res, _ = client.call_tool("observe.clash", {"highlight": False})
+        lint_dict = lint_res if (not l_err and isinstance(lint_res, dict)) else None
+        if c_err or not isinstance(clash_res, dict):
+            checks[c_prefix + "clashes"] = None
+        else:
+            checks[c_prefix + "clashes"] = _check_clashes_zero(clash_res, lint_dict or {})
+        if lint_dict is None:
+            checks[c_prefix + "lint_clean"] = None
+            checks[c_prefix + "zero_floating_bodies"] = None
+        else:
+            checks[c_prefix + "lint_clean"] = lint_dict.get("clean") is True
+            expected_count = (
+                len(extra_bodies)
+                if extra_bodies is not None
+                else int(oracle.get("expected_bodies") or 1)
+            )
+            checks[c_prefix + "zero_floating_bodies"] = _check_zero_floating(
+                lint_dict, extra_bodies, expected_count
+            )
+        obs["configs"][extra_name] = {
+            "clashes": None if (c_err or not isinstance(clash_res, dict)) else clash_res.get("clashes"),
+            "lint": lint_dict,
+        }
+
     return checks, obs
 
 
@@ -643,17 +690,26 @@ def _verify_drawing_exports(
 
 
 def _verify_cadio_config_directives(cadio_path: Path, oracle: dict[str, Any]) -> bool:
-    """Confirm `.cadio` text persists `! config` and `! active_config` directives."""
+    """Confirm `.cadio` text persists `! config` and `! active_config` directives without stray SKUs."""
     text = cadio_path.read_text(encoding="utf-8", errors="replace")
-    for cfg_name in oracle.get("required_configs", {}):
-        if f"! config {cfg_name} " not in text and f"! config {cfg_name}\n" not in text:
-            return False
+    persisted_configs: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("! config "):
+            parts = line.split()
+            if len(parts) >= 3:
+                persisted_configs.add(parts[2])
+    required = set(oracle.get("required_configs", {}).keys())
+    if not required.issubset(persisted_configs):
+        return False
     active = oracle.get("expected_active_config")
-    if active and f"! active_config {active}\n" not in text:
+    if active and not any(line.strip() == f"! active_config {active}" for line in text.splitlines()):
         return False
     for forbidden in oracle.get("forbidden_configs") or []:
-        if f"! config {forbidden} " in text or f"! config {forbidden}\n" in text:
+        if forbidden in persisted_configs:
             return False
+    if not oracle.get("allow_extra_configs", False) and not persisted_configs.issubset(required):
+        return False
     return True
 
 
@@ -805,8 +861,10 @@ def run_v2_task(
                 return fut.result()
             return scorer.McpClient(cadio_bin, allow_paths, timeout_sec=timeout_sec)
 
-        def _run_reopen() -> tuple[bool, dict[str, bool | None], dict[str, Any]]:
-            rc = _obtain(prewarmed_reopen)
+        def _run_reopen(
+            client_fut: concurrent.futures.Future | None,
+        ) -> tuple[bool, dict[str, bool | None], dict[str, Any]]:
+            rc = _obtain(client_fut)
             r_checks: dict[str, bool | None] = {}
             r_obs: dict[str, Any] = {}
             try:
@@ -831,8 +889,10 @@ def run_v2_task(
             finally:
                 rc.close()
 
-        def _run_step() -> tuple[bool, dict[str, bool | None], dict[str, Any]]:
-            sc_client = _obtain(prewarmed_step)
+        def _run_step(
+            client_fut: concurrent.futures.Future | None,
+        ) -> tuple[bool, dict[str, bool | None], dict[str, Any]]:
+            sc_client = _obtain(client_fut)
             s_checks: dict[str, bool | None] = {}
             s_obs: dict[str, Any] = {}
             try:
@@ -861,10 +921,10 @@ def run_v2_task(
         occt_fut = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as stage_pool:
             if req_reopen and reopen_saved:
-                reopen_fut = stage_pool.submit(_run_reopen)
+                reopen_fut = stage_pool.submit(_run_reopen, prewarmed_reopen)
                 prewarmed_reopen = None
             if req_step and step_exported:
-                step_fut = stage_pool.submit(_run_step)
+                step_fut = stage_pool.submit(_run_step, prewarmed_step)
                 prewarmed_step = None
                 if occt_bin is not None:
                     occt_fut = stage_pool.submit(_run_occt)
@@ -963,7 +1023,7 @@ def run_v2_task(
         scorer._close_future_client(prewarmed_reopen)
         scorer._close_future_client(prewarmed_step)
         if prewarm_pool is not None:
-            prewarm_pool.shutdown(wait=False)
+            prewarm_pool.shutdown(wait=True)
         if client is not None:
             client.close()
         shutil.rmtree(work_dir, ignore_errors=True)

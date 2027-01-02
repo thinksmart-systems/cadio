@@ -1091,20 +1091,34 @@ def verify_live_session(
             except Exception:
                 pass
 
+        def _run_reopen_from_future(
+            path: str, client_fut: concurrent.futures.Future | None
+        ) -> tuple[bool, dict[str, Any], dict[str, bool | None]]:
+            return _run_reopen_stage(path, _obtain(client_fut))
+
+        def _run_step_from_future(
+            path: str, import_fn: str, client_fut: concurrent.futures.Future | None
+        ) -> tuple[bool, dict[str, Any], dict[str, bool | None]]:
+            return _run_step_stage(path, import_fn, _obtain(client_fut))
+
         reopen_fut = None
         step_fut = None
         occt_fut = None
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as stage_pool:
             if save_path is not None:
-                reopen_fut = stage_pool.submit(lambda: _run_reopen_stage(save_path, _obtain(prewarmed_reopen)))
+                reopen_fut = stage_pool.submit(_run_reopen_from_future, save_path, prewarmed_reopen)
+                prewarmed_reopen = None
             else:
                 _discard(prewarmed_reopen)
+                prewarmed_reopen = None
             if step_path is not None:
-                step_fut = stage_pool.submit(lambda: _run_step_stage(step_path, step_import_fn, _obtain(prewarmed_step)))
+                step_fut = stage_pool.submit(_run_step_from_future, step_path, step_import_fn, prewarmed_step)
+                prewarmed_step = None
                 if occt_bin is not None:
                     occt_fut = stage_pool.submit(_check_occt, step_path)
             else:
                 _discard(prewarmed_step)
+                prewarmed_step = None
 
             # Run live session geometry checks concurrently on this thread while reopen/step/OCCT execute.
             checks, _ = _geometry_checks(client, oracle, observed)
@@ -1326,7 +1340,7 @@ def run_offline_task(
         _close_future_client(prewarmed_reopen)
         _close_future_client(prewarmed_step)
         if prewarm_pool is not None:
-            prewarm_pool.shutdown(wait=False)
+            prewarm_pool.shutdown(wait=True)
         if client is not None:
             client.close()
         shutil.rmtree(work_dir, ignore_errors=True)

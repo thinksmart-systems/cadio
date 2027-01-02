@@ -5,6 +5,7 @@ Discoverable via both `python3 -m unittest discover -s scripts/agent-bench` and 
 
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import json
 import math
@@ -12,6 +13,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -302,6 +305,252 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
             self.assertTrue(report["metadata"]["auth_failed"])
             self.assertEqual(report["overall"]["scheduled"], 18)
 
+    def test_delayed_stage_workers_consume_prewarmed_clients_without_leaks(self) -> None:
+        """Regression for prewarmed future ownership transfer in both v2_scorer and scorer."""
+        lock = threading.Lock()
+        counts = {"created": 0, "closed": 0}
+
+        class FakeMcpClient:
+            def __init__(self, cadio_bin, allow_paths, timeout_sec=120.0, cmd_override=None):
+                self.timeout_sec = timeout_sec
+                self._closed = False
+                with lock:
+                    counts["created"] += 1
+
+            def call_tool(self, name, args):
+                if name == "doc.save":
+                    Path(args["path"]).write_text("! cadio 1\n", encoding="utf-8")
+                    return False, {"ok": True}, {}
+                if name == "doc.export_step":
+                    Path(args["path"]).write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+                    return False, {"kind": "solid"}, {}
+                if name in ("doc.open", "doc.import_step", "doc.import_assembly"):
+                    return False, {"ok": True}, {}
+                if name == "observe.report":
+                    return False, {"volume": 1000.0, "bodies": 1}, {}
+                if name == "observe.facts":
+                    return (
+                        False,
+                        {
+                            "bodies": [
+                                {
+                                    "id": "part_1",
+                                    "name": "part",
+                                    "volume": 1000.0,
+                                    "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+                                }
+                            ]
+                        },
+                        {},
+                    )
+                if name == "observe.clash":
+                    return False, {"clashes": []}, {}
+                if name == "observe.lint":
+                    return (
+                        False,
+                        {
+                            "clean": True,
+                            "findings": [],
+                            "component_count": 1,
+                            "floating_bodies": [],
+                            "contacts": [],
+                        },
+                        {},
+                    )
+                return False, {}, {}
+
+            def close(self):
+                with lock:
+                    if not self._closed:
+                        self._closed = True
+                        counts["closed"] += 1
+
+        real_executor = concurrent.futures.ThreadPoolExecutor
+
+        class DelayedStageExecutor(real_executor):
+            def submit(self, fn, /, *args, **kwargs):
+                def delayed():
+                    # Guarantee submitting thread clears prewarmed_reopen/prewarmed_step first.
+                    time.sleep(0.05)
+                    return fn(*args, **kwargs)
+
+                return super().submit(delayed)
+
+        v2_task = {
+            "id": "test_prewarm_ownership_v2",
+            "group": "assembly_interference",
+            "split": "dev",
+            "expect_refusal": False,
+            "setup_actions": [],
+            "reference_actions": [],
+            "oracle": {
+                "expected_bodies": 1,
+                "expected_volume": 1000.0,
+                "volume_tolerance": 0.1,
+                "expected_extents": [10.0, 10.0, 10.0],
+                "extent_tolerance": 0.1,
+                "require_lint_clean": True,
+                "require_zero_clashes": True,
+                "require_zero_floating_bodies": True,
+                "require_reopen_survival": True,
+                "require_step_readback": True,
+            },
+        }
+        v1_task = {
+            "id": "test_prewarm_ownership_v1",
+            "group": "new_part",
+            "split": "dev",
+            "expect_refusal": False,
+            "setup_actions": [],
+            "reference_actions": [],
+            "oracle": {
+                "expected_bodies": 1,
+                "expected_volume": 1000.0,
+                "volume_tolerance": 0.1,
+                "expected_extents": [10.0, 10.0, 10.0],
+                "extent_tolerance": 0.1,
+                "require_lint_clean": True,
+                "require_reopen_survival": True,
+                "require_step_readback": True,
+            },
+        }
+
+        with (
+            mock.patch.object(scorer, "McpClient", FakeMcpClient),
+            mock.patch.object(scorer, "_REAL_MCP_CLIENT", FakeMcpClient),
+            mock.patch.object(v2_scorer.concurrent.futures, "ThreadPoolExecutor", DelayedStageExecutor),
+            mock.patch.object(scorer.concurrent.futures, "ThreadPoolExecutor", DelayedStageExecutor),
+        ):
+            res_v2 = v2_scorer.run_v2_task(v2_task, "cadio", REPO_ROOT)
+            self.assertTrue(res_v2["passed"], res_v2)
+            self.assertEqual(counts["created"], 3, f"expected 3 clients (live+reopen+step), got {counts}")
+            self.assertEqual(counts["closed"], 3, f"expected all 3 clients closed cleanly, got {counts}")
+
+            counts["created"] = 0
+            counts["closed"] = 0
+            res_v1 = scorer.run_offline_task(v1_task, "cadio", REPO_ROOT)
+            self.assertTrue(res_v1["passed"], res_v1)
+            self.assertEqual(counts["created"], 3, f"expected 3 clients in v1, got {counts}")
+            self.assertEqual(counts["closed"], 3, f"expected all 3 clients closed in v1, got {counts}")
+
+    def test_extra_broken_and_unexpected_configurations_are_rejected(self) -> None:
+        """Regression: _verify_configs & _verify_cadio_config_directives reject extra or broken SKUs."""
+
+        class FakeConfigClient:
+            def __init__(self, extra_behavior: str) -> None:
+                self.extra_behavior = extra_behavior
+                self.active = "Standard"
+
+            def call_tool(self, name, args):
+                if name == "observe.configurations":
+                    return (
+                        False,
+                        {
+                            "active": "Standard",
+                            "configurations": [{"name": "Standard"}, {"name": "ExtraDraft"}],
+                        },
+                        {},
+                    )
+                if name == "doc.activate_configuration":
+                    target = args["name"]
+                    if target == "ExtraDraft" and self.extra_behavior == "refuse_activate":
+                        return True, {"kind": "invalid_configuration"}, {}
+                    self.active = target
+                    return False, {"active": target, "parameters": {"H": 32.0}}, {}
+                if name == "observe.report":
+                    if self.active == "ExtraDraft" and self.extra_behavior == "clash_and_float":
+                        return False, {"volume": 2000.0, "bodies": 2}, {}
+                    return False, {"volume": 1000.0, "bodies": 1}, {}
+                if name == "observe.facts":
+                    if self.active == "ExtraDraft" and self.extra_behavior == "clash_and_float":
+                        return (
+                            False,
+                            {
+                                "bodies": [
+                                    {"id": "box_1", "name": "box", "volume": 1000.0, "bounds": [[0, 0, 0], [10, 10, 10]]},
+                                    {"id": "lid_1", "name": "lid", "volume": 1000.0, "bounds": [[0, 0, 15], [10, 10, 25]]},
+                                ]
+                            },
+                            {},
+                        )
+                    return (
+                        False,
+                        {"bodies": [{"id": "box_1", "name": "box", "volume": 1000.0, "bounds": [[0, 0, 0], [10, 10, 10]]}]},
+                        {},
+                    )
+                if name == "observe.clash":
+                    if self.active == "ExtraDraft" and self.extra_behavior == "clash_and_float":
+                        return False, {"clashes": [{"a": "box_1", "b": "lid_1", "volume": 12.0}]}, {}
+                    return False, {"clashes": []}, {}
+                if name == "observe.lint":
+                    if self.active == "ExtraDraft" and self.extra_behavior == "clash_and_float":
+                        return (
+                            False,
+                            {
+                                "clean": False,
+                                "findings": [{"code": "floating_body"}],
+                                "component_count": 2,
+                                "floating_bodies": ["lid_1"],
+                                "contacts": [],
+                            },
+                            {},
+                        )
+                    return (
+                        False,
+                        {
+                            "clean": True,
+                            "findings": [],
+                            "component_count": 1,
+                            "floating_bodies": [],
+                            "contacts": [],
+                        },
+                        {},
+                    )
+                return False, {}, {}
+
+        oracle = {
+            "expected_active_config": "Standard",
+            "required_configs": {
+                "Standard": {
+                    "parameters": {"H": 32.0},
+                    "expected_bodies": 1,
+                    "expected_volume": 1000.0,
+                    "volume_tolerance": 0.1,
+                    "expected_extents": [10.0, 10.0, 10.0],
+                    "extent_tolerance": 0.1,
+                    "require_lint_clean": True,
+                    "require_zero_clashes": True,
+                    "require_zero_floating_bodies": True,
+                }
+            },
+        }
+
+        checks_refuse, _ = v2_scorer._verify_configs(FakeConfigClient("refuse_activate"), oracle)
+        self.assertFalse(checks_refuse["unexpected_configs_absent"])
+        self.assertFalse(checks_refuse["config:ExtraDraft:activate"])
+
+        # Even if a task explicitly opts into allow_extra_configs, a broken extra SKU MUST fail!
+        oracle_allow_extra = dict(oracle, allow_extra_configs=True)
+        checks_allow_refuse, _ = v2_scorer._verify_configs(FakeConfigClient("refuse_activate"), oracle_allow_extra)
+        self.assertNotIn("unexpected_configs_absent", checks_allow_refuse)
+        self.assertFalse(checks_allow_refuse["config:ExtraDraft:activate"])
+
+        checks_clash, _ = v2_scorer._verify_configs(FakeConfigClient("clash_and_float"), oracle_allow_extra)
+        self.assertTrue(checks_clash["config:ExtraDraft:activate"])
+        self.assertFalse(checks_clash["config:ExtraDraft:clashes"])
+        self.assertFalse(checks_clash["config:ExtraDraft:lint_clean"])
+        self.assertFalse(checks_clash["config:ExtraDraft:zero_floating_bodies"])
+
+        # Stray `! config ExtraDraft` in `.cadio` text must also be rejected when unexpected configs are disallowed.
+        with tempfile.TemporaryDirectory() as td:
+            cadio_path = Path(td) / "extra.cadio"
+            cadio_path.write_text(
+                "! config Standard H=32\n! config ExtraDraft H=99\n! active_config Standard\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(v2_scorer._verify_cadio_config_directives(cadio_path, oracle))
+            self.assertTrue(v2_scorer._verify_cadio_config_directives(cadio_path, oracle_allow_extra))
+
 
 class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
     """End-to-end tests against the real headless `cadio mcp` binary (and OCCT when available)."""
@@ -327,6 +576,35 @@ class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
                 self.assertTrue(res["rejected"], f"FALSE PASS on {pnc['id']}: {res}")
                 self.assertFalse(res["false_pass"])
                 self.assertEqual(res["missed_checks"], [])
+
+    def test_mc01_extra_broken_config_rejected_live_and_reopened(self) -> None:
+        """End-to-end headless check: valid Standard/Seated/Tall + extra broken SKU fails live & reopen."""
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, _ = v2_scorer.load_v2_manifest()
+        mc01 = next(t for t in manifest["tasks"] if t["id"] == "mc_01_pcb_enclosure_fix_all_skus")
+        bad_actions = list(mc01["reference_actions"]) + [
+            {
+                "tool": "doc.set_configuration",
+                "args": {"name": "ExtraBroken", "parameters": {"H": 36.0, "seat_gap": 4.0}},
+            },
+            {
+                "tool": "doc.activate_configuration",
+                "args": {"name": "Tall"},
+            },
+        ]
+        res = v2_scorer.run_v2_task(mc01, cadio_bin, REPO_ROOT, actions_override=bad_actions)
+        self.assertFalse(res["passed"], f"extra broken SKU must NOT pass: {res}")
+        self.assertFalse(res["reopen_survived"], f"reopen must also catch extra broken SKU: {res}")
+        checks = res["checks"]
+        self.assertIs(checks.get("unexpected_configs_absent"), False)
+        self.assertIs(checks.get("reopened_unexpected_configs_absent"), False)
+        self.assertIs(checks.get("reopened_config_directives"), False)
+        self.assertIs(checks.get("config:ExtraBroken:lint_clean"), False)
+        self.assertIs(checks.get("config:ExtraBroken:zero_floating_bodies"), False)
+        self.assertIs(checks.get("reopened_config:ExtraBroken:lint_clean"), False)
+        self.assertIs(checks.get("reopened_config:ExtraBroken:zero_floating_bodies"), False)
 
 
 if __name__ == "__main__":

@@ -85,18 +85,18 @@ and `#537` `FatalAuthError` fail-fast handling).
 | Open CASCADE OCCT readback (nominal) | `24/24 (100.0%)` |
 | Correct refusals (negative controls, incl. `se_10`) | `6/6 (100.0%)` |
 | False passes | **`0`** |
-| Wall-clock (`workers=6`) | **`9.923 s`** (`median 1383.6 ms`, `p95 5029.7 ms`) |
+| Wall-clock (`workers=6`) | **`9.122 s`** (`median 1287.5 ms`, `p95 4758.8 ms`) |
 
 ### Agent-Bench v2 (`18` tasks + `8` planted negative controls, `ci`-profile binary, `workers=6`, OCCT enabled)
 
 | Bucket | Scheduled | Pass@1 | Reopen | STEP Readback | OCCT | Correct Refusals | False Passes | Median / p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `overall` | 18 | 18/18 (100.0%) | 12/12 | 12/12 | 12/12 | 6/6 | **0** | 7462.0 ms / 19843.8 ms |
-| `group:assembly_interference` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 5177.9 ms / 16956.8 ms |
-| `group:multi_config` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 5017.5 ms / 21826.1 ms |
-| `group:associative_drawing` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 7598.6 ms / 15713.8 ms |
-| `split:dev` | 12 | 12/12 (100.0%) | 9/9 | 9/9 | 9/9 | 3/3 | **0** | 7598.6 ms / 21384.5 ms |
-| `split:unseen` | 6 | 6/6 (100.0%) | 3/3 | 3/3 | 3/3 | 3/3 | **0** | 2539.7 ms / 13065.5 ms |
+| `overall` | 18 | 18/18 (100.0%) | 12/12 | 12/12 | 12/12 | 6/6 | **0** | 7028.4 ms / 18823.2 ms |
+| `group:assembly_interference` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 4909.1 ms / 16293.7 ms |
+| `group:multi_config` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 5050.7 ms / 19512.3 ms |
+| `group:associative_drawing` | 6 | 6/6 (100.0%) | 4/4 | 4/4 | 4/4 | 2/2 | **0** | 7263.3 ms / 13982.0 ms |
+| `split:dev` | 12 | 12/12 (100.0%) | 9/9 | 9/9 | 9/9 | 3/3 | **0** | 7741.5 ms / 19785.1 ms |
+| `split:unseen` | 6 | 6/6 (100.0%) | 3/3 | 3/3 | 3/3 | 3/3 | **0** | 2432.2 ms / 12780.8 ms |
 
 ### Planted Negative False-Pass Controls (`8/8` Rejected, `0` False Passes)
 
@@ -153,11 +153,11 @@ Linux x86_64, `ci`-profile `cadio` binary + Open CASCADE `check-step-transfer`):
 | --- | --- | ---: | ---: | --- |
 | **Agent-Bench v1** (30 tasks) | Before: serial (`workers=1`, no OCCT) | `74.628 s` | `1.00×` | 78 serial spawns on 1/16 threads |
 | **Agent-Bench v1** (30 tasks + 24 OCCT) | Iter 1: naive `workers=16` + pipelining | `12.486 s` | `5.98×` | 3× oversubscribed (`ee_07` = 12.38 s) |
-| **Agent-Bench v1** (30 tasks + 24 OCCT) | **Final: `workers=6` LPT + pipelining + dataflow reuse** | **`9.923 s`** | **`7.52×`** | `24/24` OCCT included; deterministic manifest order |
+| **Agent-Bench v1** (30 tasks + 24 OCCT) | **Final: `workers=6` LPT + pipelining + dataflow reuse** | **`9.122 s`** | **`8.18×`** | `24/24` OCCT included; deterministic manifest order |
 | **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | `workers=1` (pipelined stages only) | `112.709 s` | `1.00×` | `p95 = 8.98 s` |
 | **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | `workers=3` LPT + pipelining | `48.792 s` | `2.31×` | `p95 = 11.68 s` |
 | **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | `workers=4` LPT + pipelining | `42.995 s` | `2.62×` | `p95 = 13.31 s` |
-| **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | **`workers=6` LPT + pipelining (default)** | **`38.809 s`** | **`2.90×`** | **Optimal Pareto knee** (`18/18` pass, `8/8` rejected, `0` FP) |
+| **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | **`workers=6` LPT + pipelining (default)** | **`35.347 s`** | **`3.19×`** | **Optimal Pareto knee** (`18/18` pass, `8/8` rejected, `0` FP) |
 | **Agent-Bench v2** (18 tasks + 8 controls + 12 OCCT) | `workers=8` LPT + pipelining | `38.993 s` | `2.89×` | SMT/L3 saturation (`p95` degrades to `26.25 s`) |
 
 ## 5. Reproducible Verification Commands
