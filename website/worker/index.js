@@ -160,6 +160,25 @@ async function serveWebApp(request, env, url) {
   }
 
   const rel = url.pathname.slice('/app/'.length)
+  if (rel === 'share-link.js') {
+    const assetUrl = new URL('/app/share-link.js', url.origin)
+    const assetRes = await env.ASSETS.fetch(
+      new Request(assetUrl.toString(), { method: request.method, headers: request.headers }),
+    )
+    if (!assetRes.ok && assetRes.status !== 304) {
+      assetRes.body?.cancel?.()
+      return notFound()
+    }
+    const headers = withWebAppHeaders(new Headers(assetRes.headers))
+    headers.set('content-type', 'text/javascript; charset=utf-8')
+    headers.set('cache-control', 'public, max-age=300')
+    headers.set('x-cadio-web-origin', 'static')
+    if (isHead || assetRes.status === 304) {
+      assetRes.body?.cancel?.()
+      return new Response(null, { status: assetRes.status, headers })
+    }
+    return new Response(assetRes.body, { status: assetRes.status, headers })
+  }
   let bundleTag = null
   let assetName = rel
   if (rel.startsWith('v/')) {

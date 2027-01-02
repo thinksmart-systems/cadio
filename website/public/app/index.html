@@ -102,15 +102,88 @@
       padding: 1px 5px;
       background: rgba(128, 128, 128, 0.16);
     }
+    #share-banner {
+      position: fixed;
+      top: 46px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999;
+      max-width: min(560px, calc(100vw - 32px));
+      padding: 10px 14px;
+      background: var(--card);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    #share-banner.visible {
+      display: flex;
+    }
+    #share-banner-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      text-align: left;
+      min-width: 0;
+    }
+    #share-banner-title {
+      font-size: 12px;
+      font-weight: 600;
+    }
+    #share-banner-detail {
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-word;
+    }
+    #share-banner-close {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--fg);
+      padding: 4px 8px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
   <div id="app"></div>
   <div id="status" role="status" aria-live="polite">Loading CADIO WebAssembly workbench…</div>
+  <div id="share-banner" role="alert" aria-live="assertive">
+    <div id="share-banner-copy">
+      <div id="share-banner-title"></div>
+      <div id="share-banner-detail"></div>
+    </div>
+    <button id="share-banner-close" type="button">Dismiss</button>
+  </div>
   <input id="cadio-file-input" type="file" accept=".cadio,.step,.stp,.rs" hidden>
   <script type="module">
+    import { parseAppLaunchUrl } from "./share-link.js";
+
     const status = document.getElementById("status");
     const fileInput = document.getElementById("cadio-file-input");
+    const shareBanner = document.getElementById("share-banner");
+    const shareBannerTitle = document.getElementById("share-banner-title");
+    const shareBannerDetail = document.getElementById("share-banner-detail");
+    const shareBannerClose = document.getElementById("share-banner-close");
+    let suppressNextHashChange = false;
+
+    function showShareBanner(title, detail) {
+      shareBannerTitle.textContent = title;
+      shareBannerDetail.textContent = detail;
+      shareBanner.classList.add("visible");
+    }
+
+    function hideShareBanner() {
+      shareBanner.classList.remove("visible");
+    }
+
+    shareBannerClose.addEventListener("click", hideShareBanner);
 
     function formatMiB(bytes) {
       return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
@@ -285,6 +358,20 @@
 
       const params = new URLSearchParams(location.search);
       const theme = params.get("theme");
+
+      function dispatchLaunchIntent(player) {
+        const intent = parseAppLaunchUrl(location.search, location.hash);
+        if (intent.mode === "share") {
+          hideShareBanner();
+          player.hostEvent("cadio.open_share", { token: intent.token });
+        } else if (intent.mode === "example") {
+          hideShareBanner();
+          player.hostEvent("cadio.open_example", { id: intent.id, params: intent.params });
+        } else if (intent.mode === "error") {
+          showShareBanner("Could not open shared model link", intent.message);
+        }
+      }
+
       const options = {
         idiom: "desktop",
         dialogs: "viewport",
@@ -298,10 +385,31 @@
               fileInput.accept = args?.accept || ".cadio,.step,.stp,.rs";
               fileInput.value = "";
               fileInput.click();
+            } else if (name === "cadio.share_link" && args?.url) {
+              hideShareBanner();
+              if (typeof args.token === "string" && args.token.length > 0) {
+                const nextHash = `#share=${args.token}`;
+                if (location.hash !== nextHash) {
+                  suppressNextHashChange = true;
+                  try {
+                    history.replaceState(null, "", `${location.pathname}${nextHash}`);
+                  } catch {
+                    /* Ignore history errors on sandboxed origins. */
+                  }
+                  setTimeout(() => { suppressNextHashChange = false; }, 0);
+                }
+              }
+              if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(args.url).catch(() => {});
+              }
+            } else if (name === "cadio.share_error" && args) {
+              showShareBanner(
+                args.title || "Could not open shared model link",
+                args.detail || "The link payload could not be decoded.",
+              );
             } else if (name === "cadio.ready") {
-              const example = params.get("example");
-              if (example && window.cadioPlayer) {
-                window.cadioPlayer.hostEvent("cadio.open_example", { id: example });
+              if (window.cadioPlayer) {
+                dispatchLaunchIntent(window.cadioPlayer);
               }
             }
           },
@@ -317,6 +425,15 @@
       try {
         const player = await createPlayer(document.getElementById("app"), options);
         window.cadioPlayer = player;
+        window.addEventListener("hashchange", () => {
+          if (suppressNextHashChange) {
+            suppressNextHashChange = false;
+            return;
+          }
+          if (window.cadioPlayer) {
+            dispatchLaunchIntent(window.cadioPlayer);
+          }
+        });
         fileInput.addEventListener("change", async () => {
           const file = fileInput.files?.[0];
           if (!file) return;

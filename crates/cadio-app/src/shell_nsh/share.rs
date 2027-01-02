@@ -213,6 +213,9 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         }
         let t = w.colors();
         let rows = w.read(|s| preset_rows(s.session()));
+        let has_shareable_model = w.read(|s| {
+            !s.session().features().is_empty() || s.session().authored_rust_source().is_some()
+        });
         let win_w = w.read(|s| s.window_width);
         let popover_w = 268.0_f32;
         let (x, y) = w.read(|s| {
@@ -226,6 +229,8 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 .unwrap_or(((win_w - popover_w - 12.0).max(8.0), t.app_bar_height + 4.0))
         });
 
+        let link_section = copy_share_link_row(w, has_shareable_model, render_state);
+
         let mut list = col().w_full();
         for item in rows {
             list = list.child(preset_row_view(w, item, render_state, active_job_id));
@@ -234,10 +239,24 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
         let activity = activity_section(w, render_state);
         let footer = footer_section(w);
 
+        let link_header = row()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .border_b(px(1.))
+            .border_color(crate::theme::nsh::border)
+            .child(
+                text("Parametric link")
+                    .text_size(px(t.text_caption))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(crate::theme::nsh::muted_foreground),
+            );
+
         let header = row()
             .w_full()
             .px(px(12.))
             .py(px(8.))
+            .border_t(px(1.))
             .border_b(px(1.))
             .border_color(crate::theme::nsh::border)
             .child(
@@ -256,6 +275,8 @@ pub(super) fn popover_overlay(w: Window) -> impl IntoElement {
                 .bg(crate::theme::nsh::card)
                 .border(px(1.))
                 .border_color(crate::theme::nsh::border)
+                .child(link_header)
+                .child(link_section)
                 .child(header)
                 .child(list)
                 .child(activity)
@@ -553,6 +574,132 @@ fn footer_section(w: Window) -> View {
         .child(export_link)
 }
 
+fn copy_share_link_row(w: Window, enabled: bool, render_state: Signal<UiRenderState>) -> View {
+    let t = w.colors();
+    let handle_name = "share:copy_link".to_owned();
+    let parts = use_button_parts(
+        ButtonPartsConfig::new("cadio.share:copy_link", "Copy Share Link", move || {
+            if !enabled {
+                let msg = "cannot create a share link for an empty document".to_owned();
+                render_state.set(UiRenderState::Status(msg.clone()));
+                return Err(msg);
+            }
+            let encoded = w.read(|s| crate::web::encode_session_share_url(s.session()));
+            match encoded {
+                Ok((url, token)) => {
+                    drop(nsh_core::element::set_clipboard_text(&url));
+                    #[cfg(target_arch = "wasm32")]
+                    super::web::emit_share_link(&url, &token);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = &token;
+                    let summary = format!("Link copied · {} chars", url.len());
+                    render_state.set(UiRenderState::Status(summary));
+                    w.workbench_event(|s| {
+                        s.status = format!("Copied share link ({} chars)", url.len());
+                        Ok(())
+                    });
+                    Ok(())
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    render_state.set(UiRenderState::Status(msg.clone()));
+                    w.workbench_event(|s| {
+                        s.status = msg.clone();
+                        Ok(())
+                    });
+                    Err(msg)
+                }
+            }
+        })
+        .disabled_fn(move || !enabled),
+    );
+    let spec = if enabled {
+        "usecad.io/app/#share=…"
+    } else {
+        "EMPTY SCENE"
+    };
+    let content = row()
+        .w_full()
+        .px(px(12.))
+        .py(px(8.))
+        .gap(px(10.))
+        .justify_between()
+        .bg(crate::theme::nsh::card)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .hover(move |s| {
+            if enabled {
+                s.bg(crate::theme::nsh::secondary)
+            } else {
+                s
+            }
+        })
+        .child(
+            row()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.))
+                .child(row().w(px(16.)).justify_center().flex_shrink_0().child(
+                    super::focus::focus_icon(
+                        crate::icons::FocusIcon::ShareSquare,
+                        if enabled { t.accent_ink } else { t.muted },
+                        14.,
+                    ),
+                ))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            text("Copy Share Link")
+                                .text_size(px(t.text_caption))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .text_color(move || {
+                                    if enabled {
+                                        crate::theme::nsh::foreground()
+                                    } else {
+                                        crate::theme::nsh::dim()
+                                    }
+                                }),
+                        )
+                        .child(
+                            text(spec)
+                                .font_family("monospace")
+                                .text_size(px(t.text_micro))
+                                .truncate()
+                                .text_color(crate::theme::nsh::muted_foreground),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .px(px(5.))
+                .py(px(2.))
+                .bg(if enabled {
+                    crate::theme::nsh::accent_soft()
+                } else {
+                    crate::theme::nsh::secondary()
+                })
+                .child(
+                    text("URL")
+                        .font_family("monospace")
+                        .text_size(px(t.text_micro))
+                        .text_color(if enabled {
+                            crate::theme::nsh::accent_ink()
+                        } else {
+                            crate::theme::nsh::muted_foreground()
+                        }),
+                ),
+        );
+    named(w, handle_name, None, None, parts.bind_trigger(content))
+}
+
 fn preset_row_view(
     w: Window,
     item: SharePresetRow,
@@ -794,6 +941,7 @@ mod tests {
         assert_eq!(state.borrow().ribbon_menu, None);
 
         for preset_id in [
+            "cadio.share:copy_link",
             "cadio.share:preset:turntable_gif",
             "cadio.share:preset:motion_sweep_gif",
             "cadio.share:preset:section_cutaway_gif",
@@ -805,6 +953,13 @@ mod tests {
                 "expected {preset_id} mounted in Share popover"
             );
         }
+
+        // Empty scene disables Copy Share Link honestly.
+        let empty_copy = harness.act(&[AgentStep::new("cadio.share:copy_link", "press")]);
+        assert!(
+            !empty_copy[0].ok,
+            "Copy Share Link must refuse cleanly on an empty scene"
+        );
 
         let route = harness.act(&[AgentStep::new("cadio.share:route_export", "press")]);
         assert!(route[0].ok, "route to export: {route:?}");

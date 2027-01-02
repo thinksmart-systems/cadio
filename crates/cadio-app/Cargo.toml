@@ -33,6 +33,7 @@ cadio-exchange.workspace = true
 cadio-design.workspace = true
 nsh-ui-agent = { git = "https://github.com/realmorrisliu/nsh-ui-sdk", rev = "a81825b6555c401d9aed0718cddec9bc315b3f6a", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 wgpu = "30"
@@ -68,6 +69,9 @@ nsh-platform-windows = { version = "=0.11.0", default-features = false, features
 getrandom = { version = "0.4", features = ["wasm_js"] }
 nsh-platform-web = { version = "=0.11.0", default-features = false, features = ["editor", "shader"], optional = true }
 web-time = "1"
+
+[build-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 resvg = { version = "0.48.1", default-features = false }

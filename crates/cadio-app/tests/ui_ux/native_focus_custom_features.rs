@@ -250,7 +250,7 @@ fn focus_create_insert_edit_and_undo_redo_for_wasm_compute_module() {
 fn focus_create_exposes_all_seed_dsl_packages_compactly_and_edits_live_in_inspector() {
     let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
 
-    // 1. Open Focus Create popover and confirm all 7 official `.rs` DSL packages + `.wasm` appear
+    // 1. Open Focus Create popover and confirm all 21 official `.rs` DSL packages + `.wasm` appear
     //    inside the compact scroll-capped popover (`<= 370px` height).
     a.click("focus:create_trigger");
     a.frame();
@@ -259,7 +259,7 @@ fn focus_create_exposes_all_seed_dsl_packages_compactly_and_edits_live_in_inspec
     let vp = a.handle("viewport");
     assert!(
         pop.height <= 370.0 && pop.y + pop.height <= vp.y + vp.height + 1.0,
-        "Focus Create popover must stay compact with 7 DSL + 1 WASM packages: pop={pop:?}, vp={vp:?}"
+        "Focus Create popover must stay compact with 21 DSL + 1 WASM packages: pop={pop:?}, vp={vp:?}"
     );
     for type_id in [
         "cadio.dsl/mounting_gusset",
@@ -269,6 +269,20 @@ fn focus_create_exposes_all_seed_dsl_packages_compactly_and_edits_live_in_inspec
         "cadio.dsl/rib_web",
         "cadio.dsl/cable_clip",
         "cadio.dsl/mounting_lug",
+        "cadio.dsl/coil_spring",
+        "cadio.dsl/flange_collar",
+        "cadio.dsl/counterbore_boss",
+        "cadio.dsl/tslot_rail_bracket",
+        "cadio.dsl/heatsink_fin_array",
+        "cadio.dsl/nema_motor_mount",
+        "cadio.dsl/din_rail_clip",
+        "cadio.dsl/wire_grommet_channel",
+        "cadio.dsl/knurled_knob",
+        "cadio.dsl/dovetail_slide",
+        "cadio.dsl/living_hinge_tab",
+        "cadio.dsl/pcb_standoff_grid",
+        "cadio.dsl/sensor_hood",
+        "cadio.dsl/shaft_coupler",
         "cadio.wasm/finned_heatsink",
     ] {
         let handle = format!("focus:create:cf:{type_id}");
@@ -360,4 +374,74 @@ fn focus_create_exposes_all_seed_dsl_packages_compactly_and_edits_live_in_inspec
     a.call("doc.undo", json!({})).unwrap();
     a.frame();
     assert!((primary_cf_volume(&a, "cf_2") - vol_clip_0).abs() < 1e-3);
+}
+
+#[test]
+fn focus_insert_new_electromechanical_package_and_copy_share_link_in_share_popover() {
+    let mut a = Mounted::sized_focus(Workbench::new(), 1440., 900.);
+
+    // 1. Insert new electromechanical `Flange Collar` from Focus Create popover.
+    a.click("focus:create_trigger");
+    a.frame();
+    let insert = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:create:cf:cadio.dsl/flange_collar", "action": "press"}]}),
+        )
+        .expect("one-click insert Flange Collar");
+    assert_eq!(insert["ok"], json!(true), "insert: {insert}");
+    a.frame();
+    assert!(a.has("focus:custom_feature_params"));
+    assert!(a.handle("focus:cf_param:flange_od").width > 0.0);
+    assert!(a.handle("focus:cf_param:keyway:toggle").width > 0.0);
+
+    let vol_before = primary_cf_volume(&a, "cf_1");
+    let toggle_keyway = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.focus:cf_param:keyway:toggle", "action": "press"}]}),
+        )
+        .expect("toggle keyway off");
+    assert_eq!(toggle_keyway["ok"], json!(true));
+    a.frame();
+    let vol_after = primary_cf_volume(&a, "cf_1");
+    assert!(
+        vol_after > vol_before + 50.0,
+        "disabling flange_collar keyway must restore removed slot volume: {vol_before} -> {vol_after}"
+    );
+
+    // 2. Open Focus top-bar `Share` popover and trigger one-click `Copy Share Link`.
+    let open_share = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.appbar:share", "action": "press"}]}),
+        )
+        .expect("open Share popover");
+    assert_eq!(open_share["ok"], json!(true));
+    a.frame();
+    assert!(a.has("share:popover"));
+    assert!(
+        a.handle("share:copy_link").width > 0.0,
+        "Share popover must expose one-click Copy Share Link action"
+    );
+
+    let copy_link = a
+        .sdk_call(
+            "ui.sdk_act",
+            json!({"steps": [{"ref": "cadio.share:copy_link", "action": "press"}]}),
+        )
+        .expect("press Copy Share Link");
+    assert_eq!(copy_link["ok"], json!(true), "copy_link: {copy_link}");
+    a.frame();
+    assert!(
+        a.text_count("Link copied") > 0,
+        "Share popover must display `Link copied` status after Copy Share Link"
+    );
+
+    // Encoded URL decodes cleanly back to a portable `# cadio-document 2` payload.
+    let (url, token) = cadio_app::web::encode_session_share_url(a.state.borrow().session())
+        .expect("encode session share url");
+    assert!(url.starts_with("https://usecad.io/app/#share=v1."));
+    let decoded = cadio_app::web::decode_share_token(&token).expect("decode share token");
+    assert_eq!(decoded.kind, cadio_app::web::SharePayloadKind::Cadio);
 }

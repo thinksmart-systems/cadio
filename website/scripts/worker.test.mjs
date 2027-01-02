@@ -619,3 +619,34 @@ test('favicon.ico exists with valid 16x16 + 32x32 ICO entries, HTML links it, an
     },
   )
 })
+
+test('/app/share-link.js serves directly from static ASSETS with COOP/COEP headers and never hits upstream', async () => {
+  const shareJs = readFileSync(new URL('../public/app/share-link.js', import.meta.url), 'utf8')
+  await withMockEnv(
+    {
+      assets: {
+        '/app/share-link.js': shareJs,
+      },
+      fetchImpl: async () => {
+        throw new Error('upstream fetch must not be called for /app/share-link.js')
+      },
+    },
+    async ({ env, ctx }) => {
+      const res = await worker.fetch(new Request('https://usecad.io/app/share-link.js'), env, ctx)
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8')
+      assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin')
+      assert.equal(res.headers.get('cross-origin-embedder-policy'), 'credentialless')
+      assert.equal(res.headers.get('x-cadio-web-origin'), 'static')
+      assert.match(await res.text(), /parseAppLaunchUrl/)
+
+      const head = await worker.fetch(
+        new Request('https://usecad.io/app/share-link.js', { method: 'HEAD' }),
+        env,
+        ctx,
+      )
+      assert.equal(head.status, 200)
+      assert.equal(await head.text(), '')
+    },
+  )
+})

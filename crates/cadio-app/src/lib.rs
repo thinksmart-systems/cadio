@@ -60,6 +60,7 @@ pub(crate) mod time;
 pub mod trace;
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod typed_tasks;
+pub mod web;
 
 #[cfg(feature = "nsh-workbench")]
 pub(crate) mod workspace;

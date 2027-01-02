@@ -20,6 +20,13 @@ use serde_json::{Value, json};
 use super::state;
 use crate::session::Session;
 
+#[path = "web_share.rs"]
+pub mod share_open;
+
+pub use share_open::{
+    emit_share_error, emit_share_link, open_example_with_params, open_share_token,
+};
+
 /// Kind of embedded example document bundled into the WebAssembly host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebExampleFormat {
@@ -1247,8 +1254,9 @@ pub fn try_web_export_command(
     }
 }
 
-/// Apply an inbound host event from the browser page (`cadio.open_example`, `cadio.open_text`,
-/// `cadio.export`, `cadio.theme`) to `workbench`. Returns an optional download payload to emit.
+/// Apply an inbound host event from the browser page (`cadio.open_example`, `cadio.open_share`,
+/// `cadio.open_text`, `cadio.export`, `cadio.theme`) to `workbench`. Returns an optional download
+/// payload to emit.
 pub fn handle_web_host_event(
     workbench: &mut state::Workbench,
     event: &str,
@@ -1260,7 +1268,18 @@ pub fn handle_web_host_event(
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or("motor_plate");
-            open_embedded_example(workbench, id)?;
+            let overrides = share_open::parse_example_params_json(payload.get("params"))?;
+            open_example_with_params(workbench, id, &overrides)?;
+            Ok(None)
+        }
+        "cadio.open_share" => {
+            let token = payload
+                .get("token")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    "cadio.open_share payload requires a string `token` field".to_owned()
+                })?;
+            open_share_token(workbench, token)?;
             Ok(None)
         }
         "cadio.open_text" => {
@@ -1314,6 +1333,7 @@ pub fn WebWorkbenchRoot(_props: (), _cx: Scope<NoEvent>) -> impl IntoElement {
 
     for event_name in [
         "cadio.open_example",
+        "cadio.open_share",
         "cadio.open_text",
         "cadio.export",
         "cadio.theme",
@@ -1328,6 +1348,9 @@ pub fn WebWorkbenchRoot(_props: (), _cx: Scope<NoEvent>) -> impl IntoElement {
                 Ok(Some(download)) => emit_download(&download),
                 Ok(None) => {}
                 Err(error) => {
+                    if matches!(event_name, "cadio.open_share" | "cadio.open_example") {
+                        emit_share_error("Could not open shared model link", &error);
+                    }
                     state.borrow_mut().status = error;
                 }
             }
@@ -1355,7 +1378,7 @@ pub fn web_root() -> nsh_core::element::Root {
         .tokens(crate::theme::nsh::default_tokens())
         .app_id("systems.thinksmart.cadio")
         .capabilities_json(
-            r#"{"clipboard":true,"host":["cadio.download","cadio.request_open","cadio.ready"]}"#,
+            r#"{"clipboard":true,"host":["cadio.download","cadio.request_open","cadio.share_link","cadio.share_error","cadio.ready"]}"#,
         )
 }
 
