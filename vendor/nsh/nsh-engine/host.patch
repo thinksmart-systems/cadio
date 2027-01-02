@@ -66,14 +66,155 @@
                  }
                  let backend = info.backend;
                  last = Some(format!("no GPU device on {backend} ({e})"));
-@@ -1330,6 +1359,10 @@
+@@ -240,10 +269,17 @@
+ #[cfg(target_vendor = "apple")]
+ pub type Presenter = Box<dyn Fn(Option<&objc2_io_surface::IOSurfaceRef>) + Send>;
+
++#[cfg(target_os = "macos")]
++mod native { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/metal.rs")); }
++#[cfg(target_os = "macos")]
++pub use native::MetalLayer;
++
+ /// What the main thread asks of the render thread.
+ enum Command {
+     #[cfg(target_vendor = "apple")]
+     Presenter(NodeId, Option<Presenter>),
++    #[cfg(target_os = "macos")]
++    Metal(NodeId, MetalLayer),
+     Set(NodeId, Arc<Shared>, Option<GpuSource>),
+     Props(NodeId, Vec<(Arc<str>, Option<JsonValue>)>),
+     Number(NodeId, Arc<str>, f64),
+@@ -513,6 +549,12 @@
+         }
+         self.mark_due(id);
+         self.send(Command::Surfaces(id, on));
++    }
++
++    /// Install the backing layer for native Metal presentation.
++    #[cfg(target_os = "macos")]
++    pub fn metal_layer(&mut self, id: NodeId, layer: MetalLayer) {
++        self.send(Command::Metal(id, layer));
+     }
+
+     /// Apple: view `id`'s frames on surfaces are shown by `presenter` on the
+@@ -787,6 +829,8 @@
+     /// Shows its frames on surfaces from this thread.
+     #[cfg(target_vendor = "apple")]
+     presenter: Option<Presenter>,
++    #[cfg(target_os = "macos")]
++    metal: Option<MetalLayer>,
+     /// Android: the window its frames are presented to, kept alive while
+     /// the surface made on it lives ([`Drop`]).
+     #[cfg(target_os = "android")]
+@@ -1089,10 +1133,16 @@
+                 dirty: true,
+                 #[cfg(target_vendor = "apple")]
+                 presenter: None,
++                #[cfg(target_os = "macos")]
++                metal: None,
+                 #[cfg(target_os = "android")]
+                 window: None,
+             });
+             view.renderer = renderer;
++            #[cfg(target_os = "macos")]
++            if view.renderer.is_none() && let Some(layer) = view.metal.take() {
++                layer.hide();
++            }
+             // No renderer: a frame shown from here is cleared from here, after
+             // any shown before (the backend clears its layer too).
+             #[cfg(target_vendor = "apple")]
+@@ -1178,6 +1228,14 @@
+         Command::Presenter(id, presenter) => {
+             if let Some(view) = views.get_mut(&id) {
+                 view.presenter = presenter;
++                view.dirty = true;
++                view.update_due();
++            }
++        }
++        #[cfg(target_os = "macos")]
++        Command::Metal(id, layer) => {
++            if let Some(view) = views.get_mut(&id) {
++                view.metal = Some(layer);
+                 view.dirty = true;
+                 view.update_due();
+             }
+@@ -1245,6 +1303,8 @@
+         }
+         let mut frames = view.shared.frames();
+         frames.target.clear_frame();
++        #[cfg(target_os = "macos")]
++        if let Some(layer) = &view.metal { layer.hide(); }
+         let cleared = frames.presentation == Presentation::Frame;
+         view.dirty = false;
+         // Cleared from here, in the order of its frames (a clear the main
+@@ -1301,7 +1361,21 @@
+     }
+     // A destination, the lock let go while the renderer encodes: the main
+     // thread only collects frames done and shows them meanwhile.
+-    let (destination, target, target_format) = {
++    #[cfg(target_os = "macos")]
++    let drawable = match &view.metal {
++        Some(layer) if crate::shader_surfaces::is_metal(&device.queue) => {
++            let Some(frame) = layer.acquire(&device.device, width, height) else { return false };
++            Some(frame)
++        }
++        _ => None,
++    };
++    #[cfg(target_os = "macos")]
++    let direct = drawable.as_ref().map(|f| f.texture.create_view(&Default::default()));
++    #[cfg(not(target_os = "macos"))]
++    let direct: Option<wgpu::TextureView> = None;
++    let (destination, target, target_format) = if let Some(view) = direct {
++        (None, view, wgpu::TextureFormat::Bgra8Unorm)
++    } else {
+         let mut shared = view.shared.frames();
+         let frames = &mut shared.target;
+         let Some(target_format) = frames.surface_format(&device.device, format, width, height)
+@@ -1311,7 +1385,7 @@
+         let Some(destination) = frames.destination(&device.device, format, width, height) else {
+             return false;
+         };
+-        (destination, frames.view(destination).clone(), target_format)
++        (Some(destination), frames.view(destination).clone(), target_format)
+     };
+     let mut encoder = device
+         .device
+@@ -1330,7 +1404,13 @@
          &mut encoder,
          &mut events,
      ));
 +    gpu_frame.set_host(&device.identity, matches!(
 +        destination,
-+        crate::frames::Destination::Readback(_)
++        Some(crate::frames::Destination::Readback(_))
 +    ));
      let rendered = view.call("render", |r| r.render(&mut gpu_frame));
++    #[cfg(target_os = "macos")]
++    let feedback = gpu_frame.take_presentation();
      let on_gpu_done = gpu_frame.take_on_gpu_done();
      if rendered.is_none() {
+         // A half-encoded frame is not submitted: its events are not sent and
+@@ -1342,13 +1422,19 @@
+         }
+         return false;
+     }
+-    view.shared
+-        .frames()
+-        .target
+-        .submit(&device.queue, destination, encoder);
++    if let Some(destination) = destination {
++        view.shared.frames().target.submit(&device.queue, destination, encoder);
++    } else {
++        #[cfg(target_os = "macos")]
++        if let Some(drawable) = drawable {
++            device.queue.submit([encoder.finish()]);
++            drawable.present(&device.queue, feedback);
++        }
++    }
+     // Shown from here once scheduled, not at the main thread's next tick.
+     #[cfg(target_vendor = "apple")]
+-    let presented = view.presenter.as_ref().is_some_and(|presenter| {
++    let presented = destination.is_none() || view.presenter.as_ref().is_some_and(|presenter| {
++        let Some(destination) = destination else { return false };
+         if !matches!(destination, crate::frames::Destination::Surface(_))
+             || !crate::shader_surfaces::wait_until_scheduled(&device.queue)
+         {

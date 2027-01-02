@@ -1,0 +1,33 @@
+--- a/src/gpu_view.rs
++++ b/src/gpu_view.rs
+@@ -41,6 +41,7 @@
+     /// Shows the frames: a sublayer of the view's layer, under its
+     /// children ([`crate::decor`] shapes it).
+     layer: Retained<CALayer>,
++    metal: nsh_engine::gpu::MetalLayer,
+ }
+
+ impl GpuState {
+@@ -89,9 +90,9 @@
+     {
+         let mut state = view.state_mut();
+         let gpu = state.gpu.get_or_insert_with(|| {
+-            Box::new(GpuState {
+-                layer: crate::shader::fill_layer(),
+-            })
++            let layer = crate::shader::fill_layer();
++            let metal = nsh_engine::gpu::MetalLayer::attach(surface.key(), &layer);
++            Box::new(GpuState { layer, metal })
+         });
+         if source.is_none() {
+             // SAFETY: clearing the contents.
+@@ -111,6 +112,9 @@
+             views.show_on_surfaces(view.id(), true);
+             if let Some(layer) = layer {
+                 views.present_on_render_thread(view.id(), Some(presenter(layer)));
++                if let Some(g) = &view.state().gpu {
++                    views.metal_layer(view.id(), g.metal.clone());
++                }
+             }
+         }
+     }

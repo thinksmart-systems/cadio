@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = match name {
         "nsh-gpu" => "src/lib.rs",
         "nsh-engine" => "src/gpu.rs",
+        "nsh-platform-macos" => "src/gpu_view.rs",
         _ => return Err("unexpected host crate".into()),
     };
     let mut applied = false;
@@ -51,7 +52,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // include! cannot contain inner module docs. Only the root is included.
         if path == std::path::Path::new("src/lib.rs") {
+            if name == "nsh-engine" {
+                println!("cargo:rerun-if-changed=native-thread.patch");
+                let native = fs::read_to_string("native-thread.patch")?.replace("\r\n", "\n");
+                source = diffy::apply(&source, &diffy::Patch::from_str(&native)?)?;
+            }
             source = source.replace("//!", "//");
+            if name == "nsh-platform-macos" {
+                // Crate attributes are mirrored by macos.rs.
+                source = source.replace("#![", "//#![");
+            }
         }
         let dest = out.join(path);
         fs::create_dir_all(dest.parent().ok_or("invalid source path")?)?;

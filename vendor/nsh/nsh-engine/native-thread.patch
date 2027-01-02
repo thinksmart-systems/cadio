@@ -1,0 +1,21 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -202,2 +202,3 @@
+ /// its commit, its collection) for as long as the stream lasts.
++#[cfg(not(target_arch = "wasm32"))]
+ const COALESCE_LONGEST: Duration = nsh_core::time::FRAME;
+@@ -2072,2 +2073,3 @@
+     #[doc(hidden)]
++    #[cfg(not(target_arch = "wasm32"))]
+     pub fn __on_engine_panic(&mut self, hook: impl Fn() + Send + Sync + 'static) {
+@@ -2910,2 +2912,3 @@
+ #[derive(Clone)]
++#[cfg(not(target_arch = "wasm32"))]
+ struct OnEnginePanic {
+@@ -2915 +2918,2 @@
++#[cfg(not(target_arch = "wasm32"))]
+ impl OnEnginePanic {
+@@ -5010,2 +5014,3 @@
+     /// would otherwise never collect.
++    #[cfg(not(target_arch = "wasm32"))]
+     fn collection_overdue(&self) -> bool {

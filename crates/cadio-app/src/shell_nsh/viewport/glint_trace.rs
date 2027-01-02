@@ -3,7 +3,7 @@
 mod marker;
 
 use super::{GpuFrame, Snapshot};
-use crate::{gpu::pathtrace::StudioPathTracer, time::Instant};
+use crate::gpu::pathtrace::StudioPathTracer;
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -24,8 +24,14 @@ pub(in crate::shell_nsh) fn enabled() -> bool {
 
 pub(super) fn event(kind: &str, fields: impl FnOnce() -> Value) {
     if enabled() {
-        static START: OnceLock<Instant> = OnceLock::new();
-        let ns = START.get_or_init(Instant::now).elapsed().as_nanos();
+        #[cfg(target_os = "macos")]
+        let ns = nsh_gpu::host_ns();
+        #[cfg(not(target_os = "macos"))]
+        let ns = {
+            use crate::time::Instant;
+            static START: OnceLock<Instant> = OnceLock::new();
+            START.get_or_init(Instant::now).elapsed().as_nanos()
+        };
         let mut row = fields();
         row["ns"] = json!(ns);
         row["event"] = json!(kind);
@@ -89,5 +95,13 @@ pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) 
                "api":format!("{:?}",adapter.backend),"driver":adapter.driver_info,"drawable":[frame.width(),frame.height()],"scale":frame.scale(),
                "host_readback":frame.readback(),"debug":cfg!(debug_assertions),"source":source()})
     });
+    #[cfg(target_os = "macos")]
+    frame.on_presented(Box::new(move |window, drawable_id, display_ns| {
+        event("native_present", || {
+            json!({
+                "frame":id, "window":window, "drawable_id":drawable_id, "display_ns":display_ns
+            })
+        });
+    }));
     frame.on_gpu_done(move || event("gpu_done", || json!({"frame":id})));
 }

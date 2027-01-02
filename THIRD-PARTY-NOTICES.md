@@ -52,8 +52,8 @@ open-source licenses. Release builds should generate per-target SBOMs and run
 Cadio uses [Native Shell 0.11.0](https://github.com/longbridge/nsh/tree/02c8f4fbae450c705340178e1ce34e49a44961c8)
 and [nsh-ui-sdk](https://github.com/realmorrisliu/nsh-ui-sdk/tree/a81825b6555c401d9aed0718cddec9bc315b3f6a)
 under the [Apache License 2.0](LICENSE). Cadio distributes the unmodified published
-`nsh-gpu` and `nsh-engine` source archives and [patches their native GPU views](vendor/nsh/README.md)
-at build time for optional ray queries and colour readback reporting.
+`nsh-gpu`, `nsh-engine` and `nsh-platform-macos` source archives and [patches their native GPU views](vendor/nsh/README.md)
+at build time for optional ray queries, colour readback reporting and Metal drawable feedback.
 
 ---
 

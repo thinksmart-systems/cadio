@@ -2188,8 +2188,10 @@ dependencies = [
  "nsh-gpu",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-io-surface",
  "objc2-metal",
+ "objc2-quartz-core",
  "pollster 0.4.0",
  "rustc-hash 2.1.4",
  "serde_json",
@@ -2210,6 +2212,7 @@ dependencies = [
  "js-sys",
  "log",
  "nsh-core",
+ "objc2-quartz-core",
  "serde_json",
  "sha2 0.10.9",
  "tar",
@@ -2283,12 +2286,12 @@ dependencies = [
 [[package]]
 name = "nsh-platform-macos"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf871d70af90339be4b008449a386ed380cac71a38fa83e9e1435fa89bf9eea5"
 dependencies = [
  "block2",
  "crossbeam-channel",
+ "diffy",
  "dispatch2",
+ "flate2",
  "libc",
  "log",
  "nsh-base",
@@ -2307,6 +2310,8 @@ dependencies = [
  "objc2-quartz-core",
  "rustc-hash 2.1.4",
  "serde_json",
+ "sha2 0.10.9",
+ "tar",
  "unicode-bidi",
 ]
 
@@ -2517,6 +2522,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
  "objc2-io-surface",
 ]
