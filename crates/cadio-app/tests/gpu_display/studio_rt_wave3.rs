@@ -956,6 +956,16 @@ fn radial_5_studio_rt_wave3_benchmark() {
 
 #[test]
 fn glint_fixed_detail_assembly_edits_only_build_changed_blas() {
+    // The full radial engine DSL exceeds libtest's default thread stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_resident_assemblies)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_resident_assemblies() {
     if !cadio_app::gpu::pathtrace::shared_device_has_hw_ray_query() {
         eprintln!("Hardware ray queries unavailable. BLAS counts remain unverified.");
         return;
