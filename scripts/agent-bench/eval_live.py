@@ -257,6 +257,13 @@ def run_live_trial(
                 )
             completed_setup.append(f"{action['tool']}({json.dumps(sub_args)})")
 
+        if task.get("group") in v2_scorer.V2_GROUPS:
+            checks = v2_scorer.capture_initial_clashes(client, task, observed)
+            if not all(checks.values()):
+                trial, cost = interrupted("setup_error", "The required pre-repair interference was not verified")
+                trial["checks"].update(checks)
+                return trial, cost
+
         setup_note = ""
         if completed_setup:
             _, setup_rep, _ = client.call_tool("observe.report", {})
