@@ -34,10 +34,10 @@ def _find_cadio_bin() -> str | None:
     if env_bin := os.environ.get("CADIO_BIN"):
         if Path(env_bin).is_file():
             return env_bin
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or (Path.home() / ".cache/cadio-target"))
     for candidate in (
-        Path.home() / ".cache/cargo-build/cadio-p2-agent-bench-v2/target/ci/cadio",
-        Path.home() / ".cache/cadio-target/ci/cadio",
-        Path.home() / ".cache/cadio-target/debug/cadio",
+        target_dir / "ci/cadio",
+        target_dir / "debug/cadio",
     ):
         if candidate.is_file():
             return str(candidate)
