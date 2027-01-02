@@ -909,17 +909,18 @@ pub(super) fn navigation(commands: &mut Vec<Command>) {
                     ctx.session
                         .view_mut()
                         .register_pbr_pack(canonical.clone(), std::sync::Arc::new(pack));
-                    let changed = if let Some(entity) = params.entity {
+                    if let Some(entity) = params.entity {
                         ctx.session
-                            .set_entity_material(entity, Some(canonical.clone()))
+                            .set_entity_material(entity, Some(canonical.clone()));
                     } else {
                         ctx.session
                             .view_mut()
-                            .set_material_override(canonical.clone())
-                    };
+                            .set_material_override(canonical.clone());
+                    }
                     return Ok(MaterialResult {
                         material: canonical,
-                        changed,
+                        // The texture registration itself invalidates the rendered view.
+                        changed: true,
                     });
                 }
 

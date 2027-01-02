@@ -29,7 +29,7 @@ struct PtUniforms {
     cam_right: vec4<f32>,
     // xyz = camera up, w = 1.0 if z_up else 0.0
     cam_up: vec4<f32>,
-    // rgb = linear background colour, w = 1.0 if dark theme else 0.0
+    // rgb = linear background colour, w = 1.0 if dark backdrop else 0.0
     background: vec4<f32>,
     // x = ground height along world_up, y = ground_shadow_on (1/0), z = scene_radius, w = exposure
     ground_info: vec4<f32>,
@@ -84,6 +84,9 @@ struct GpuMaterial {
     coat_roughness: f32,
     thin_walled: f32,
     _pad: f32,
+    maps: vec4<f32>,
+    emission_mm: vec4<f32>,
+    model: mat3x4<f32>,
 };
 
 // --- Path trace pass bindings (0..10, 15..19) ---
@@ -147,9 +150,10 @@ fn sample_cosine_hemisphere(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
 
 // Heitz 2018 GGX visible-normal (VNDF) sampling eliminates grazing-angle weight spikes.
 fn sample_ggx_vndf(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
-    let basis = build_onb(n);
+    let basis = slope_frame(n);
+    let width = slope_width(alpha);
     let ve = vec3<f32>(dot(basis[0], v), dot(basis[1], v), dot(basis[2], v));
-    let vh = normalize(vec3<f32>(alpha * ve.x, alpha * ve.y, max(ve.z, 1.0e-4)));
+    let vh = normalize(vec3<f32>(width * ve.xy, max(ve.z, 1.0e-4)));
     let lensq = vh.x * vh.x + vh.y * vh.y;
     let t1 = select(
         vec3<f32>(1.0, 0.0, 0.0),
@@ -164,7 +168,7 @@ fn sample_ggx_vndf(n: vec3<f32>, v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> 
     let s = 0.5 * (1.0 + vh.z);
     let q2 = (1.0 - s) * sqrt(max(1.0 - p1 * p1, 0.0)) + s * p2;
     let nh = p1 * t1 + q2 * t2 + sqrt(max(1.0 - p1 * p1 - q2 * q2, 0.0)) * vh;
-    let h_local = normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+    let h_local = normalize(vec3<f32>(width * nh.xy, max(nh.z, 0.0)));
     return normalize(basis * h_local);
 }
 
@@ -220,7 +224,7 @@ fn bsdf_mix_pdf(
     let ndotl = max(dot(n, wi), 0.0);
     let h = normalize(wo + wi);
     let ndoth = max(dot(n, h), 0.0);
-    let pdf_vndf = (g1_smith_ggx(ndotv, alpha) * ggx_d(ndoth, alpha)) / (4.0 * ndotv);
+    let pdf_vndf = (finish_masking(n, wo, alpha) * finish_density(n, h, alpha)) / (4.0 * ndotv);
     return p_spec * pdf_vndf + p_diff * (ndotl / PI);
 }
 
@@ -312,10 +316,9 @@ fn studio_dome(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(d.y, -1.0, 1.0);
 
     // Dark negative-fill studio dome between softboxes for crisp dark/bright metallic contrast.
-    let is_dark = pt.background.w > 0.5;
-    let floor_col = select(vec3<f32>(0.13, 0.14, 0.16), vec3<f32>(0.015, 0.017, 0.022), is_dark);
-    let horizon_col = select(vec3<f32>(0.25, 0.27, 0.31), vec3<f32>(0.048, 0.053, 0.066), is_dark);
-    let zenith_col = select(vec3<f32>(0.15, 0.17, 0.21), vec3<f32>(0.022, 0.026, 0.036), is_dark);
+    let floor_col = vec3<f32>(0.13, 0.14, 0.16);
+    let horizon_col = vec3<f32>(0.25, 0.27, 0.31);
+    let zenith_col = vec3<f32>(0.15, 0.17, 0.21);
 
     return select(
         mix(horizon_col, floor_col, clamp(-up * 1.6, 0.0, 1.0)),
@@ -423,7 +426,8 @@ fn sample_micro_plane(uv: vec2<f32>, kind: i32, footprint_p: f32) -> MicroPlaneS
         let gain2 = footprint_gain(f2, footprint_p);
         let n1 = value_noise2(uv * f1);
         let n2 = value_noise2(uv * f2 + vec2<f32>(13.7, 5.3));
-        let streak = (n1 - 0.5) * 0.65 * gain1 + (n2 - 0.5) * 0.35 * gain2;
+        let line = sin(uv.y * (10.0 * TWO_PI)) * footprint_gain(vec2<f32>(0.0, 10.0), footprint_p);
+        let streak = line * 0.35 + (n1 - 0.5) * 0.45 * gain1 + (n2 - 0.5) * 0.20 * gain2;
         let eps = 0.012;
         let dv = (value_noise2((uv + vec2<f32>(0.0, eps)) * f1) - n1) * gain1;
         out.albedo_mul = 1.0 + streak * 0.12;
@@ -510,21 +514,23 @@ fn eval_micro_surface(
 
     let aw = pow(abs(n), vec3<f32>(4.0));
     let tw = aw / max(aw.x + aw.y + aw.z, 1.0e-5);
-    let freq = 24.0 / max(pt.ground_info.z, 1.0);
-    let p = hit_pos * freq;
-    let footprint_p = pixel_size * freq;
+    let p = hit_pos; // Part-local millimetres
+    let footprint_p = pixel_size;
 
     let sx = sample_micro_plane(p.zy, kind, footprint_p);
     let sy = sample_micro_plane(p.xz, kind, footprint_p);
-    let sz = sample_micro_plane(p.xy, kind, footprint_p);
+    // Turning about the part Z axis leaves rings on the end face.
+    let radial = select(p.xy, vec2<f32>(0.0, length(p.xy)), kind == 4);
+    let sz = sample_micro_plane(radial, kind, footprint_p);
 
     let albedo_mul = sx.albedo_mul * tw.x + sy.albedo_mul * tw.y + sz.albedo_mul * tw.z;
     let rough_delta = sx.rough_delta * tw.x + sy.rough_delta * tw.y + sz.rough_delta * tw.z;
 
-    // World-space normal perturbation blended from each triplanar projection axis.
+    // Part-local normal perturbation blended from each triplanar projection axis.
     let perturb_x = vec3<f32>(0.0, sx.bump_v, sx.bump_u);
     let perturb_y = vec3<f32>(sy.bump_u, 0.0, sy.bump_v);
-    let perturb_z = vec3<f32>(sz.bump_u, sz.bump_v, 0.0);
+    let perturb_z = select(vec3<f32>(sz.bump_u, sz.bump_v, 0.0),
+        vec3<f32>(p.xy * sz.bump_v / max(length(p.xy), 1e-6), 0.0), kind == 4);
     let perturb = perturb_x * tw.x + perturb_y * tw.y + perturb_z * tw.z;
 
     var perturbed_n = normalize(n + perturb);
@@ -620,6 +626,9 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
             && abs(nd.w - cn.w) < 0.5;
         if depth_ok && normal_ok && mat_ok {
             let cg = textureLoad(gbuf_geom_n_t, center, 0);
+            let body_id = u32(round(max(cg.w, 0.0)));
+            if body_id == 0u || body_id > arrayLength(&instances)
+                || instances[body_id - 1u].body_id != body_id { return q; }
             q.kind = 2u;
             q.pos = c.xyz;
             q.hit.hit = true;
@@ -627,9 +636,8 @@ fn query_gbuffer(center: vec2<i32>) -> GbufQuery {
             q.hit.normal = normalize(cn.xyz);
             q.hit.geom_normal = normalize(cg.xyz);
             q.hit.material_index = u32(round(cn.w));
-            let body_id = u32(round(max(cg.w, 0.0)));
             q.hit.body_id = body_id;
-            q.hit.instance_index = select(0u, body_id - 1u, body_id > 0u);
+            q.hit.instance_index = body_id - 1u;
         }
     }
     return q;
@@ -664,9 +672,9 @@ fn trace_shadow_transmittance(
     origin: vec3<f32>,
     dir: vec3<f32>,
     max_dist: f32,
-    ray_eps: f32,
-    start_in_med: bool,
-    start_sigma_a: vec3<f32>,
+    start_depth: u32,
+    start_media: array<vec3<f32>, 4>,
+    start_iors: array<f32, 5>,
 ) -> vec3<f32> {
     if pt.dims.w == 0u {
         return vec3<f32>(1.0);
@@ -682,12 +690,9 @@ fn trace_shadow_transmittance(
     var transmittance = vec3<f32>(1.0);
     var cur_origin = origin;
     var remaining = max_dist;
-    var med_stack: array<vec3<f32>, 4>;
-    var med_depth: u32 = 0u;
-    if start_in_med {
-        med_stack[0u] = start_sigma_a;
-        med_depth = 1u;
-    }
+    var med_stack = start_media;
+    var med_depth = start_depth;
+    var iors = start_iors;
 
     for (var step: u32 = 0u; step < MAX_SHADOW_TRANSMISSIONS; step = step + 1u) {
         let hit = intersect_bvh(cur_origin, dir, remaining);
@@ -706,10 +711,10 @@ fn trace_shadow_transmittance(
         let front_face = dot(hit.geom_normal, -dir) >= 0.0;
         let n_s = select(-hit.geom_normal, hit.geom_normal, front_face);
         let cos_i = clamp(dot(n_s, -dir), 0.0, 1.0);
-        // Straight-through shadow rays keep the external incidence angle; by Snell reciprocity,
-        // evaluating with `1.0 / mat.ior` on both faces gives the physical exit Fresnel without
-        // spurious TIR above the critical angle.
-        let f_s = fresnel_dielectric(cos_i, 1.0 / mat.ior);
+        // Straight shadow rays retain the incidence angle on both faces.
+        let outside = select(iors[max(med_depth, 1u) - 1u], iors[med_depth],
+                             front_face || mat.thin_walled >= 0.5);
+        let f_s = fresnel_dielectric(cos_i, outside / mat.ior);
         // Match BSDF boundary transport: apply `t_frac` only at entry or thin-walled sheets,
         // not squared on solid internal exit faces where `p_dielectric == 1.0`.
         let boundary_t = select(1.0, t_frac, front_face || mat.thin_walled >= 0.5);
@@ -725,6 +730,9 @@ fn trace_shadow_transmittance(
                     mat.attenuation_distance,
                 );
                 med_depth = med_depth + 1u;
+                iors[med_depth] = mat.ior;
+            } else {
+                return vec3<f32>(0.0);
             }
         } else if med_depth > 0u {
             med_depth = med_depth - 1u;
@@ -733,7 +741,7 @@ fn trace_shadow_transmittance(
         if max(transmittance.x, max(transmittance.y, transmittance.z)) < 1.0e-3 {
             return vec3<f32>(0.0);
         }
-        let advance = hit.t + ray_eps;
+        let advance = hit.t + local_epsilon(cur_origin + dir * hit.t);
         if advance >= remaining {
             return transmittance;
         }
@@ -803,7 +811,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         (f32(gid.y) + 0.5) / f32(pt.dims.y),
     );
     let backdrop_col = studio_backdrop(screen_uv, pt.background.w > 0.5);
-    let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+
 
     let coord = vec2<i32>(i32(gid.x), i32(gid.y));
     let use_gbuf = pt.batch_info.y == 1u;
@@ -889,6 +897,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var prev_is_delta: bool = false;
         var med_stack: array<vec3<f32>, 4>;
         var med_depth: u32 = 0u;
+        var iors: array<f32, 5>;
+        iors[0] = 1.0;
         var diffuse_bounces: u32 = 0u;
         var glossy_bounces: u32 = 0u;
         var transmission_bounces: u32 = 0u;
@@ -943,7 +953,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // Bounds can move the catcher independently of the camera.
                     lobes = pack_lobes(vec3f(1.0), vec3f(0.0), 1.0, 0.0);
                     // Soft shadow-catcher: cast an area-light-biased transparent shadow ray.
-                    let shadow_origin = gp + world_up * max(pt.ground_info.z * 1.0e-4, 1.0e-4);
+                    let ray_eps = local_epsilon(gp);
+                    let shadow_origin = gp + world_up * ray_eps;
                     let key_world = select(
                         normalize(vec3<f32>(0.34, 0.86, 0.38)),
                         normalize(vec3<f32>(0.34, -0.38, 0.86)),
@@ -959,9 +970,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         shadow_origin,
                         shadow_dir,
                         T_MAX,
-                        ray_eps,
-                        false,
-                        vec3<f32>(0.0),
+                        med_depth,
+                        med_stack,
+                        iors,
                     );
                     let shadow_tint = backdrop_col
                         * (vec3<f32>(1.0) - (vec3<f32>(1.0) - shadow_tr) * (0.62 * fade));
@@ -979,7 +990,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         prev_is_delta || prev_bsdf_pdf <= 0.0,
                     );
                     let env_col = studio_dome(ray_dir) + studio_softboxes(ray_dir) * w_bsdf;
-                    let floor_bounce = mix(backdrop_col, vec3<f32>(0.24, 0.25, 0.27), 0.35) * fade
+                    let floor_bounce = vec3<f32>(0.24, 0.25, 0.27) * fade
                         + env_col * (1.0 - fade);
                     let contribution = throughput * floor_bounce;
                     radiance = radiance + clamp(contribution, vec3<f32>(0.0), vec3<f32>(INDIRECT_CLAMP));
@@ -1020,6 +1031,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             let hit_pos = select(ray_origin + ray_dir * hit.t, gbuf_hit_pos, use_gbuf_hit_pos);
+            let ray_eps = local_epsilon(hit_pos);
             let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
             var n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
             let geom_n = select(-hit.geom_normal, hit.geom_normal, front_face);
@@ -1027,8 +1039,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 n = geom_n;
             }
 
-            // Denoiser guide uses the smooth unperturbed (pre-micro) shading normal and primary
-            // depth; high-frequency micro-normal detail stays shading-only so brushed faces denoise.
+            // Keep smooth guides for multi-sample denoising. Single-sample reconstruction
+            // receives the same resolved finish normal as the primary BSDF below.
             // Reproject primary hits through `cur_to_prev` for exact per-instance kinematic motion.
             if bounce == 0u {
                 guide = vec4<f32>(n, hit.t);
@@ -1041,15 +1053,18 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             path_len = path_len + hit.t;
             let mat = materials[hit.material_index];
-            var micro = MicroSurface(mat.base_color, clamp(mat.roughness, 0.015, 1.0), n);
-            if bounce <= 1u {
-                let footprint = pixel_footprint(path_len);
-                micro = eval_micro_surface(hit_pos, n, geom_n, mat, footprint);
-            }
+            let inst = instances[hit.instance_index];
+            let model = mat3x4<f32>(inst.model_row0, inst.model_row1, inst.model_row2);
+            let footprint = pixel_footprint(path_len) / max(abs(dot(n, ray_dir)), 0.1);
+            let micro = evaluate_finish(hit_pos, n, geom_n, mat, footprint, model);
+            radiance += throughput * mat.emission_mm.rgb;
             n = micro.normal;
             let base_color = micro.base_color;
             if bounce == 0u {
-                if publish { lobes = primary_lobes(mat, micro, motion.z > 0.0); }
+                if publish {
+                    guide = vec4f(micro.normal, hit.t);
+                    lobes = primary_lobes(mat, micro, motion.z > 0.0);
+                }
                 primary_albedo = select(
                     base_color,
                     vec3<f32>(1.0),
@@ -1088,7 +1103,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 0.08,
                 0.96,
             );
-            let eta_diel = select(mat.ior, 1.0 / mat.ior, front_face || mat.thin_walled >= 0.5);
+            let outside = iors[max(med_depth, 1u) - 1u];
+            let eta_diel = select(mat.ior / outside, iors[med_depth] / mat.ior,
+                                  front_face || mat.thin_walled >= 0.5);
             let f_diel_v = fresnel_dielectric(ndotv, eta_diel);
 
             let base_prob = 1.0 - f_coat_v;
@@ -1100,7 +1117,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             // conservation with bounce-1+ BSDF continuation). Otherwise run single-sample NEE.
             let use_restir_di = bounce == 0u && ((pt.batch_info.w & 2u) != 0u);
             var restir_consumed = false;
-            if use_restir_di && (front_face || t_weight <= 0.0) {
+            // Reservoirs currently assume uniform materials and air. Use the
+            // same NEE as settling for textured hits and transparent paths.
+            if use_restir_di && mat.maps.x < 0.0 && mat.surface_kind == 0.0 && pt.batch_info.z == 0u {
                 let rd = textureLoad(restir_direct_in, coord, 0);
                 if rd.a > 0.5 {
                     radiance = radiance + clamp(
@@ -1139,8 +1158,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let f_h_opaque = fresnel_schlick(vdoth, f0);
                             let f_h_diel = vec3<f32>(fresnel_dielectric(vdoth, eta_diel));
                             let f_h_mix = opaque_weight * f_h_opaque + p_dielectric * f_h_diel;
-                            let d_term = ggx_d(ndoth, alpha);
-                            let g2 = g1_smith_ggx(ndotv, alpha) * g1_smith_ggx(ndotl_nee, alpha);
+                            let d_term = finish_density(n, h, alpha);
+                            let g2 = finish_masking(n, wo, alpha) * finish_masking(n, wi_nee, alpha);
                             let f_spec = (d_term * g2 * f_h_mix) / max(4.0 * ndotv * ndotl_nee, 1.0e-6);
                             let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - mat.metallic) * opaque_weight;
                             let f_diff = kd * base_color / PI;
@@ -1178,20 +1197,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 / max(pdf_nee * pdf_nee + pdf_bsdf * pdf_bsdf, 1.0e-12);
                             let unoccluded = throughput * l_soft_raw * f_cos * w_nee / max(pdf_nee, 1.0e-6);
                             if max(unoccluded.x, max(unoccluded.y, unoccluded.z)) > 1.0e-3 {
-                                let cur_in_med = med_depth > 0u;
-                                let cur_med_idx = select(0u, min(med_depth, 4u) - 1u, cur_in_med);
-                                let cur_sigma_a = select(
-                                    vec3<f32>(0.0),
-                                    med_stack[cur_med_idx],
-                                    cur_in_med,
-                                );
                                 let shadow_tr = trace_shadow_transmittance(
-                                    shadow_origin,
-                                    wi_nee,
-                                    T_MAX,
-                                    ray_eps,
-                                    cur_in_med,
-                                    cur_sigma_a,
+                                    shadow_origin, wi_nee, T_MAX, med_depth, med_stack, iors,
                                 );
                                 if max(shadow_tr.x, max(shadow_tr.y, shadow_tr.z)) > 1.0e-4 {
                                     let contribution = unoccluded * shadow_tr;
@@ -1323,7 +1330,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                                         mat.attenuation_distance,
                                     );
                                     med_depth = med_depth + 1u;
-                                }
+                                    iors[med_depth] = mat.ior;
+                                } else { break; }
                             } else if med_depth > 0u {
                                 med_depth = med_depth - 1u;
                             }
@@ -1349,7 +1357,7 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let vdoth = max(dot(wo, h), 1.0e-4);
                     let f_h = fresnel_schlick(vdoth, f0);
                     // VNDF pdf cancels D and G1(view); only Fresnel and Smith G1(light) remain.
-                    let weight = (f_h * g1_smith_ggx(ndotl, alpha)) / max(p_spec_opaque, 1.0e-4);
+                    let weight = (f_h * finish_masking(n, wi, alpha)) / max(p_spec_opaque, 1.0e-4);
                     throughput = throughput * clamp(weight, vec3<f32>(0.0), vec3<f32>(8.0));
                     ray_origin = hit_pos + geom_n * ray_eps;
                     let wi_dir = normalize(wi);

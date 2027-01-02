@@ -178,26 +178,43 @@ impl Default for CaptureStyle {
     }
 }
 
+// The legacy capture hook accepts flattened display geometry. Keep the matching
+// local definitions and occurrence placements in the same scoped request as style.
+pub(crate) type CaptureInstances = std::sync::Arc<crate::gpu::pathtrace_instancing::RtScene>;
+type CaptureInput = (CaptureStyle, Option<CaptureInstances>);
+
 std::thread_local! {
-    static CAPTURE_STYLE: std::cell::RefCell<Option<CaptureStyle>> = const { std::cell::RefCell::new(None) };
+    static CAPTURE_INPUT: std::cell::RefCell<Option<CaptureInput>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `f` with `style` scoped as the active headless `view.capture` configuration on this thread.
 pub fn with_capture_style<R>(style: CaptureStyle, f: impl FnOnce() -> R) -> R {
-    struct Reset(Option<CaptureStyle>);
+    with_capture_input(style, None, f)
+}
+
+pub(crate) fn with_capture_input<R>(
+    style: CaptureStyle,
+    instances: Option<CaptureInstances>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Reset(Option<CaptureInput>);
     impl Drop for Reset {
         fn drop(&mut self) {
-            CAPTURE_STYLE.with(|slot| *slot.borrow_mut() = self.0.take());
+            CAPTURE_INPUT.with(|slot| *slot.borrow_mut() = self.0.take());
         }
     }
-    let previous = CAPTURE_STYLE.with(|slot| slot.borrow_mut().replace(style));
+    let previous = CAPTURE_INPUT.with(|slot| slot.borrow_mut().replace((style, instances)));
     let _reset = Reset(previous);
     f()
 }
 
 /// Active [`CaptureStyle`] for the in-progress `view.capture` call on this thread, if any.
 pub fn active_capture_style() -> Option<CaptureStyle> {
-    CAPTURE_STYLE.with(|slot| slot.borrow().clone())
+    CAPTURE_INPUT.with(|slot| slot.borrow().as_ref().map(|(style, _)| style.clone()))
+}
+
+pub(crate) fn active_capture_instances() -> Option<CaptureInstances> {
+    CAPTURE_INPUT.with(|slot| slot.borrow().as_ref()?.1.clone())
 }
 
 /// Interface state at the moment of a call. Read-only for commands, and empty in

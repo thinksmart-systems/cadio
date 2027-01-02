@@ -85,6 +85,9 @@ struct GpuMaterial {
     coat_roughness: f32,
     thin_walled: f32,
     _pad: f32,
+    maps: vec4<f32>,
+    emission_mm: vec4<f32>,
+    model: mat3x4<f32>,
 };
 
 struct Reservoir {
@@ -529,7 +532,7 @@ fn eval_direct_nee_integrand(
     if ndotl <= 1.0e-4 || dot(geom_n, wi) <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+    let ray_eps = local_epsilon(hit_pos);
     let shadow_origin = hit_pos + geom_n * ray_eps;
     var ground_transmittance = 1.0;
     let t_ground_nee = intersect_ground(shadow_origin, wi, world_up);
@@ -813,7 +816,7 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var big_w: f32 = 0.0;
     if w_sum > 0.0 && best_phat > 1.0e-7 {
         big_w = min((w_sum / f32(INITIAL_RIS_CANDIDATES)) / best_phat, MAX_RESERVOIR_W);
-        let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+        let ray_eps = local_epsilon(hit_pos);
         let shadow_origin = hit_pos + geom_n * ray_eps;
         let shadow_tr = trace_shadow_transmittance(shadow_origin, best_wi, ray_eps);
         if max(shadow_tr.x, max(shadow_tr.y, shadow_tr.z)) <= 1.0e-4 {
@@ -993,7 +996,7 @@ fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // zombie high-M samples in `res_temporal`. Setting `out_flag = 1.0` lets Pass 3 skip the
     // duplicate shadow ray when the canonical reservoir wins (net 0 extra shadow rays).
     if out_flag > 1.5 && out_w > 0.0 && pt.batch_info.z == 0u {
-        let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+        let ray_eps = local_epsilon(cur_pt.xyz);
         if intersect_bvh_occluded(cur_pt.xyz + cur_gb.xyz * ray_eps, out_wi, T_MAX) {
             out_w = 0.0;
         }
@@ -1199,7 +1202,7 @@ fn restir_spatial_resolve_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             world_up,
         );
         if max(g_final.x, max(g_final.y, g_final.z)) > 1.0e-6 {
-            let ray_eps = max(pt.ground_info.z * 2.0e-4, 2.0e-4);
+            let ray_eps = local_epsilon(cur_pt.xyz);
             let need_shadow = (pt.batch_info.z != 0u) || (winner_source != 1u);
             var shadow_tr = vec3<f32>(1.0);
             if need_shadow {
@@ -1214,4 +1217,9 @@ fn restir_spatial_resolve_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     textureStore(direct_out, coord, vec4<f32>(sanitize_rgb(direct_rgb), 1.0));
+}
+
+fn local_epsilon(p: vec3<f32>) -> f32 {
+    let a = abs(p);
+    return max(2.0 * T_MIN, max(a.x, max(a.y, a.z)) * 4.768372e-7);
 }

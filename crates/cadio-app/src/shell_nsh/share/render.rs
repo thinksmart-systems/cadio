@@ -140,6 +140,7 @@ pub struct ShareSnapshot {
     pub document: cadio_model::Document,
     pub location: ReplayLocation,
     pub scene: Vec<SceneEntity>,
+    rt_scene: crate::session::CaptureInstances,
     pub bounds: Option<Bounds>,
     pub camera: CameraState,
     pub style: CaptureStyle,
@@ -184,6 +185,7 @@ impl ShareSnapshot {
             document: crate::session::program::save(session),
             location: ReplayLocation::of(session),
             scene: session.scene(),
+            rt_scene: session.rt_scene_shared(),
             bounds: session.scene_bounds(),
             camera: *session.view().camera(),
             style,
@@ -850,13 +852,14 @@ fn render_studio_rt_still(
     let mut style = snapshot.style.clone();
     style.render_mode = RenderMode::StudioRt;
     style.spp = spp.clamp(1, 512);
-    let capture = crate::gpu::capture_styled(
-        &snapshot.scene,
+    let capture = crate::gpu::pathtrace::render_instanced_still(
+        snapshot.rt_scene.clone(),
         &cam,
         width,
         height,
         snapshot.background,
-        style,
+        &style,
+        style.spp,
     )
     .ok_or_else(|| ShareError::Failed("Studio RT still capture failed".to_owned()))?;
     if cancel.load(Ordering::Relaxed) {

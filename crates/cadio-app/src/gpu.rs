@@ -442,6 +442,11 @@ pub fn capture_styled(
 ) -> Option<Capture> {
     let overlays = viewport_overlays::active_capture_overlays().unwrap_or_default();
     if style.render_mode == cadio_viewer::RenderMode::StudioRt && !overlays.blocks_studio_rt() {
+        if let Some(rt) = crate::session::active_capture_instances() {
+            return pathtrace::render_instanced_still(
+                rt, camera, width, height, background, &style, style.spp,
+            );
+        }
         return pathtrace::render_studio_rt(
             scene, camera, width, height, background, &style, style.spp,
         );

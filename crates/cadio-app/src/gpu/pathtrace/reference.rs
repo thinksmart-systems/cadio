@@ -310,8 +310,8 @@ fn glint_reference_bounds_flattened_bindings_before_allocation() {
     assert!(budget(&[u32::MAX, 2], 1, u64::MAX).is_err());
 }
 
-// The shader assumes air on the outside of each dielectric boundary. A stack
-// of absorption coefficients alone cannot give nested interfaces the right IOR.
+// Restrict certified reference inputs until we can preflight containment and
+// reject interpenetrating solids before tracing, independent of sampled rays.
 fn check_media(shot: &Shot<'_>, data: &InstancedSceneData) -> Result<(), &'static str> {
     let mut solid = false;
     for (i, inst) in data.instances.iter().enumerate() {
@@ -343,7 +343,7 @@ fn check_media(shot: &Shot<'_>, data: &InstancedSceneData) -> Result<(), &'stati
 
 /// Synchronously integrate disjoint A/B/C batches on the shared GPU. Start at N=512,
 /// doubling to the caller's power-of-two ceiling. No history, reconstruction or display pass.
-/// Supports rigid instances with built-in materials and at most one closed,
+/// Supports rigid instances with resolved materials and at most one closed,
 /// unsectioned volumetric dielectric entirely in front of the camera plane.
 pub fn integrate(
     shot: &Shot<'_>,
@@ -386,8 +386,13 @@ pub fn integrate(
             .entity_materials
             .get(&inst.entity_id)
             .or(style.material_override.as_ref());
-        if name.is_some_and(|name| MaterialPreset::parse(name).is_none()) {
-            return Err("reference requires a resolved built-in material");
+        if name.is_some_and(|name| {
+            MaterialPreset::parse(name).is_none()
+                && !style
+                    .pbr_packs
+                    .contains_key(&name.trim().to_ascii_lowercase())
+        }) {
+            return Err("reference requires a resolved material");
         }
     }
     let (device, queue) = shared_device().ok_or("reference requires a GPU")?;
@@ -409,7 +414,7 @@ pub fn integrate(
         .min(device.limits().max_storage_buffer_binding_size);
     let triangles = triangle_budget(
         data.instances.iter().map(|i| i.tri_count),
-        data.materials.len(),
+        data.materials.len().saturating_add(data.instances.len()),
         limit,
     )?;
     let incident = calibrate(shot.rig, &mut data.materials)?;
@@ -437,6 +442,9 @@ pub fn integrate(
     let mut tracer =
         StudioPathTracer::create(device.clone(), queue.clone(), width, height, true, false);
     tracer.set_hybrid_gbuffer(false);
+    if !tracer.sync_finishes(style) {
+        return Err("invalid reference texture pack");
+    }
     tracer.upload_sw_bvh(&bvh);
     let (mut pt, _) = tracer
         .build_uniforms(
@@ -463,7 +471,11 @@ pub fn integrate(
         "entity_ids":data.instance_entity_ids, "software_adapter":crate::gpu::is_software_adapter(),
         "triangles_sha256":digest(bytemuck::cast_slice(&bvh.triangles)),
         "materials_sha256":digest(bytemuck::cast_slice(&bvh.materials)),
-        "shader_sha256":digest(include_bytes!("../pathtrace.wgsl")),
+        "shader_sha256":digest(super::finish::SOFTWARE_SHADER.as_bytes()),
+        "texture_layers":style.pbr_packs.iter().map(|(name, loaded)| {
+            let p = &loaded.pack;
+            json!({"name":name, "albedo_sha256":digest(&p.albedo_mips), "normal_sha256":digest(&p.normal_mips), "mra_sha256":digest(&p.mra_mips)})
+        }).collect::<Vec<_>>(),
     });
     drop(data);
     drop(bvh);
