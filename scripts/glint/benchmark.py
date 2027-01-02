@@ -273,9 +273,14 @@ def setup(call, case, control):
     call("view.projection", {"projection":definition["projection"]})
 
 
-def events_from(lines):
+def events_from(lines, report=None):
     for line in lines:
         if line.startswith(b"CADIO_GLINT "):
+            if report is not None and not line.endswith(b"\n"):
+                # Termination may interrupt a callback. Preserve earlier diagnostics,
+                # but never score a trace with incomplete evidence.
+                report.setdefault("error", "truncated trace on shutdown")
+                break
             yield json.loads(line[12:])
 
 
@@ -411,15 +416,19 @@ def replay(args, tmp, report, log, dispatch, window):
             if not args.smoke and (resize := check_size(report, window, wait_for_rt(log, proc))):
                 return resize
             commands = list(path(args.case, args.path))
-            if args.observer:
-                with (args.out/"pixel-changes.txt").open("wb") as changes:
-                    observer = subprocess.Popen([args.observer, str(proc.pid)], stdout=changes)
             def run(label, repeats=1):
+                nonlocal observer
                 call("view.named", {"name":manifest["camera"]["view"]})
                 fit = call("view.fit")
                 if args.smoke:
                     wait_for_rt(log, proc)
                 time.sleep(1)
+                if args.observer:
+                    # Observe the fitted view after startup. A window stream may
+                    # include an initial offscreen drawable before it is mapped.
+                    with (args.out/"pixel-changes.txt").open("wb") as changes:
+                        observer = subprocess.Popen([args.observer, str(proc.pid)], stdout=changes)
+                    time.sleep(.5)
                 result = dict(label=label, fit=fit, expected=len(commands)*repeats, sent=0,
                               first_seq=seq+1)
                 report["runs"].append(result)
@@ -506,7 +515,7 @@ def main():
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
                 report["error"] = str(exc)
         with (args.out/"app.log").open("rb") as log:
-            events = list(events_from(log))
+            events = list(events_from(log, report))
         if args.observer and os.environ.get("CADIO_GLINT_MARKER") == "1":
             observed = set()
             for line in (args.out / "pixel-changes.txt").read_text().splitlines():

@@ -5,10 +5,18 @@ import json
 import threading
 import unittest
 
-from scripts.glint.benchmark import check_size, drive, freeze, joined, manifest, mask, path, quality, summarize, timing, validate
+from scripts.glint.benchmark import check_size, drive, events_from, freeze, joined, manifest, mask, path, quality, summarize, timing, validate
 
 
 class GlintBenchmark(unittest.TestCase):
+    def test_partial_shutdown_invalidates_timing_but_retains_complete_events(self):
+        report = {}
+        stream = io.BytesIO(b'CADIO_GLINT {"frame":1}\nCADIO_GLINT {"fra')
+        self.assertEqual(list(events_from(stream, report)), [{"frame":1}])
+        self.assertIn("truncated", report["error"])
+        with self.assertRaises(ValueError):
+            list(events_from([b'CADIO_GLINT bad\n'], {}))
+
     def test_drawable_preflight(self):
         for scale, pixels, expected in [(2, [2880, 1654], [1920, 1153]), (1, [1440, 827], [3840, 2233])]:
             report = {}

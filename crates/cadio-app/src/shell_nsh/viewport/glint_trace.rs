@@ -35,7 +35,9 @@ pub(super) fn event(kind: &str, fields: impl FnOnce() -> Value) {
         let mut row = fields();
         row["ns"] = json!(ns);
         row["event"] = json!(kind);
-        let _ = writeln!(std::io::stderr().lock(), "CADIO_GLINT {row}");
+        // Serialize before writing so shutdown cannot cut through formatting a row.
+        let line = format!("CADIO_GLINT {row}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 }
 
