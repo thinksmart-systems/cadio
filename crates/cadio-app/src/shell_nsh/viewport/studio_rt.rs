@@ -323,6 +323,7 @@ impl StudioRtViewport {
             });
             self.scene_epoch = self.scene_epoch.wrapping_add(1).max(1);
             self.scene_epoch_key = Some(key);
+            self.pacing = pacing::Pacing::default();
             self.active_rt_key = None;
             self.encoded = None;
             if shape_only {

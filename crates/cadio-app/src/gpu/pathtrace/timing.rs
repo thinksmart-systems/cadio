@@ -26,6 +26,15 @@ struct Resources {
     busy: Arc<AtomicBool>,
 }
 
+// A discarded encoder drops its map callback without ever invoking it.
+struct ReadSlot(Arc<AtomicBool>);
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl Resources {
     fn new(device: &wgpu::Device) -> Self {
         let buffer = |usage| {
@@ -119,8 +128,8 @@ impl StudioPathTracer {
         encoder.copy_buffer_to_buffer(&r.resolve, 0, &r.read, 0, size);
         let period = self.queue.get_timestamp_period();
         let read = r.read.clone();
-        let busy = Arc::clone(&r.busy);
-        busy.store(true, Ordering::Release);
+        let slot = ReadSlot(Arc::clone(&r.busy));
+        r.busy.store(true, Ordering::Release);
         encoder.map_buffer_on_submit(&r.read, wgpu::MapMode::Read, ..size, move |result| {
             let sample = if result.is_ok() {
                 let sample = read
@@ -133,7 +142,7 @@ impl StudioPathTracer {
             } else {
                 None
             };
-            busy.store(false, Ordering::Release);
+            drop(slot);
             if let Some((total, stages)) = sample {
                 complete(total, stages);
             }
