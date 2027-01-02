@@ -202,6 +202,78 @@ fn check_fixture_roundtrip(
     verify_occt_if_available(&out.0, expected_solids, expected_vol);
 }
 
+fn check_fixture_cadio_and_occt_roundtrip(
+    tag: &str,
+    file: &str,
+    expected_solids: usize,
+    expected_vol: f64,
+    max_rel: f64,
+    expect_degenerate_torus_entity: bool,
+) {
+    let path = openhw_dir().join(file);
+    let items = read_bodies(&path);
+    let out = TempStep::new(&format!("{tag}_rt"));
+    if items.len() == 1 {
+        write_step(&out.0, &items[0].3, Unit::Millimetre).expect("re-export single STEP");
+    } else {
+        let mut grouped: BTreeMap<String, (String, Body, Vec<OccurrencePlacement>)> =
+            BTreeMap::new();
+        for (pid, name, placement, body) in items {
+            grouped
+                .entry(pid)
+                .and_modify(|e| e.2.push(placement))
+                .or_insert_with(|| (name, body, vec![placement]));
+        }
+        let asm = StepExportAssembly {
+            name: format!("{tag}_reexport"),
+            unit: Unit::Millimetre,
+            parts: grouped
+                .into_values()
+                .map(|(name, body, placements)| StepPartSpec {
+                    name,
+                    body,
+                    color_rgb: None,
+                    placements,
+                })
+                .collect(),
+        };
+        write_step_assembly(&out.0, &asm).expect("re-export assembly STEP");
+    }
+    let exported_text = fs::read_to_string(&out.0).expect("read exported STEP text");
+    assert_eq!(
+        exported_text.contains("DEGENERATE_TOROIDAL_SURFACE"),
+        expect_degenerate_torus_entity,
+        "{tag} exported STEP DEGENERATE_TOROIDAL_SURFACE presence mismatch"
+    );
+    let roundtripped = read_bodies(&out.0);
+    let mut rt_solids = 0usize;
+    let mut rt_vol = 0.0_f64;
+    for (idx, (_, _, _, body)) in roundtripped.iter().enumerate() {
+        assert_eq!(
+            body.kind,
+            BodyKind::Solid,
+            "{tag} roundtrip[{idx}] must be solid"
+        );
+        validate(body).expect("roundtrip STEP must validate without healing");
+        rt_solids += body
+            .shells
+            .iter()
+            .filter(|s| !matches!(s.boundary, Some(SolidBoundary::Void(_))))
+            .count();
+        rt_vol += mass::try_volume(body).expect("roundtrip try_volume succeeds");
+    }
+    assert_eq!(
+        rt_solids, expected_solids,
+        "{tag} roundtrip solid count mismatch"
+    );
+    let rt_rel = (rt_vol - expected_vol).abs() / expected_vol.abs().max(1e-9);
+    assert!(
+        rt_rel <= max_rel,
+        "{tag} roundtrip volume {rt_vol} vs expected {expected_vol} (rel={rt_rel:.2e})"
+    );
+    verify_occt_if_available(&out.0, expected_solids, expected_vol);
+}
+
 #[test]
 fn h55_h100_cluster1_watertight_closure_on_valid_solids() {
     // NX11 multi-solid header (H57), CATIA extrusion/B-spline housings (H59, H61),
@@ -253,13 +325,14 @@ fn h55_h100_cluster2_step_entity_readers_and_degenerate_torus_roundtrip() {
     // DEGENERATE_TOROIDAL_SURFACE (.T./.F.) on Shapr3D (H69) & Onshape M/AP242 (H72),
     // REPRESENTATION_MAP / MAPPED_ITEM on zoo.dev AP242 (H71), and non-length
     // MASS_MEASURE_WITH_UNIT / CONVERSION_BASED_UNIT + BREP_WITH_VOIDS on Fusion AP242 (H84).
-    for (tag, file, solids, vol, max_rel) in [
+    for (tag, file, solids, vol, max_rel, expect_degen) in [
         (
             "H69",
             "69_hkcam_enclosure_shapr3d_asm.step",
             3,
             21_727.679_487,
             1e-4,
+            true,
         ),
         (
             "H71",
@@ -267,6 +340,7 @@ fn h55_h100_cluster2_step_entity_readers_and_degenerate_torus_roundtrip() {
             1,
             17_264.995_835,
             1e-4,
+            false,
         ),
         (
             "H72",
@@ -274,6 +348,15 @@ fn h55_h100_cluster2_step_entity_readers_and_degenerate_torus_roundtrip() {
             1,
             27_674.276_111,
             1e-4,
+            true,
+        ),
+        (
+            "H79",
+            "79_tracepaw_tactile_mold_sw2021.step",
+            1,
+            102_101.825_017,
+            1e-4,
+            false,
         ),
         (
             "H84",
@@ -281,9 +364,11 @@ fn h55_h100_cluster2_step_entity_readers_and_degenerate_torus_roundtrip() {
             1,
             4_403.501_436,
             1e-4,
+            false,
         ),
     ] {
         check_fixture_roundtrip(tag, file, solids, vol, max_rel);
+        check_fixture_cadio_and_occt_roundtrip(tag, file, solids, vol, max_rel, expect_degen);
     }
 }
 

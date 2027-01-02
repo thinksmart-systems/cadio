@@ -1097,7 +1097,12 @@ pub(super) fn surface_reference(
             major_radius,
             minor_radius,
         } => {
-            let is_degenerate = major_radius < minor_radius;
+            // ISO 10303-42 `DEGENERATE_TOROIDAL_SURFACE(..., .T.)` encodes positive-major
+            // self-intersecting outer-lobe spindle tori (`0 < major_radius < minor_radius`).
+            // Lemon tori authored with `major_radius <= 0` (`major_radius + minor_radius > 0`,
+            // e.g. SolidWorks `TOROIDAL_SURFACE` exports) keep `TOROIDAL_SURFACE` so both Cadio's
+            // STEP reader and Open CASCADE preserve their negative-major parameterization cleanly.
+            let is_degenerate = major_radius > 0.0 && major_radius < minor_radius;
             let entity_name = if is_degenerate {
                 "DEGENERATE_TOROIDAL_SURFACE"
             } else {
