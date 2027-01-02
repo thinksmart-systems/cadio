@@ -129,6 +129,7 @@ pub mod pathtrace_restir {
             _pt_uniforms: &wgpu::Buffer,
             _hw_scene: &HardwareScene,
             _motion_view: &wgpu::TextureView,
+            _primary: &wgpu::Buffer,
             _frame_seed: u32,
             _allow_temporal: bool,
         ) -> &wgpu::TextureView {

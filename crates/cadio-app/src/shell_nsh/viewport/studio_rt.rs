@@ -607,6 +607,7 @@ impl StudioRtViewport {
         let trace_rt = trace_rt_enabled();
         let t_frame = (trace_rt || trace::enabled()).then(Instant::now);
         let (phys_w, phys_h) = (frame.width(), frame.height());
+        tracer.set_primary_drawable(phys_w, phys_h);
         let hw_direct =
             !section_plane_active(snapshot.view.plane) && host_ray_query(frame.device());
         let (width, height) = if interactive_orbit {

@@ -469,6 +469,7 @@ fn worker_loop(
             return;
         };
 
+        tr.set_primary_drawable(job.phys_width, job.phys_height);
         tr.resize(job.width, job.height);
 
         let mut scene_ms = 0.0f64;

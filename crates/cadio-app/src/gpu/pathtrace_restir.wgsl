@@ -95,6 +95,12 @@ struct Reservoir {
     stats: vec4<f32>,
 };
 
+// 48 B/px. Temporal reuse consumes the proposal before continuation
+// replaces its payload with reconstruction guides (see PrimaryGuide).
+struct Initial {
+    hit: PrimaryHit, sum: f32, p_hat: f32, queries: u32, dir_w: vec4f,
+};
+
 // --- Shared bindings across passes ---
 @group(0) @binding(0) var<uniform> pt: PtUniforms;
 @group(0) @binding(1) var<uniform> ru: RestirUniforms;
@@ -104,14 +110,14 @@ struct Reservoir {
 @group(0) @binding(5) var<storage, read> instances: array<GpuInstance>;
 
 // --- Pass 1 (`restir_initial_main`) outputs: 4 SB total (2,4,5,6), 4 ST total (7,8,9,10) ---
-@group(0) @binding(6) var<storage, read_write> res_initial_out: array<Reservoir>;
+@group(0) @binding(6) var<storage, read_write> res_initial_out: array<Initial>;
 @group(0) @binding(7) var surf_pos_t_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(8) var surf_norm_mat_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(9) var surf_geom_body_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(10) var motion_out: texture_storage_2d<rgba32float, write>;
 
 // --- Pass 2 (`restir_temporal_main`) bindings: 4 SB total (2,11,12,13), 0 ST ---
-@group(0) @binding(11) var<storage, read> res_init_in: array<Reservoir>;
+@group(0) @binding(11) var<storage, read> res_init_in: array<Initial>;
 @group(0) @binding(12) var<storage, read> res_prev_in: array<Reservoir>;
 @group(0) @binding(13) var<storage, read_write> res_temp_out: array<Reservoir>;
 @group(0) @binding(14) var cur_pos_t: texture_2d<f32>;
@@ -613,93 +619,6 @@ fn eval_direct_nee_integrand(
 }
 
 // --- Hardware Ray-Query Instanced Traversal & Shadow Transmittance ---
-struct HitInfo {
-    hit: bool,
-    t: f32,
-    normal: vec3<f32>,
-    geom_normal: vec3<f32>,
-    material_index: u32,
-    body_id: u32,
-    instance_index: u32,
-};
-
-fn oct_decode_normal(packed: u32) -> vec3<f32> {
-    let fx = f32(packed & 0xffffu) * (2.0 / 65535.0) - 1.0;
-    let fy = f32((packed >> 16u) & 0xffffu) * (2.0 / 65535.0) - 1.0;
-    var n = vec3<f32>(fx, fy, 1.0 - abs(fx) - abs(fy));
-    let t = max(-n.z, 0.0);
-    n.x = n.x + select(t, -t, n.x >= 0.0);
-    n.y = n.y + select(t, -t, n.y >= 0.0);
-    return normalize(n);
-}
-
-fn transform_dir_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, d: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
-}
-
-fn transform_point_3x4(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, p: vec3<f32>) -> vec3<f32> {
-    let p4 = vec4<f32>(p, 1.0);
-    return vec3<f32>(dot(r0, p4), dot(r1, p4), dot(r2, p4));
-}
-
-fn intersect_bvh(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> HitInfo {
-    var result: HitInfo;
-    result.hit = false;
-    result.t = max_dist;
-    result.normal = vec3<f32>(0.0, 1.0, 0.0);
-    result.geom_normal = vec3<f32>(0.0, 1.0, 0.0);
-    result.material_index = 0u;
-    result.body_id = 0u;
-    result.instance_index = 0u;
-
-    if pt.dims.w == 0u {
-        return result;
-    }
-    var rq: ray_query;
-    rayQueryInitialize(
-        &rq,
-        acc_struct,
-        RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xffu, T_MIN, max_dist, origin, dir),
-    );
-    while rayQueryProceed(&rq) {}
-    let intersection = rayQueryGetCommittedIntersection(&rq);
-    if intersection.kind != RAY_QUERY_INTERSECTION_TRIANGLE {
-        return result;
-    }
-    let inst_idx = intersection.instance_custom_data;
-    if inst_idx >= arrayLength(&instances) {
-        return result;
-    }
-    let inst = instances[inst_idx];
-    let local_tri = intersection.primitive_index;
-    if local_tri >= inst.tri_count {
-        return result;
-    }
-    let tri_index = inst.tri_offset + local_tri;
-    if tri_index >= pt.dims.w {
-        return result;
-    }
-    let shade = tri_shade[tri_index];
-    let bary = intersection.barycentrics;
-    let u = bary.x;
-    let v = bary.y;
-    let w = 1.0 - u - v;
-    let n_local = shade.n0 * w + shade.n1 * u + shade.n2 * v;
-    let gn_local = oct_decode_normal(shade.geom_n_oct);
-    let n_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, n_local);
-    let gn_world = transform_dir_3x4(inst.model_row0, inst.model_row1, inst.model_row2, gn_local);
-    let n_len = length(n_world);
-    let gn_len = length(gn_world);
-    result.hit = true;
-    result.t = intersection.t;
-    result.normal = select(vec3<f32>(0.0, 1.0, 0.0), n_world / n_len, n_len > 1.0e-8);
-    result.geom_normal = select(result.normal, gn_world / gn_len, gn_len > 1.0e-8);
-    result.material_index = inst.material_index;
-    result.body_id = inst.body_id;
-    result.instance_index = inst_idx;
-    return result;
-}
-
 fn intersect_bvh_occluded(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> bool {
     if pt.dims.w == 0u {
         return false;
@@ -785,30 +704,6 @@ fn trace_shadow_transmittance(origin: vec3<f32>, dir: vec3<f32>, ray_eps: f32) -
     return vec3<f32>(0.0);
 }
 
-fn compute_motion(prev_world_pos: vec3<f32>, sample_uv: vec2<f32>, cur_linear_t: f32) -> vec4<f32> {
-    if pt.prev_cam_forward.w < 0.5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    let clip = pt.prev_view_proj * vec4<f32>(prev_world_pos, 1.0);
-    let prev_is_ortho = pt.prev_cam_eye.w >= 0.5;
-    if !prev_is_ortho && clip.w <= 1.0e-5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    let inv_w = select(1.0 / clip.w, 1.0, prev_is_ortho);
-    let ndc = clip.xy * inv_w;
-    let prev_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let prev_rel = prev_world_pos - pt.prev_cam_eye.xyz;
-    let expected_prev_t = select(
-        length(prev_rel),
-        dot(prev_rel, pt.prev_cam_forward.xyz),
-        prev_is_ortho,
-    );
-    if expected_prev_t <= 1.0e-5 {
-        return vec4<f32>(0.0, 0.0, -1.0, cur_linear_t);
-    }
-    return vec4<f32>(prev_uv - sample_uv, expected_prev_t, cur_linear_t);
-}
-
 fn view_dir_at(hit_pos: vec3<f32>, cam_eye: vec4<f32>, cam_fwd: vec4<f32>) -> vec3<f32> {
     if cam_eye.w >= 0.5 {
         return normalize(-cam_fwd.xyz);
@@ -830,39 +725,14 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let z_up = pt.cam_up.w > 0.5;
     let world_up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), z_up);
 
-    // Exact same primary-ray RNG & jitter as `trace_main` so primary hits align pixel-for-pixel.
-    var primary_rng = wang_hash(gid.x + gid.y * ru.width + sample_idx * 1664525u + 1013904223u);
-    let jx = rand01(&primary_rng);
-    let jy = rand01(&primary_rng);
-    let ray_uv = vec2<f32>(
-        (f32(gid.x) + jx) / f32(ru.width),
-        (f32(gid.y) + jy) / f32(ru.height),
-    );
-    let ndc_x = ray_uv.x * 2.0 - 1.0;
-    let ndc_y = 1.0 - ray_uv.y * 2.0;
-
-    var ray_origin: vec3<f32>;
-    var ray_dir: vec3<f32>;
-    if pt.cam_eye.w < 0.5 {
-        ray_origin = pt.cam_eye.xyz;
-        ray_dir = normalize(
-            pt.cam_forward.xyz
-                + pt.cam_right.xyz * (ndc_x * pt.cam_forward.w * pt.cam_right.w)
-                + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w),
-        );
-    } else {
-        ray_origin = pt.cam_eye.xyz
-            + pt.cam_right.xyz * (ndc_x * pt.cam_right.w)
-            + pt.cam_up.xyz * (ndc_y * pt.cam_forward.w);
-        ray_dir = normalize(pt.cam_forward.xyz);
-    }
-
-    let hit = intersect_bvh(ray_origin, ray_dir, T_MAX);
-    let t_ground = intersect_ground(ray_origin, ray_dir, world_up);
-    let hit_ground = t_ground > T_MIN && (!hit.hit || t_ground < hit.t);
-
-    if !hit.hit || hit_ground {
-        res_initial_out[pixel_idx] = empty_reservoir();
+    let ray = camera_ray(gid.xy, sample_idx);
+    let record = query_primary(ray, world_up);
+    let hit = resolve_hit(record);
+    let ray_dir = ray.dir;
+    // Preserve even a back-facing dielectric boundary which cannot receive DI.
+    let unlit = Initial(record, 0.0, 0.0, primary_queries, vec4f(0.0));
+    if !hit.hit {
+        res_initial_out[pixel_idx] = unlit;
         textureStore(surf_pos_t_out, coord, vec4<f32>(0.0));
         textureStore(surf_norm_mat_out, coord, vec4<f32>(0.0));
         textureStore(surf_geom_body_out, coord, vec4<f32>(0.0));
@@ -870,7 +740,7 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let hit_pos = ray_origin + ray_dir * hit.t;
+    let hit_pos = ray.origin + ray_dir * hit.t;
     let front_face = dot(hit.geom_normal, -ray_dir) >= 0.0;
     var smooth_n = select(-hit.normal, hit.normal, dot(hit.normal, -ray_dir) >= 0.0);
     let geom_n = select(-hit.geom_normal, hit.geom_normal, front_face);
@@ -885,7 +755,7 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         mat.transmission > 0.01,
     );
     if !front_face && t_weight > 0.0 {
-        res_initial_out[pixel_idx] = empty_reservoir();
+        res_initial_out[pixel_idx] = unlit;
         textureStore(surf_pos_t_out, coord, vec4<f32>(0.0));
         textureStore(surf_norm_mat_out, coord, vec4<f32>(0.0));
         textureStore(surf_geom_body_out, coord, vec4<f32>(0.0));
@@ -893,21 +763,7 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    var prev_world_pos = hit_pos;
-    if hit.instance_index < arrayLength(&instances) {
-        let inst = instances[hit.instance_index];
-        prev_world_pos = transform_point_3x4(
-            inst.cur_to_prev_row0,
-            inst.cur_to_prev_row1,
-            inst.cur_to_prev_row2,
-            hit_pos,
-        );
-    }
-    let center_uv = vec2<f32>(
-        (f32(gid.x) + 0.5) / f32(ru.width),
-        (f32(gid.y) + 0.5) / f32(ru.height),
-    );
-    let motion = compute_motion(prev_world_pos, center_uv, hit.t);
+    let motion = surface_motion(hit, hit_pos, ray.uv);
     textureStore(surf_pos_t_out, coord, vec4<f32>(hit_pos, hit.t));
     textureStore(surf_norm_mat_out, coord, vec4<f32>(smooth_n, f32(hit.material_index)));
     textureStore(surf_geom_body_out, coord, vec4<f32>(geom_n, f32(hit.body_id)));
@@ -965,15 +821,8 @@ fn restir_initial_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    res_initial_out[pixel_idx] = Reservoir(
-        vec4<f32>(best_wi, sanitize_f32(big_w)),
-        vec4<f32>(
-            sanitize_f32(w_sum),
-            f32(INITIAL_RIS_CANDIDATES),
-            sanitize_f32(best_phat),
-            1.0,
-        ),
-    );
+    res_initial_out[pixel_idx] = Initial(record, sanitize_f32(w_sum), sanitize_f32(best_phat),
+                                         primary_queries, vec4f(best_wi, sanitize_f32(big_w)));
 }
 
 // ============================================================================
@@ -993,7 +842,8 @@ fn restir_temporal_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let r_cur = res_init_in[pixel_idx];
+    let candidate = res_init_in[pixel_idx];
+    let r_cur = Reservoir(candidate.dir_w, vec4f(candidate.sum, f32(INITIAL_RIS_CANDIDATES), candidate.p_hat, 1.0));
     if ru.history_valid == 0u {
         res_temp_out[pixel_idx] = r_cur;
         return;

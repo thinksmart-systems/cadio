@@ -14,6 +14,7 @@
 //!   idle (resetting on camera or scene changes and falling back to interactive rasterization
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
+pub mod primary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
 
@@ -122,6 +123,7 @@ pub struct StudioPathTracer {
     gbuffer: PrimaryGBuffer,
     svgf: SvgfPipeline,
     restir: Option<RestirDiPipeline>,
+    visibility: primary::Visibility,
     _fallback_direct_tex: wgpu::Texture,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fallback_direct_view: wgpu::TextureView,
@@ -340,6 +342,7 @@ impl StudioPathTracer {
             gbuffer,
             svgf,
             restir,
+            visibility: primary::Visibility::default(),
             _fallback_direct_tex: fallback_direct_tex,
             fallback_direct_view,
             gbuffer_dirty: true,
@@ -372,6 +375,7 @@ impl StudioPathTracer {
         if self.width == width && self.height == height {
             return;
         }
+        self.visibility.release();
         self.width = width;
         self.height = height;
         self.targets = RtTargets::new(&self.device, width, height);
@@ -409,7 +413,7 @@ impl StudioPathTracer {
 
     /// Whether ReSTIR DI is enabled and its hardware ray-query pipeline is compiled.
     pub fn restir_di_enabled(&self) -> bool {
-        self.restir_di && self.restir.is_some()
+        self.restir_di && self.restir.is_some() && self.primary_fits()
     }
 
     /// Whether the hardware ReSTIR DI compute pipeline compiled cleanly on this device.
@@ -464,6 +468,7 @@ impl StudioPathTracer {
 
     /// Reset progressive accumulation (e.g. when camera moves or scene changes).
     pub fn reset_accumulation(&mut self) {
+        self.visibility.published = false;
         self.sample_count = 0;
         self.accum_index = 0;
         self.svgf.invalidate_history();
@@ -556,6 +561,7 @@ impl StudioPathTracer {
             };
         }
 
+        self.visibility.published = false;
         if self.trace_hw.is_some() {
             if let Some(hw_scene) = self.hw_scene.as_mut()
                 && let Some(moving) =
@@ -764,11 +770,7 @@ impl StudioPathTracer {
             return ProgressiveStep::InteractiveFallback;
         }
         let batch = batch_spp.clamp(1, OFFLINE_MAX_BATCH_SPP);
-        let use_restir = use_hw
-            && self.sample_count == 0
-            && batch == 1
-            && self.restir_di
-            && self.restir.is_some();
+        let use_restir = use_hw && self.sample_count == 0 && batch == 1 && self.restir_di_enabled();
         let Some((uniforms, _)) = self.build_uniforms(
             camera,
             background,
@@ -840,7 +842,7 @@ impl StudioPathTracer {
         }
         let batch = batch_spp.clamp(1, 4);
         let frame_seed = self.svgf.next_interactive_seed();
-        let use_restir = use_hw && batch == 1 && self.restir_di && self.restir.is_some();
+        let use_restir = use_hw && batch == 1 && self.restir_di_enabled();
         let Some((uniforms, cur_basis)) = self.build_uniforms(
             camera, background, style, frame_seed, batch, true, use_hw, use_restir,
         ) else {
@@ -1054,8 +1056,7 @@ impl StudioPathTracer {
         let mut rendered: u32 = 0;
         while rendered < spp {
             let batch = (spp - rendered).min(max_batch);
-            let use_restir =
-                use_hw && spp == 1 && batch == 1 && self.restir_di && self.restir.is_some();
+            let use_restir = use_hw && spp == 1 && batch == 1 && self.restir_di_enabled();
             let (uniforms, _) = self.build_uniforms(
                 camera, background, style, rendered, batch, false, use_hw, use_restir,
             )?;
@@ -1142,7 +1143,7 @@ impl StudioPathTracer {
 
     #[allow(clippy::too_many_arguments)]
     fn build_uniforms(
-        &self,
+        &mut self,
         camera: &cadio_viewer::CameraState,
         background: [u8; 3],
         style: &CaptureStyle,
@@ -1180,7 +1181,7 @@ impl StudioPathTracer {
                 .hw_scene
                 .as_ref()
                 .is_some_and(|hw| hw.has_nonzero_motion());
-        build_pt_uniforms(
+        let (mut pt, basis) = build_pt_uniforms(
             self.width,
             self.height,
             camera,
@@ -1197,7 +1198,9 @@ impl StudioPathTracer {
             use_restir,
             DEFAULT_EXPOSURE,
             prev_cam,
-        )
+        )?;
+        self.prepare_primary(&mut pt, use_hw);
+        Some((pt, basis))
     }
 
     fn encode_trace_pass(
@@ -1221,6 +1224,7 @@ impl StudioPathTracer {
                     &self.pt_uniforms,
                     hw_scene,
                     self.svgf.motion_view(),
+                    self.visibility.buffer(),
                     frame_seed,
                     allow_restir_temporal,
                 ))
@@ -1234,7 +1238,7 @@ impl StudioPathTracer {
         let read_idx = self.accum_index;
         let write_idx = 1 - self.accum_index;
 
-        let mut entries = Vec::with_capacity(16);
+        let mut entries = Vec::with_capacity(17);
         entries.push(wgpu::BindGroupEntry {
             binding: 0,
             resource: self.pt_uniforms.as_entire_binding(),
@@ -1257,6 +1261,10 @@ impl StudioPathTracer {
                 entries.push(wgpu::BindGroupEntry {
                     binding: 2,
                     resource: hw_scene.instances_buf().as_entire_binding(),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 23,
+                    resource: self.visibility.buffer().as_entire_binding(),
                 });
                 entries.push(wgpu::BindGroupEntry {
                     binding: 10,
@@ -1355,7 +1363,7 @@ impl StudioPathTracer {
     }
 
     fn encode_gbuffer_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder, use_hw: bool) {
-        if !self.gbuffer_dirty || !self.use_gbuffer {
+        if self.visibility.published || !self.gbuffer_dirty || !self.use_gbuffer {
             return;
         }
         if use_hw {
