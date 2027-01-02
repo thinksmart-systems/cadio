@@ -150,7 +150,7 @@ fn decode(data: &[u8], labels: Labels, period: f32) -> Option<Measurement> {
     let ns = |n: u64| (n as f64 * f64::from(period)).round() as u64;
     let stages = labels
         .into_iter()
-        .zip(ticks.chunks_exact(2))
+        .zip(ticks.as_chunks::<2>().0)
         .map(|(label, t)| Some((label, ns(t[1].checked_sub(t[0])?))))
         .collect::<Option<Vec<_>>>()?;
     let total = ns(ticks.last()?.checked_sub(*ticks.first()?)?);
