@@ -554,74 +554,26 @@ pub fn distance_to_curve(curve: &CurveDef, point: Point3) -> f64 {
                     .fold(f64::MAX, f64::min)
             }
         }
-        // A seam and a spline are measured by an exact O(1) endpoint fast path followed by a
-        // coarse-to-fine bracket search (golden-section refinement around the top coarse segments)
-        // rather than 1,025 blind uniform evaluations per vertex. Chord distances are used ONLY to
-        // rank coarse brackets and NEVER returned as the curve distance (a point on a chord can sit
-        // well off a curved lobe).
+        // A seam and a spline are measured against their own chords, and the chord's sagitta is the slack: for
+        // each segment, the distance from its midpoint to the curve there, which is what sampling can hide.
         CurveDef::CylinderSeam { .. } | CurveDef::Nurbs(_) => {
-            let p0 = curve.point_at(0.0);
-            let p1 = curve.point_at(1.0);
-            let end_dist = p0.distance(point).min(p1.distance(point));
-            if end_dist <= 1e-12 {
-                return end_dist;
+            const STEPS: usize = 512;
+            let mut previous = curve.point_at(0.0);
+            let mut closest = previous.distance(point);
+            let mut sagitta: f64 = 0.0;
+            for step in 1..=STEPS {
+                let next = curve.point_at(step as f64 / STEPS as f64);
+                closest = closest.min(distance_to_segment(point, previous, next));
+                let middle = curve.point_at((step as f64 - 0.5) / STEPS as f64);
+                let chord_middle = Point3::new(
+                    (previous.x + next.x) * 0.5,
+                    (previous.y + next.y) * 0.5,
+                    (previous.z + next.z) * 0.5,
+                );
+                sagitta = sagitta.max(chord_middle.distance(middle));
+                previous = next;
             }
-            const COARSE: usize = 48;
-            let mut samples = [Point3::new(0.0, 0.0, 0.0); COARSE + 1];
-            samples[0] = p0;
-            samples[COARSE] = p1;
-            let mut best_curve_dist = end_dist;
-            for step in 1..COARSE {
-                let pt = curve.point_at(step as f64 / COARSE as f64);
-                samples[step] = pt;
-                best_curve_dist = best_curve_dist.min(pt.distance(point));
-            }
-            // Keep the 3 closest coarse segments by chord distance so closed seams (near t=0/1)
-            // and curved lobes never trap refinement on a single misleading chord.
-            let mut top = [(f64::INFINITY, 0usize); 3];
-            for seg in 0..COARSE {
-                let d = distance_to_segment(point, samples[seg], samples[seg + 1]);
-                if d < top[2].0 {
-                    top[2] = (d, seg);
-                    let mut k = 2;
-                    while k > 0 && top[k].0 < top[k - 1].0 {
-                        top.swap(k, k - 1);
-                        k -= 1;
-                    }
-                }
-            }
-            let inv_phi = 0.5 * (5.0_f64.sqrt() - 1.0);
-            for &(_, seg) in &top {
-                let lo_seg = seg.saturating_sub(1);
-                let hi_seg = (seg + 1).min(COARSE - 1);
-                let mut a = lo_seg as f64 / COARSE as f64;
-                let mut b = (hi_seg + 1) as f64 / COARSE as f64;
-                let mut c = b - inv_phi * (b - a);
-                let mut d = a + inv_phi * (b - a);
-                let mut fc = curve.point_at(c).distance(point);
-                let mut fd = curve.point_at(d).distance(point);
-                best_curve_dist = best_curve_dist.min(fc).min(fd);
-                for _ in 0..24 {
-                    if fc <= fd {
-                        b = d;
-                        d = c;
-                        fd = fc;
-                        c = b - inv_phi * (b - a);
-                        fc = curve.point_at(c).distance(point);
-                        best_curve_dist = best_curve_dist.min(fc);
-                    } else {
-                        a = c;
-                        c = d;
-                        fc = fd;
-                        d = a + inv_phi * (b - a);
-                        fd = curve.point_at(d).distance(point);
-                        best_curve_dist = best_curve_dist.min(fd);
-                    }
-                }
-                let mid = 0.5 * (a + b);
-                best_curve_dist = best_curve_dist.min(curve.point_at(mid).distance(point));
-            }
-            best_curve_dist
+            closest - sagitta
         }
     }
 }

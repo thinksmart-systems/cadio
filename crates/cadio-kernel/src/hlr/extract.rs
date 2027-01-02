@@ -127,18 +127,13 @@ pub(super) fn project_curve_def(
                     continue;
                 }
 
-                // Foreshortened or edge-on circle: sample along its 3D arc.
-                // An edge-on circle projects to a straight 2D line with zero 2D chord error,
-                // so 32 segments across the full turn preserve exact 2D endpoints and depth profile.
+                // Foreshortened or edge-on circle: sample along its 3D arc with full chordal
+                // depth precision (edge-on circles project to 2D lines but still curve in depth
+                // around the cylinder wall, so coarse sampling would self-occlude).
                 let is_full = (arc_span.abs() - TAU).abs() <= 1e-7;
-                let is_edge_on = alignment.abs() <= 1e-6;
-                let steps = if is_edge_on {
-                    32
-                } else {
-                    circle_steps(*radius, tol)
-                };
+                let steps = circle_steps(*radius, tol);
                 let count = ((steps as f64 * arc_span.abs() / TAU).ceil() as usize).max(4);
-                let pts: Vec<Point3> = if is_edge_on && is_full {
+                let pts: Vec<Point3> = if alignment.abs() <= 1e-6 && is_full {
                     let extreme_dir = unit_n.cross(basis.forward).normalized().unwrap_or(cu);
                     let extreme_angle = extreme_dir.dot(cv).atan2(extreme_dir.dot(cu));
                     let dir_sign = if arc_span >= 0.0 { 1.0 } else { -1.0 };
@@ -198,14 +193,14 @@ pub(super) fn project_curve_def(
 }
 
 pub(super) fn circle_steps(radius: f64, tol: Tolerance) -> usize {
+    let sag = tol.linear().max(1e-9);
     let r = radius.abs().max(1e-9);
-    let sag = tol.linear().max(r * 5e-4).max(1e-9);
     let ratio = (1.0 - sag / r).clamp(-1.0, 1.0);
     let angle = 2.0 * ratio.acos();
     if angle <= 1e-6 {
-        return 128;
+        return 512;
     }
-    (TAU / angle).ceil().clamp(16.0, 128.0) as usize
+    (TAU / angle).ceil().clamp(16.0, 512.0) as usize
 }
 
 #[allow(clippy::too_many_arguments)]

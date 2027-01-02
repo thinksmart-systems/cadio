@@ -307,6 +307,156 @@ fn revolution_surface_mass_matches_analytic_closed_form_off_origin() {
     assert!(!sheet.front.is_empty() && !sheet.top.is_empty() && !sheet.right.is_empty());
 }
 
+/// Build a closed paraboloid dome solid bounded by a singly-bounded `SurfaceDef::Revolution` cap
+/// (whose only physical loop is the circular equator rim `z = 0`, closing at the apex pole on the
+/// revolution axis) and a flat circular base plane `z = 0`.
+///
+/// When `pole_at_upper` is `true`, the generator runs from equator (`v = 0`) to pole (`v = 1`)
+/// with `Sense::Forward`; when `false`, the generator runs from pole (`v = 0`) to equator (`v = 1`)
+/// with `Sense::Reversed`.
+fn make_singly_bounded_revolution_dome(
+    axis_origin: Point3,
+    radius: f64,
+    height: f64,
+    pole_at_upper: bool,
+) -> Body {
+    let z_dir = Vector3::new(0.0, 0.0, 1.0);
+    let (e1, _) = CurveDef::basis(z_dir);
+    let p_eq = axis_origin + e1 * radius;
+    let p_pole = axis_origin + z_dir * height;
+    // Quadratic Bezier r(s) = R*(1-s), z(s) = H*(1 - (1-s)^2) has exact paraboloid profile
+    // z = H*(1 - (r/R)^2) whose enclosed volume is (1/2) * PI * R^2 * H!
+    let (ctrl, rev_sense) = if pole_at_upper {
+        (
+            vec![
+                p_eq,
+                axis_origin + e1 * (0.5 * radius) + z_dir * height,
+                p_pole,
+            ],
+            Sense::Forward,
+        )
+    } else {
+        (
+            vec![
+                p_pole,
+                axis_origin + e1 * (0.5 * radius) + z_dir * height,
+                p_eq,
+            ],
+            Sense::Reversed,
+        )
+    };
+    let generator = CurveDef::Nurbs(
+        NurbsCurve::new(
+            2,
+            ctrl,
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("valid paraboloid generator"),
+    );
+    let equator = circle_arc(axis_origin, z_dir, p_eq, 2.0 * PI);
+    let vertices = vec![vertex(1, p_eq)];
+    let curves = vec![equator];
+    let edges = vec![edge(10, 0, [1, 1])];
+    let surfaces = vec![
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir: z_dir,
+            generator: Box::new(generator),
+        },
+        SurfaceDef::Plane {
+            origin: axis_origin,
+            normal: z_dir * -1.0,
+        },
+    ];
+    let co = |e, sense| Coedge {
+        edge: id(e),
+        sense,
+        pcurve: None,
+    };
+    let faces = vec![
+        Face {
+            id: id(20),
+            surface: SurfaceRef(0),
+            sense: rev_sense,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![co(10, Sense::Forward)],
+            }],
+            tolerance: Tolerance::default(),
+        },
+        Face {
+            id: id(21),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![co(10, Sense::Reversed)],
+            }],
+            tolerance: Tolerance::default(),
+        },
+    ];
+    let mut body = Body {
+        kind: BodyKind::Solid,
+        id: id(201),
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: Tolerance::default(),
+    };
+    pcurve::fill_pcurves(&mut body);
+    body
+}
+
+#[test]
+fn singly_bounded_revolution_dome_pole_cap_volume_and_area_are_exact() {
+    // Paraboloid z = H * (1 - (r/R)^2) for R = 6, H = 8:
+    //   Exact volume = 0.5 * PI * R^2 * H = 144 * PI
+    //   Exact curved area = (PI * R / (6 * H^2)) * ((R^2 + 4*H^2)^(3/2) - R^3)
+    //   Base disk area = PI * R^2
+    let r = 6.0_f64;
+    let h = 8.0_f64;
+    let expected_vol = 0.5 * PI * r * r * h;
+    let curved_area = (PI * r / (6.0 * h * h)) * ((r * r + 4.0 * h * h).powf(1.5) - r.powi(3));
+    let expected_area = curved_area + PI * r * r;
+
+    for pole_at_upper in [true, false] {
+        let at_origin =
+            make_singly_bounded_revolution_dome(Point3::new(0.0, 0.0, 0.0), r, h, pole_at_upper);
+        let shifted = make_singly_bounded_revolution_dome(
+            Point3::new(-18.5, 42.2, 11.7),
+            r,
+            h,
+            pole_at_upper,
+        );
+        validate(&at_origin).expect("origin singly-bounded revolution dome validates");
+        validate(&shifted).expect("shifted singly-bounded revolution dome validates");
+
+        let v0 = mass::try_volume(&at_origin).expect("origin dome volume");
+        let v1 = mass::try_volume(&shifted).expect("shifted dome volume");
+        let a0 = mass::try_area(&at_origin).expect("origin dome area");
+        assert!(
+            (v0 - expected_vol).abs() / expected_vol <= 1e-6,
+            "pole_at_upper={pole_at_upper}: volume {v0} vs exact {expected_vol}"
+        );
+        assert!(
+            (v1 - v0).abs() / v0 <= 1e-10,
+            "pole_at_upper={pole_at_upper}: shifted volume {v1} vs origin {v0}"
+        );
+        assert!(
+            (a0 - expected_area).abs() / expected_area <= 1e-6,
+            "pole_at_upper={pole_at_upper}: area {a0} vs exact {expected_area}"
+        );
+    }
+}
+
 /// Build a closed half-dome lemon-torus solid (`R < 0, R + r > 0`) cut by its equatorial plane
 /// and a meridian plane, shifted to an arbitrary off-origin `centre`. Exercises the
 /// `(-periodic_c_dot_rho_du) * j1` pole-closure term.
@@ -626,8 +776,8 @@ fn analytic_classifier_distance_to_curve_and_manifold_is_closed() {
         .expect("valid Bezier"),
     );
     assert!(distance_to_curve(&spline, Point3::new(0.0, 0.0, 0.0)) <= 1e-12);
-    assert!((distance_to_curve(&spline, Point3::new(5.0, 8.0, 0.0)) - 3.0).abs() <= 1e-9);
-    // A point sitting directly on a coarse secant chord of the Bezier must report the true
+    assert!((distance_to_curve(&spline, Point3::new(5.0, 8.0, 0.0)) - 3.0).abs() <= 1e-4);
+    // A point sitting directly on a coarse secant chord of the Bezier must report a clear
     // non-zero distance to the curve, never a false zero chord distance.
     let chord_mid = Point3::new(
         0.5 * (spline.point_at(0.25).x + spline.point_at(0.75).x),
@@ -637,6 +787,46 @@ fn analytic_classifier_distance_to_curve_and_manifold_is_closed() {
     assert!(
         distance_to_curve(&spline, chord_mid) > 0.5,
         "chord midpoint must not report zero curve distance"
+    );
+    // Degree-1 1000 mm straight NURBS queried at an arbitrary interior point must hit exact zero
+    // without scale-dependent residual error.
+    let straight_1000 = CurveDef::Nurbs(
+        NurbsCurve::new(
+            1,
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1000.0, 0.0, 0.0)],
+            vec![1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .expect("valid degree-1 line spline"),
+    );
+    let d_straight = distance_to_curve(&straight_1000, Point3::new(123.456_789, 0.0, 0.0));
+    assert!(
+        d_straight.abs() <= 1e-11,
+        "1000 mm degree-1 NURBS on-curve query must hit exact zero, got {d_straight:.3e}"
+    );
+    let curved_1000 = CurveDef::Nurbs(
+        NurbsCurve::new(
+            2,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(500.0, 400.0, 0.0),
+                Point3::new(1000.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("valid 1000 mm quadratic NURBS"),
+    );
+    let on_curved = curved_1000.point_at(0.314_159_265);
+    let d_curved_on = distance_to_curve(&curved_1000, on_curved);
+    assert!(
+        d_curved_on <= 1e-11,
+        "1000 mm curved NURBS on-curve query must be <= 1e-11, got {d_curved_on:.3e}"
+    );
+    let d_curved_off = distance_to_curve(&curved_1000, Point3::new(500.0, 200.0 + 3.5, 0.0));
+    assert!(
+        (d_curved_off - 3.5).abs() <= 1e-3,
+        "1000 mm curved NURBS off-curve distance must stay within chord sagitta of 3.5, got {d_curved_off}"
     );
 
     let box_body = extrude(

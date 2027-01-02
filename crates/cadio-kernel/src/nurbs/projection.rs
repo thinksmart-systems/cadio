@@ -117,7 +117,7 @@ impl<'a> TrimProjection<'a> {
         let mut add = |t| {
             let p = curve.point_at(t);
             let target: cadio_model::Vector3 = p.into();
-            let hit_tol = 1e-5 * (1.0 + target.length()).min(10.0);
+            let hit_tol = 1e-10 * (1.0 + target.length()).min(10.0);
             // Warm-start Newton from the previous sample along the curve so closely spaced
             // opposite skins stay on the continuous branch. Bound warm admission by the last
             // globally verified gap (`verified_gap`, capped at `5e-3`) rather than feeding back

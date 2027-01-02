@@ -327,10 +327,8 @@ fn revolution_trimmed_integrals(
     let mut periodic_v_uv_area = 0.0;
     let mut periodic_v_area = 0.0;
     let mut periodic_v_vol = 0.0;
-
-    // Reference `v` anchor for `u`-winding loops so `F(u, v) = ∫_{v_ref}^v J du` stays small and
-    // consistent across paired periodic rims.
-    let mut v_ref_opt: Option<f64> = None;
+    let mut u_winding_loops: Vec<(Vec<Station>, f64)> = Vec::new();
+    let mut closed_loops: Vec<(usize, bool, f64, f64, f64)> = Vec::new();
 
     let ctx = RevContext {
         surface,
@@ -391,36 +389,7 @@ fn revolution_trimmed_integrals(
         let is_hole = if states_holes { loop_.internal } else { false };
 
         if !is_hole && loop_du.abs() > 1e-3 {
-            // Seam-free `u`-winding rim loop (periodic band): integrate `∮ (-F(u, v) du)`.
-            let v_ref = *v_ref_opt.get_or_insert(stations[0].v);
-            let mut uv_area = 0.0;
-            let mut area_loop = 0.0;
-            let mut vol_loop = 0.0;
-            // Cache constant-v circular rims (the common case) so 1D meridian quadrature runs once.
-            let v_first = stations[0].v;
-            let constant_v = stations.iter().all(|s| (s.v - v_first).abs() <= 1e-12);
-            if constant_v {
-                let (fa, fc0, fcc, fcs) =
-                    integrate_meridian_v(axis_origin, axis, generator, v_ref, v_first, closed_v);
-                for st in &stations {
-                    uv_area += -(st.v - v_ref) * st.du;
-                    area_loop += -fa * st.du;
-                    let fv = fc0 + fcc * st.u.cos() + fcs * st.u.sin();
-                    vol_loop += -fv * st.du;
-                }
-            } else {
-                for st in &stations {
-                    let (fa, fc0, fcc, fcs) =
-                        integrate_meridian_v(axis_origin, axis, generator, v_ref, st.v, closed_v);
-                    uv_area += -(st.v - v_ref) * st.du;
-                    area_loop += -fa * st.du;
-                    let fv = fc0 + fcc * st.u.cos() + fcs * st.u.sin();
-                    vol_loop += -fv * st.du;
-                }
-            }
-            periodic_u_uv_area += uv_area;
-            periodic_u_area += area_loop;
-            periodic_u_vol += vol_loop;
+            u_winding_loops.push((stations, loop_du));
             continue;
         }
 
@@ -448,20 +417,88 @@ fn revolution_trimmed_integrals(
             periodic_v_area += area_loop;
             periodic_v_vol += vol_loop;
         } else if uv_area.abs() > 1e-14 {
-            let hole = if states_holes {
-                loop_.internal
-            } else {
-                loop_index > 0
-                    && periodic_u_uv_area.abs() <= 1e-14
-                    && periodic_v_uv_area.abs() <= 1e-14
+            closed_loops.push((loop_index, loop_.internal, uv_area, area_loop, vol_loop));
+        }
+    }
+
+    if !u_winding_loops.is_empty() {
+        let total_u_wind: f64 = u_winding_loops.iter().map(|(_, du)| *du).sum();
+        let v_ref = if total_u_wind.abs() <= 1e-3 {
+            // Balanced paired `u`-winding rims (periodic band): any common `v_ref` cancels
+            // identically across opposite-winding rims.
+            u_winding_loops[0].0[0].v
+        } else {
+            // Singly bounded `u`-winding cap closed at a collapsed pole on the revolution axis.
+            // Anchor `v_ref` at the collapsed pole so `F(u, v_pole) = 0` identically and `∮ (-F du)`
+            // over the physical rim recovers the exact cap integral (including oblique rims and
+            // off-origin translations).
+            if closed_v || (total_u_wind.abs() - TAU).abs() > 0.25 * TAU {
+                return (f64::NAN, f64::NAN);
+            }
+            let toward_upper = total_u_wind * face.sense.sign() > 0.0;
+            let radial_at = |v: f64| {
+                let offset = generator.point_at(v.clamp(0.0, 1.0)) - axis_origin;
+                (offset - axis * offset.dot(axis)).length()
             };
-            let orient = if hole {
-                -uv_area.signum()
+            let pole_tol = tol.max(1e-7);
+            let default_end = if toward_upper { 1.0 } else { 0.0 };
+            let domain_end = face
+                .domain
+                .map(|d| if toward_upper { d.v1 } else { d.v0 })
+                .filter(|v| (0.0..=1.0).contains(v));
+            let v_pole = if let Some(dv) = domain_end
+                && radial_at(dv) <= pole_tol
+            {
+                dv
+            } else if radial_at(default_end) <= pole_tol {
+                default_end
             } else {
-                uv_area.signum()
+                return (f64::NAN, f64::NAN);
             };
-            total_area += orient * area_loop;
-            total_vol += orient * vol_loop;
+            let valid_side = u_winding_loops.iter().all(|(sts, _)| {
+                sts.iter().all(|st| {
+                    if toward_upper {
+                        st.v <= v_pole + 1e-6
+                    } else {
+                        st.v >= v_pole - 1e-6
+                    }
+                })
+            });
+            if !valid_side {
+                return (f64::NAN, f64::NAN);
+            }
+            v_pole
+        };
+
+        for (stations, _) in &u_winding_loops {
+            let mut uv_area = 0.0;
+            let mut area_loop = 0.0;
+            let mut vol_loop = 0.0;
+            // Cache constant-v circular rims (the common case) so 1D meridian quadrature runs once.
+            let v_first = stations[0].v;
+            let constant_v = stations.iter().all(|s| (s.v - v_first).abs() <= 1e-12);
+            if constant_v {
+                let (fa, fc0, fcc, fcs) =
+                    integrate_meridian_v(axis_origin, axis, generator, v_ref, v_first, closed_v);
+                for st in stations {
+                    uv_area += -(st.v - v_ref) * st.du;
+                    area_loop += -fa * st.du;
+                    let fv = fc0 + fcc * st.u.cos() + fcs * st.u.sin();
+                    vol_loop += -fv * st.du;
+                }
+            } else {
+                for st in stations {
+                    let (fa, fc0, fcc, fcs) =
+                        integrate_meridian_v(axis_origin, axis, generator, v_ref, st.v, closed_v);
+                    uv_area += -(st.v - v_ref) * st.du;
+                    area_loop += -fa * st.du;
+                    let fv = fc0 + fcc * st.u.cos() + fcs * st.u.sin();
+                    vol_loop += -fv * st.du;
+                }
+            }
+            periodic_u_uv_area += uv_area;
+            periodic_u_area += area_loop;
+            periodic_u_vol += vol_loop;
         }
     }
 
@@ -474,6 +511,21 @@ fn revolution_trimmed_integrals(
         let orient = periodic_v_uv_area.signum();
         total_area += orient * periodic_v_area;
         total_vol += orient * periodic_v_vol;
+    }
+    let has_winding = periodic_u_uv_area.abs() > 1e-14 || periodic_v_uv_area.abs() > 1e-14;
+    for (loop_index, internal, uv_area, area_loop, vol_loop) in closed_loops {
+        let hole = if states_holes {
+            internal
+        } else {
+            has_winding || loop_index > 0
+        };
+        let orient = if hole {
+            -uv_area.signum()
+        } else {
+            uv_area.signum()
+        };
+        total_area += orient * area_loop;
+        total_vol += orient * vol_loop;
     }
 
     (total_area.abs(), total_vol)

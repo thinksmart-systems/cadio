@@ -349,7 +349,9 @@ fn integrate(
                     }
                 }
             };
-            let (a, t) = boundary_terms(surface, edge_tol, |count| {
+            // Preserve the face/body quadrature accuracy budget (`tolerance`) while admitting
+            // per-edge geometric surface-fit residuals up to `edge_tol`.
+            let (a, t) = boundary_terms(surface, tolerance, |count| {
                 let mut points = if let Some(projection) = &projection {
                     let (gap, points) = projection.sample_curve(curve, count)?;
                     if gap > edge_tol {

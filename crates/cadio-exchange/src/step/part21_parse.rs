@@ -1106,25 +1106,25 @@ impl Part21 {
                     },
                 ));
             }
-            "LENGTH_UNIT"
-            | "NAMED_UNIT"
-            | "PLANE_ANGLE_UNIT"
-            | "SOLID_ANGLE_UNIT"
-            | "MASS_UNIT"
-            | "AREA_UNIT"
-            | "VOLUME_UNIT"
-            | "TIME_UNIT"
-            | "FORCE_UNIT"
-            | "ELECTRIC_CURRENT_UNIT"
-            | "THERMODYNAMIC_TEMPERATURE_UNIT"
-            | "AMOUNT_OF_SUBSTANCE_UNIT"
-            | "LUMINOUS_INTENSITY_UNIT"
-            | "RATIO_UNIT"
-            | "MASS_MEASURE_WITH_UNIT"
-            | "AREA_MEASURE_WITH_UNIT"
-            | "VOLUME_MEASURE_WITH_UNIT"
-            | "TIME_MEASURE_WITH_UNIT"
-            | "RATIO_MEASURE_WITH_UNIT" => {}
+            "LENGTH_UNIT" => {}
+            "NAMED_UNIT" => {}
+            "PLANE_ANGLE_UNIT" => {}
+            "SOLID_ANGLE_UNIT" => {}
+            "MASS_UNIT" => {}
+            "AREA_UNIT" => {}
+            "VOLUME_UNIT" => {}
+            "TIME_UNIT" => {}
+            "FORCE_UNIT" => {}
+            "ELECTRIC_CURRENT_UNIT" => {}
+            "THERMODYNAMIC_TEMPERATURE_UNIT" => {}
+            "AMOUNT_OF_SUBSTANCE_UNIT" => {}
+            "LUMINOUS_INTENSITY_UNIT" => {}
+            "RATIO_UNIT" => {}
+            "MASS_MEASURE_WITH_UNIT" => {}
+            "AREA_MEASURE_WITH_UNIT" => {}
+            "VOLUME_MEASURE_WITH_UNIT" => {}
+            "TIME_MEASURE_WITH_UNIT" => {}
+            "RATIO_MEASURE_WITH_UNIT" => {}
             "PLANE_ANGLE_MEASURE_WITH_UNIT" => self.measure(number, &arguments, line)?,
             "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
             "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
@@ -1181,21 +1181,7 @@ impl Part21 {
             .iter()
             .any(|(name, _)| matches!(name.as_str(), "PLANE_ANGLE_UNIT" | "SOLID_ANGLE_UNIT"));
         let has_length_unit = parts.iter().any(|(name, _)| name == "LENGTH_UNIT");
-        let has_other_unit = parts.iter().any(|(name, _)| {
-            matches!(
-                name.as_str(),
-                "MASS_UNIT"
-                    | "AREA_UNIT"
-                    | "VOLUME_UNIT"
-                    | "TIME_UNIT"
-                    | "FORCE_UNIT"
-                    | "ELECTRIC_CURRENT_UNIT"
-                    | "THERMODYNAMIC_TEMPERATURE_UNIT"
-                    | "AMOUNT_OF_SUBSTANCE_UNIT"
-                    | "LUMINOUS_INTENSITY_UNIT"
-                    | "RATIO_UNIT"
-            )
-        });
+        let has_other_unit = parts.iter().any(|(name, _)| is_non_length_unit(name));
 
         for (name, args) in parts {
             match name.as_str() {
@@ -1245,21 +1231,12 @@ impl Part21 {
                     }
                 }
                 "MEASURE_WITH_UNIT" => self.measure(number, args, line)?,
-                "LENGTH_UNIT"
-                | "NAMED_UNIT"
-                | "PLANE_ANGLE_UNIT"
-                | "SOLID_ANGLE_UNIT"
-                | "MASS_UNIT"
-                | "AREA_UNIT"
-                | "VOLUME_UNIT"
-                | "TIME_UNIT"
-                | "FORCE_UNIT"
-                | "ELECTRIC_CURRENT_UNIT"
-                | "THERMODYNAMIC_TEMPERATURE_UNIT"
-                | "AMOUNT_OF_SUBSTANCE_UNIT"
-                | "LUMINOUS_INTENSITY_UNIT"
-                | "RATIO_UNIT"
-                | "TESSELLATED_SHAPE_REPRESENTATION" => {}
+                "LENGTH_UNIT" => {}
+                "NAMED_UNIT" => {}
+                "PLANE_ANGLE_UNIT" => {}
+                "SOLID_ANGLE_UNIT" => {}
+                "TESSELLATED_SHAPE_REPRESENTATION" => {}
+                other if is_non_length_unit(other) => {}
                 "PLANE_ANGLE_MEASURE_WITH_UNIT" => self.measure(number, args, line)?,
                 "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
                 "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
@@ -1424,4 +1401,20 @@ impl Part21 {
 
         Ok(())
     }
+}
+
+fn is_non_length_unit(name: &str) -> bool {
+    matches!(
+        name,
+        "MASS_UNIT"
+            | "AREA_UNIT"
+            | "VOLUME_UNIT"
+            | "TIME_UNIT"
+            | "FORCE_UNIT"
+            | "ELECTRIC_CURRENT_UNIT"
+            | "THERMODYNAMIC_TEMPERATURE_UNIT"
+            | "AMOUNT_OF_SUBSTANCE_UNIT"
+            | "LUMINOUS_INTENSITY_UNIT"
+            | "RATIO_UNIT"
+    )
 }
