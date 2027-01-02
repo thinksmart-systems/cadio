@@ -1107,7 +1107,7 @@ fn check_resident_assemblies() {
                 error / (warm.len() as f32) < 1e-4,
                 "{parameter}={value}: {error}"
             );
-            assert!(warm.chunks_exact(4).any(|p| p != &warm[..4]));
+            assert!(warm.as_chunks::<4>().0.iter().any(|p| p[..] != warm[..4]));
             before = tracer.hw_instancing_stats().unwrap();
         }
         let mut finish = style.clone();
