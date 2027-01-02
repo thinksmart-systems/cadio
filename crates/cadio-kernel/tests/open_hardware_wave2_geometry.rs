@@ -20,15 +20,17 @@ use cadio_kernel::blend::fillet_edges;
 use cadio_kernel::capability::Limit;
 use cadio_kernel::classify::{PointLocation, classify_point};
 use cadio_kernel::extrude::{extrude, extrude_on};
-use cadio_kernel::hlr::orthographic_sheet;
+use cadio_kernel::hlr::{
+    ProjectedCurve2D, ProjectedEdgeKind, ProjectionView, orthographic_sheet, project_body,
+};
 use cadio_kernel::mass;
 use cadio_kernel::pcurve;
 use cadio_kernel::tessellate::{Triangle, is_closed, tessellate};
 use cadio_kernel::validate::{distance_to_curve, validate};
 use cadio_model::{
-    Body, BodyKind, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, NurbsCurve, Plane,
-    Point2, Point3, Profile, Segment, Sense, Shell, SolidBoundary, SurfaceDef, SurfaceRef,
-    Tolerance, Turn, Vector3, Vertex,
+    Body, BodyKind, Coedge, CurveDef, CurveRef, Domain, Edge, EntityId, Face, Loop, NurbsCurve,
+    NurbsSurface, Plane, Point2, Point3, Profile, Segment, Sense, Shell, SolidBoundary, SurfaceDef,
+    SurfaceRef, Tolerance, Turn, Vector3, Vertex,
 };
 
 fn id(v: u64) -> EntityId {
@@ -853,5 +855,174 @@ fn analytic_classifier_distance_to_curve_and_manifold_is_closed() {
     assert!(
         !is_closed(&doubled),
         "4-use shared edge between touching solids must be rejected by strict 2-manifold is_closed"
+    );
+}
+
+#[test]
+fn nurbs_silhouette_preserves_sub_coarse_normal_reversals_and_hodograph_cull() {
+    // One-span regular cubic patch `S(u, v) = (u, v, z(u))` on `[0, 1] x [0, 1]` with
+    // `z'(u) = 100000 * ((u - 1/24)^2 - (1/60)^2)` viewed along `+X` (`ProjectionView::Left`).
+    // Every coarse station at multiples of `1/12` has positive `z'(u)` and nearly parallel
+    // normals, yet `z'(u)` reverses sign around `u = 2/48` with two genuine silhouette generators
+    // at `u1 = 1/24 - 1/60 = 0.025` and `u2 = 1/24 + 1/60 = 7/120`.
+    let a = 100_000.0_f64;
+    let u0 = 1.0 / 24.0;
+    let r = 1.0 / 60.0;
+    let c1 = a * (u0 * u0 - r * r);
+    let c2 = -a * u0;
+    let c3 = a / 3.0;
+    // Exact power-to-cubic-Bernstein conversion of `z(u) = c1*u + c2*u^2 + c3*u^3` on `[0, 1]`.
+    let bz = [0.0, c1 / 3.0, (2.0 * c1 + c2) / 3.0, c1 + c2 + c3];
+    let control: Vec<Vec<Point3>> = (0..4)
+        .map(|k| {
+            let x = (k as f64) / 3.0;
+            vec![Point3::new(x, 0.0, bz[k]), Point3::new(x, 1.0, bz[k])]
+        })
+        .collect();
+    let patch = NurbsSurface::new(
+        3,
+        1,
+        control,
+        vec![vec![1.0, 1.0]; 4],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("valid cubic counterexample NURBS");
+    let body = Body {
+        id: id(300),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        curves: Vec::new(),
+        surfaces: vec![SurfaceDef::Nurbs(Box::new(patch))],
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: id(301),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+                tolerance: Tolerance::default(),
+            }],
+        }],
+        tolerance: Tolerance::default(),
+    };
+
+    // Viewed along +X (`ProjectionView::Left`: view_forward = +X, right = -Y, up = +Z).
+    let left = project_body(
+        &body,
+        "cubic_wave",
+        ProjectionView::Left,
+        Tolerance::default(),
+    );
+    let z_at = |u: f64| c1 * u + c2 * u * u + c3 * u * u * u;
+    let z1 = z_at(u0 - r);
+    let z2 = z_at(u0 + r);
+    let has_generator_at = |target_z: f64| {
+        left.segments.iter().any(|seg| {
+            matches!(
+                seg.kind,
+                ProjectedEdgeKind::Silhouette | ProjectedEdgeKind::Hidden
+            ) && match seg.curve {
+                ProjectedCurve2D::Line { start, end } => {
+                    (start[1] - target_z).abs() <= 1e-3 && (end[1] - target_z).abs() <= 1e-3
+                }
+                _ => false,
+            }
+        })
+    };
+    assert!(
+        has_generator_at(z1),
+        "expected silhouette generator at z(u1)={z1:.6}, got segments: {:?}",
+        left.segments
+    );
+    assert!(
+        has_generator_at(z2),
+        "expected silhouette generator at z(u2)={z2:.6}, got segments: {:?}",
+        left.segments
+    );
+
+    // Viewed along -Z (`ProjectionView::Top`), `S_u x S_v = (-z'(u), 0, 1)` has constant `+1` Z
+    // component everywhere, so the hodograph normal-cone test certifies zero silhouettes.
+    let top = project_body(
+        &body,
+        "cubic_wave",
+        ProjectionView::Top,
+        Tolerance::default(),
+    );
+    assert!(
+        top.segments.is_empty(),
+        "top view of single-valued z(u) graph must emit zero silhouettes, got {:?}",
+        top.segments
+    );
+
+    // Rational curved NURBS patch (exact 90-degree cylinder quadrant extruded in Z) must emit
+    // zero silhouettes from `Top` (hodograph normal-cone cull on rational weights) and detect its
+    // silhouette from an oblique direction spanning its normal arc.
+    let w_mid = std::f64::consts::FRAC_1_SQRT_2;
+    let rational_arc = NurbsSurface::new(
+        2,
+        1,
+        vec![
+            vec![Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 0.0, 8.0)],
+            vec![Point3::new(10.0, 10.0, 0.0), Point3::new(10.0, 10.0, 8.0)],
+            vec![Point3::new(0.0, 10.0, 0.0), Point3::new(0.0, 10.0, 8.0)],
+        ],
+        vec![vec![1.0, 1.0], vec![w_mid, w_mid], vec![1.0, 1.0]],
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0, 1.0, 1.0],
+    )
+    .expect("valid rational quadrant cylinder NURBS");
+    let rational_body = Body {
+        id: id(302),
+        kind: BodyKind::Sheet,
+        sweep: None,
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        curves: Vec::new(),
+        surfaces: vec![SurfaceDef::Nurbs(Box::new(rational_arc))],
+        shells: vec![Shell {
+            boundary: None,
+            faces: vec![Face {
+                id: id(303),
+                surface: SurfaceRef(0),
+                sense: Sense::Forward,
+                loops: Vec::new(),
+                domain: Some(Domain::new(0.0, 1.0, 0.0, 1.0)),
+                tolerance: Tolerance::default(),
+            }],
+        }],
+        tolerance: Tolerance::default(),
+    };
+    let rational_iso = project_body(
+        &rational_body,
+        "rational_arc",
+        ProjectionView::Custom {
+            direction: [1.0, -1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        },
+        Tolerance::default(),
+    );
+    assert!(
+        rational_iso
+            .segments
+            .iter()
+            .any(|s| s.kind == ProjectedEdgeKind::Silhouette),
+        "rational quarter-cylinder viewed along (1, -1, 0) must emit a silhouette generator"
+    );
+    let rational_diag = project_body(
+        &rational_body,
+        "rational_arc",
+        ProjectionView::Custom {
+            direction: [1.0, 1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        },
+        Tolerance::default(),
+    );
+    assert!(
+        rational_diag.segments.is_empty(),
+        "rational quarter-cylinder viewed along its outward bisector (1, 1, 0) has strictly positive n·forward and must emit zero silhouettes"
     );
 }

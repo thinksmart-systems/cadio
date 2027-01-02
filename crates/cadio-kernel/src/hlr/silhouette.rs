@@ -1,5 +1,7 @@
 //! Curved-surface silhouette marching (`Torus`, `Revolution`, `Extrusion`, `Offset`, `Nurbs`)
-//! with exact planar bilinear shortcut, 1D extrusion extraction, and coarse-to-fine grid refinement.
+//! with exact planar bilinear shortcut, conservative interval B-spline hodograph normal-cone
+//! culling, exact separable analytic `Torus`/`Revolution` grids, `IsoVSlice` NURBS fine-grid
+//! evaluation, and 1D extrusion extraction.
 
 use super::*;
 
@@ -182,17 +184,283 @@ fn is_planar_bilinear_nurbs(surface: &SurfaceDef) -> bool {
     ((p11 - p00).dot(n) / n_len).abs() <= 1e-12 * diag
 }
 
-fn has_many_nurbs_spans(surface: &SurfaceDef, max_spans: usize) -> bool {
-    match surface {
-        SurfaceDef::Nurbs(ns) => {
-            let count_spans = |knots: &[f64]| -> usize {
-                knots.windows(2).filter(|w| w[1] > w[0] + 1e-12).count()
-            };
-            count_spans(&ns.knots_u) > max_spans || count_spans(&ns.knots_v) > max_spans
-        }
-        SurfaceDef::Offset { base, .. } => has_many_nurbs_spans(base, max_spans),
-        _ => false,
+/// Closed interval `[lo, hi]` for mathematically conservative enclosure arithmetic.
+#[derive(Clone, Copy)]
+struct Interval(f64, f64);
+
+impl Interval {
+    const EMPTY: Self = Self(f64::INFINITY, f64::NEG_INFINITY);
+
+    #[inline]
+    fn include(&mut self, x: f64) {
+        self.0 = self.0.min(x);
+        self.1 = self.1.max(x);
     }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.0.is_finite() && self.1.is_finite() && self.0 <= self.1
+    }
+
+    #[inline]
+    fn max_abs(self) -> f64 {
+        self.0.abs().max(self.1.abs())
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0, self.1 + rhs.1)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.1, self.1 - rhs.0)
+    }
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        let p0 = self.0 * rhs.0;
+        let p1 = self.0 * rhs.1;
+        let p2 = self.1 * rhs.0;
+        let p3 = self.1 * rhs.1;
+        Self(p0.min(p1).min(p2).min(p3), p0.max(p1).max(p2).max(p3))
+    }
+
+    #[inline]
+    fn scale(self, s: f64) -> Self {
+        if s >= 0.0 {
+            Self(self.0 * s, self.1 * s)
+        } else {
+            Self(self.1 * s, self.0 * s)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IntervalVec3 {
+    x: Interval,
+    y: Interval,
+    z: Interval,
+}
+
+impl IntervalVec3 {
+    const EMPTY: Self = Self {
+        x: Interval::EMPTY,
+        y: Interval::EMPTY,
+        z: Interval::EMPTY,
+    };
+
+    #[inline]
+    fn include(&mut self, v: Vector3) {
+        self.x.include(v.x);
+        self.y.include(v.y);
+        self.z.include(v.z);
+    }
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+
+    #[inline]
+    fn max_abs(self) -> f64 {
+        self.x.max_abs().max(self.y.max_abs()).max(self.z.max_abs())
+    }
+
+    #[inline]
+    fn mul_interval(self, s: Interval) -> Self {
+        Self {
+            x: self.x.mul(s),
+            y: self.y.mul(s),
+            z: self.z.mul(s),
+        }
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            x: self.x.sub(rhs.x),
+            y: self.y.sub(rhs.y),
+            z: self.z.sub(rhs.z),
+        }
+    }
+
+    #[inline]
+    fn cross(self, rhs: Self) -> Self {
+        Self {
+            x: self.y.mul(rhs.z).sub(self.z.mul(rhs.y)),
+            y: self.z.mul(rhs.x).sub(self.x.mul(rhs.z)),
+            z: self.x.mul(rhs.y).sub(self.y.mul(rhs.x)),
+        }
+    }
+
+    #[inline]
+    fn dot_vec(self, v: Vector3) -> Interval {
+        self.x
+            .scale(v.x)
+            .add(self.y.scale(v.y))
+            .add(self.z.scale(v.z))
+    }
+}
+
+/// Conservative B-spline hodograph normal-cone test over the entire NURBS surface domain.
+///
+/// By the convex-hull property of the B-spline derivative basis (Piegl & Tiller eq. 3.4), the
+/// partial derivatives `S_u(u, v)` and `S_v(u, v)` (or, in the rational case, the quotient
+/// numerators `A_u W - A W_u` and `A_v W - A W_v`, scaled by `W^4 > 0`) lie strictly inside the
+/// axis-aligned interval boxes of their hodograph control nets. If the resulting interval
+/// enclosure of `(S_u × S_v) · forward` excludes zero with a generous floating-point safety
+/// margin, no silhouette crossing can exist anywhere on the surface.
+fn nurbs_hodograph_silhouette_free(ns: &cadio_model::NurbsSurface, forward: Vector3) -> bool {
+    let nu = ns.control.len();
+    let deg_u = ns.degree_u;
+    let deg_v = ns.degree_v;
+    if nu < 2 || deg_u == 0 || deg_v == 0 || deg_u >= nu {
+        return false;
+    }
+    let nv = ns.control[0].len();
+    if nv < 2 || deg_v >= nv {
+        return false;
+    }
+    if ns.weights.len() != nu
+        || ns.control.iter().any(|r| r.len() != nv)
+        || ns.weights.iter().any(|r| r.len() != nv)
+        || ns.knots_u.len() != nu + deg_u + 1
+        || ns.knots_v.len() != nv + deg_v + 1
+    {
+        return false;
+    }
+    let forward_len = forward.length();
+    if !forward_len.is_finite() || forward_len <= 0.0 {
+        return false;
+    }
+    if ns.knots_u.iter().any(|k| !k.is_finite())
+        || ns.knots_v.iter().any(|k| !k.is_finite())
+        || ns.knots_u.windows(2).any(|w| w[1] < w[0])
+        || ns.knots_v.windows(2).any(|w| w[1] < w[0])
+    {
+        return false;
+    }
+    let w0 = ns.weights[0][0];
+    if !w0.is_finite() || w0 <= 0.0 {
+        return false;
+    }
+    let mut polynomial = true;
+    let mut w_interval = Interval::EMPTY;
+    for row in &ns.weights {
+        for &w in row {
+            if !w.is_finite() || w <= 0.0 {
+                return false;
+            }
+            if w != w0 {
+                polynomial = false;
+            }
+            w_interval.include(w);
+        }
+    }
+    let mut centroid_sum = Vector3::ZERO;
+    for row in &ns.control {
+        for &p in row {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                return false;
+            }
+            centroid_sum = centroid_sum + Vector3::from(p);
+        }
+    }
+    let mut du_scales = Vec::with_capacity(nu - 1);
+    for i in 0..nu - 1 {
+        let span = ns.knots_u[i + deg_u + 1] - ns.knots_u[i + 1];
+        if !span.is_finite() || span <= 1e-15 {
+            return false;
+        }
+        du_scales.push((deg_u as f64) / span);
+    }
+    let mut dv_scales = Vec::with_capacity(nv - 1);
+    for j in 0..nv - 1 {
+        let span = ns.knots_v[j + deg_v + 1] - ns.knots_v[j + 1];
+        if !span.is_finite() || span <= 1e-15 {
+            return false;
+        }
+        dv_scales.push((deg_v as f64) / span);
+    }
+
+    let (i_f, scale) = if polynomial {
+        let mut i_su = IntervalVec3::EMPTY;
+        for (i, &s) in du_scales.iter().enumerate() {
+            for j in 0..nv {
+                i_su.include((ns.control[i + 1][j] - ns.control[i][j]) * s);
+            }
+        }
+        let mut i_sv = IntervalVec3::EMPTY;
+        for i in 0..nu {
+            for (j, &s) in dv_scales.iter().enumerate() {
+                i_sv.include((ns.control[i][j + 1] - ns.control[i][j]) * s);
+            }
+        }
+        if !i_su.is_finite() || !i_sv.is_finite() {
+            return false;
+        }
+        let i_n = i_su.cross(i_sv);
+        let i_f = i_n.dot_vec(forward);
+        let scale = i_su.max_abs() * i_sv.max_abs() * forward_len;
+        (i_f, scale)
+    } else {
+        let inv_count = 1.0 / ((nu * nv) as f64);
+        let origin = Point3::new(
+            centroid_sum.x * inv_count,
+            centroid_sum.y * inv_count,
+            centroid_sum.z * inv_count,
+        );
+        let hp = |i: usize, j: usize| (ns.control[i][j] - origin) * ns.weights[i][j];
+        let mut i_a = IntervalVec3::EMPTY;
+        for i in 0..nu {
+            for j in 0..nv {
+                i_a.include(hp(i, j));
+            }
+        }
+        let mut i_au = IntervalVec3::EMPTY;
+        let mut i_wu = Interval::EMPTY;
+        for (i, &s) in du_scales.iter().enumerate() {
+            for j in 0..nv {
+                i_au.include((hp(i + 1, j) - hp(i, j)) * s);
+                i_wu.include((ns.weights[i + 1][j] - ns.weights[i][j]) * s);
+            }
+        }
+        let mut i_av = IntervalVec3::EMPTY;
+        let mut i_wv = Interval::EMPTY;
+        for i in 0..nu {
+            for (j, &s) in dv_scales.iter().enumerate() {
+                i_av.include((hp(i, j + 1) - hp(i, j)) * s);
+                i_wv.include((ns.weights[i][j + 1] - ns.weights[i][j]) * s);
+            }
+        }
+        if !i_a.is_finite()
+            || !i_au.is_finite()
+            || !i_av.is_finite()
+            || !i_wu.is_finite()
+            || !i_wv.is_finite()
+        {
+            return false;
+        }
+        let i_su = i_au.mul_interval(w_interval).sub(i_a.mul_interval(i_wu));
+        let i_sv = i_av.mul_interval(w_interval).sub(i_a.mul_interval(i_wv));
+        let i_n = i_su.cross(i_sv);
+        let i_f = i_n.dot_vec(forward);
+        let su_scale = (i_au.max_abs() * w_interval.max_abs())
+            .max(i_a.max_abs() * i_wu.max_abs())
+            .max(i_su.max_abs());
+        let sv_scale = (i_av.max_abs() * w_interval.max_abs())
+            .max(i_a.max_abs() * i_wv.max_abs())
+            .max(i_sv.max_abs());
+        let scale = su_scale * sv_scale * forward_len;
+        (i_f, scale)
+    };
+
+    if !i_f.is_finite() || !scale.is_finite() {
+        return false;
+    }
+    let eps = 1e-9 * scale + 1e-18;
+    i_f.0 > eps || i_f.1 < -eps
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,6 +477,11 @@ pub(super) fn extract_curved_surface_silhouettes(
     out: &mut Vec<CandidateEdge>,
 ) {
     if is_planar_bilinear_nurbs(surface) {
+        return;
+    }
+    if let SurfaceDef::Nurbs(ns) = surface
+        && nurbs_hodograph_silhouette_free(ns, basis.forward)
+    {
         return;
     }
     let Some(domain) = curved_face_domain(body, face, surface) else {
@@ -282,233 +555,198 @@ pub(super) fn extract_curved_surface_silhouettes(
     } else {
         let stride_v = nv + 1;
         let total = (nu + 1) * stride_v;
-        let mut f_grid = vec![0.0_f64; total];
-        let mut valid_grid = vec![false; total];
-        let mut eval_grid = vec![false; total];
-        struct RevolutionRows {
-            axis: Vector3,
-            rows: Vec<(Vector3, Vector3)>,
-            trig: Vec<(f64, f64)>,
+        struct GridSamples {
+            f: Vec<f64>,
+            valid: Vec<bool>,
+            has_pos: bool,
+            has_neg: bool,
+            max_abs: f64,
         }
-        // For `SurfaceDef::Revolution`, the generator point and tangent depend solely on `v`;
-        // precompute them once per row (`nv + 1` curve evals instead of `(nu + 1) * (nv + 1)`).
-        let rev_rows = if let SurfaceDef::Revolution {
-            axis_origin,
-            axis_dir,
-            generator,
-        } = surface
-            && let Some(axis) = axis_dir.normalized()
-        {
-            let rows = vs
-                .iter()
-                .map(|&v| {
-                    let (pt, tan) = crate::surface_eval::generator_point_and_tangent(generator, v);
-                    (pt - *axis_origin, tan)
-                })
-                .collect();
-            let trig = us.iter().map(|&u| u.sin_cos()).collect();
-            Some(RevolutionRows { axis, rows, trig })
-        } else {
-            None
-        };
-        let eval_normal = |i: usize, j: usize| -> Vector3 {
-            if let Some(rev) = &rev_rows {
-                let (axis, rows, trig) = (rev.axis, &rev.rows, &rev.trig);
-                let (offset, tangent) = rows[j];
-                let (s, c) = trig[i];
-                let rot = |v: Vector3| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c));
-                let turned = rot(offset);
-                let du = axis.cross(turned);
-                let dv = rot(tangent);
-                du.cross(dv).normalized().unwrap_or(Vector3::ZERO)
-            } else {
-                surface.eval(us[i], vs[j]).normal
-            }
-        };
-        let eval_at = |i: usize,
-                       j: usize,
-                       f_grid: &mut [f64],
-                       valid_grid: &mut [bool],
-                       eval_grid: &mut [bool]|
-         -> Vector3 {
-            let k = i * stride_v + j;
-            if wrap_u && i == nu {
-                let k0 = j;
-                if !eval_grid[k0] {
-                    let n = eval_normal(0, j);
-                    let valid = n.dot(n) > 1e-24;
-                    valid_grid[k0] = valid;
-                    f_grid[k0] = if valid { n.dot(basis.forward) } else { 0.0 };
-                    eval_grid[k0] = true;
+        impl GridSamples {
+            fn new(total: usize) -> Self {
+                Self {
+                    f: vec![0.0; total],
+                    valid: vec![false; total],
+                    has_pos: false,
+                    has_neg: false,
+                    max_abs: 0.0,
                 }
-                f_grid[k] = f_grid[k0];
-                valid_grid[k] = valid_grid[k0];
-                eval_grid[k] = true;
-                return Vector3::ZERO;
             }
-            if wrap_v && j == nv {
-                let k0 = i * stride_v;
-                if !eval_grid[k0] {
-                    let n = eval_normal(i, 0);
-                    let valid = n.dot(n) > 1e-24;
-                    valid_grid[k0] = valid;
-                    f_grid[k0] = if valid { n.dot(basis.forward) } else { 0.0 };
-                    eval_grid[k0] = true;
+            #[inline]
+            fn set(&mut self, k: usize, val: f64) {
+                self.valid[k] = true;
+                self.f[k] = val;
+                if val >= 0.0 {
+                    self.has_pos = true;
+                } else {
+                    self.has_neg = true;
                 }
-                f_grid[k] = f_grid[k0];
-                valid_grid[k] = valid_grid[k0];
-                eval_grid[k] = true;
-                return Vector3::ZERO;
+                self.max_abs = self.max_abs.max(val.abs());
             }
-            let n = eval_normal(i, j);
-            let valid = n.dot(n) > 1e-24;
-            valid_grid[k] = valid;
-            f_grid[k] = if valid { n.dot(basis.forward) } else { 0.0 };
-            eval_grid[k] = true;
-            n
-        };
+            #[inline]
+            fn copy_from(&mut self, dst: usize, src: usize) {
+                self.f[dst] = self.f[src];
+                self.valid[dst] = self.valid[src];
+            }
+        }
+        let mut grid = GridSamples::new(total);
 
-        const COARSE: usize = 4;
-        let cu = nu / COARSE;
-        let cv = nv / COARSE;
-        let mut active_coarse = vec![false; cu * cv];
-
-        if !has_many_nurbs_spans(surface, 12) {
-            let mut coarse_n = vec![Vector3::ZERO; (cu + 1) * (cv + 1)];
-            for ci in 0..=cu {
-                let i = ci * COARSE;
-                for cj in 0..=cv {
-                    let j = cj * COARSE;
-                    let n = eval_at(i, j, &mut f_grid, &mut valid_grid, &mut eval_grid);
-                    coarse_n[ci * (cv + 1) + cj] = if wrap_u && ci == cu {
-                        coarse_n[cj]
-                    } else if wrap_v && cj == cv {
-                        coarse_n[ci * (cv + 1)]
-                    } else {
-                        n
-                    };
-                }
-            }
-            let mut worklist: Vec<(usize, usize)> = Vec::new();
-            for ci in 0..cu {
-                for cj in 0..cv {
-                    let c0 = (ci * COARSE) * stride_v + (cj * COARSE);
-                    let c1 = ((ci + 1) * COARSE) * stride_v + (cj * COARSE);
-                    let c2 = ((ci + 1) * COARSE) * stride_v + ((cj + 1) * COARSE);
-                    let c3 = (ci * COARSE) * stride_v + ((cj + 1) * COARSE);
-                    let all_valid =
-                        valid_grid[c0] && valid_grid[c1] && valid_grid[c2] && valid_grid[c3];
-                    let f0 = f_grid[c0];
-                    let f1 = f_grid[c1];
-                    let f2 = f_grid[c2];
-                    let f3 = f_grid[c3];
-                    let same_sign = (f0 >= 0.0) == (f1 >= 0.0)
-                        && (f0 >= 0.0) == (f2 >= 0.0)
-                        && (f0 >= 0.0) == (f3 >= 0.0);
-                    let n0 = coarse_n[ci * (cv + 1) + cj];
-                    let n1 = coarse_n[(ci + 1) * (cv + 1) + cj];
-                    let n2 = coarse_n[(ci + 1) * (cv + 1) + (cj + 1)];
-                    let n3 = coarse_n[ci * (cv + 1) + (cj + 1)];
-                    let min_dot = n0
-                        .dot(n1)
-                        .min(n0.dot(n2))
-                        .min(n0.dot(n3))
-                        .min(n1.dot(n2))
-                        .min(n1.dot(n3))
-                        .min(n2.dot(n3));
-                    let flat_edge_on = f0.abs().max(f1.abs()).max(f2.abs()).max(f3.abs()) <= 1e-9
-                        && min_dot >= 1.0 - 1e-9;
-                    let min_abs = f0.abs().min(f1.abs()).min(f2.abs()).min(f3.abs());
-                    let max_sin = (1.0 - min_dot * min_dot).max(0.0).sqrt();
-                    let safely_signed =
-                        same_sign && min_dot >= 0.96 && min_abs >= 2.0 * max_sin + 0.12;
-                    if !(all_valid && (flat_edge_on || safely_signed)) {
-                        active_coarse[ci * cv + cj] = true;
-                        worklist.push((ci, cj));
+        match surface {
+            SurfaceDef::Torus {
+                axis,
+                major_radius,
+                minor_radius,
+                ..
+            } if axis.normalized().is_some()
+                && major_radius.is_finite()
+                && minor_radius.is_finite()
+                && minor_radius.abs() > 0.0 =>
+            {
+                // Exact separable torus normal projection:
+                // `n(u, v) · forward = sign((R + r cos v) * r) * (cos v * (f1 cos u + f2 sin u) + sin v * fa)`.
+                let Some(a) = axis.normalized() else {
+                    return;
+                };
+                let (right, up) = CurveDef::basis(a);
+                let f1 = right.dot(basis.forward);
+                let f2 = up.dot(basis.forward);
+                let fa = a.dot(basis.forward);
+                let u_dot: Vec<f64> = us
+                    .iter()
+                    .map(|&u| {
+                        let (su, cu) = u.sin_cos();
+                        f1 * cu + f2 * su
+                    })
+                    .collect();
+                let v_trig: Vec<(f64, f64, f64)> = vs
+                    .iter()
+                    .map(|&v| {
+                        let (sv, cv) = v.sin_cos();
+                        let scale = (*major_radius + *minor_radius * cv) * *minor_radius;
+                        (sv, cv, scale)
+                    })
+                    .collect();
+                for (i, &ud) in u_dot.iter().enumerate() {
+                    if wrap_u && i == nu {
+                        for j in 0..=nv {
+                            grid.copy_from(i * stride_v + j, j);
+                        }
+                        continue;
                     }
-                }
-            }
-            if worklist.is_empty() {
-                return;
-            }
-            while let Some((ci, cj)) = worklist.pop() {
-                let i0 = ci * COARSE;
-                let j0 = cj * COARSE;
-                for i in i0..=i0 + COARSE {
-                    for j in j0..=j0 + COARSE {
-                        if !eval_grid[i * stride_v + j] {
-                            eval_at(i, j, &mut f_grid, &mut valid_grid, &mut eval_grid);
+                    for (j, &(sv, cv, scale)) in v_trig.iter().enumerate() {
+                        let k = i * stride_v + j;
+                        if wrap_v && j == nv {
+                            grid.copy_from(k, i * stride_v);
+                            continue;
+                        }
+                        if scale.abs() > 1e-30 && scale.is_finite() {
+                            grid.set(k, scale.signum() * (cv * ud + sv * fa));
                         }
                     }
                 }
-                // Propagate refinement across any coarse cell edge that changes sign or invalidates.
-                let edge_flips = |pts: &[(usize, usize)]| -> bool {
-                    let first_k = pts[0].0 * stride_v + pts[0].1;
-                    let sign0 = f_grid[first_k] >= 0.0;
-                    pts.iter().any(|&(i, j)| {
-                        let k = i * stride_v + j;
-                        !valid_grid[k] || (f_grid[k] >= 0.0) != sign0
+            }
+            SurfaceDef::Revolution {
+                axis_origin,
+                axis_dir,
+                generator,
+            } if axis_dir.normalized().is_some() => {
+                // Exact separable revolution normal projection:
+                // rotating `n0(v)` around `axis` by `u` gives `n(u, v) · forward = A(v) cos u + B(v) sin u + C(v)`.
+                let Some(a) = axis_dir.normalized() else {
+                    return;
+                };
+                let (right, up) = CurveDef::basis(a);
+                let f1 = right.dot(basis.forward);
+                let f2 = up.dot(basis.forward);
+                let fa = a.dot(basis.forward);
+                let rows: Vec<(bool, f64, f64, f64)> = vs
+                    .iter()
+                    .map(|&v| {
+                        let (pt, tangent) =
+                            crate::surface_eval::generator_point_and_tangent(generator, v);
+                        let offset = pt - *axis_origin;
+                        let du0 = a.cross(offset);
+                        let Some(n0) = du0.cross(tangent).normalized() else {
+                            return (false, 0.0, 0.0, 0.0);
+                        };
+                        let n1 = n0.dot(right);
+                        let n2 = n0.dot(up);
+                        let na = n0.dot(a);
+                        (true, n1 * f1 + n2 * f2, n1 * f2 - n2 * f1, na * fa)
                     })
-                };
-                let mut activate = |ni: usize, nj: usize| {
-                    if !active_coarse[ni * cv + nj] {
-                        active_coarse[ni * cv + nj] = true;
-                        worklist.push((ni, nj));
+                    .collect();
+                let u_trig: Vec<(f64, f64)> = us.iter().map(|&u| u.sin_cos()).collect();
+                for (i, &(su, cu)) in u_trig.iter().enumerate() {
+                    if wrap_u && i == nu {
+                        for j in 0..=nv {
+                            grid.copy_from(i * stride_v + j, j);
+                        }
+                        continue;
                     }
-                };
-                if (ci > 0 || wrap_u)
-                    && edge_flips(&[
-                        (i0, j0),
-                        (i0, j0 + 1),
-                        (i0, j0 + 2),
-                        (i0, j0 + 3),
-                        (i0, j0 + 4),
-                    ])
-                {
-                    activate(if ci > 0 { ci - 1 } else { cu - 1 }, cj);
-                }
-                if (ci + 1 < cu || wrap_u)
-                    && edge_flips(&[
-                        (i0 + 4, j0),
-                        (i0 + 4, j0 + 1),
-                        (i0 + 4, j0 + 2),
-                        (i0 + 4, j0 + 3),
-                        (i0 + 4, j0 + 4),
-                    ])
-                {
-                    activate(if ci + 1 < cu { ci + 1 } else { 0 }, cj);
-                }
-                if (cj > 0 || wrap_v)
-                    && edge_flips(&[
-                        (i0, j0),
-                        (i0 + 1, j0),
-                        (i0 + 2, j0),
-                        (i0 + 3, j0),
-                        (i0 + 4, j0),
-                    ])
-                {
-                    activate(ci, if cj > 0 { cj - 1 } else { cv - 1 });
-                }
-                if (cj + 1 < cv || wrap_v)
-                    && edge_flips(&[
-                        (i0, j0 + 4),
-                        (i0 + 1, j0 + 4),
-                        (i0 + 2, j0 + 4),
-                        (i0 + 3, j0 + 4),
-                        (i0 + 4, j0 + 4),
-                    ])
-                {
-                    activate(ci, if cj + 1 < cv { cj + 1 } else { 0 });
+                    for (j, &(valid, c_cos, c_sin, c_const)) in rows.iter().enumerate() {
+                        let k = i * stride_v + j;
+                        if wrap_v && j == nv {
+                            grid.copy_from(k, i * stride_v);
+                            continue;
+                        }
+                        if valid {
+                            grid.set(k, c_cos * cu + c_sin * su + c_const);
+                        }
+                    }
                 }
             }
-        } else {
-            active_coarse.fill(true);
-            for i in 0..=nu {
-                for j in 0..=nv {
-                    eval_at(i, j, &mut f_grid, &mut valid_grid, &mut eval_grid);
+            SurfaceDef::Nurbs(ns) if !ns.control.is_empty() && !ns.control[0].is_empty() => {
+                // Full fine grid via 1D `IsoVSlice` collapse (exact evaluation, zero skipped cells).
+                let mut iso = crate::nurbs::IsoVSlice::new();
+                for (j, &v) in vs.iter().enumerate() {
+                    if wrap_v && j == nv {
+                        for i in 0..=nu {
+                            grid.copy_from(i * stride_v + j, i * stride_v);
+                        }
+                        continue;
+                    }
+                    iso.reset(ns, v);
+                    for (i, &u) in us.iter().enumerate() {
+                        let k = i * stride_v + j;
+                        if wrap_u && i == nu {
+                            grid.copy_from(k, j);
+                            continue;
+                        }
+                        let (_, du, dv) = iso.eval(ns, u);
+                        if let Some(n) = du.cross(dv).normalized() {
+                            grid.set(k, n.dot(basis.forward));
+                        }
+                    }
+                }
+            }
+            _ => {
+                for (i, &u) in us.iter().enumerate() {
+                    if wrap_u && i == nu {
+                        for j in 0..=nv {
+                            grid.copy_from(i * stride_v + j, j);
+                        }
+                        continue;
+                    }
+                    for (j, &v) in vs.iter().enumerate() {
+                        let k = i * stride_v + j;
+                        if wrap_v && j == nv {
+                            grid.copy_from(k, i * stride_v);
+                            continue;
+                        }
+                        let n = surface.eval(u, v).normal;
+                        if n.dot(n) > 1e-24 {
+                            grid.set(k, n.dot(basis.forward));
+                        }
+                    }
                 }
             }
         }
+
+        if !(grid.has_pos && grid.has_neg) || grid.max_abs <= 1e-9 {
+            return;
+        }
+        let f_grid = grid.f;
+        let valid_grid = grid.valid;
 
         let canon_h = |i: usize, j: usize| -> SilhouetteGridEdge {
             SilhouetteGridEdge::H(i, if wrap_v && j == nv { 0 } else { j })
@@ -557,65 +795,57 @@ pub(super) fn extract_curved_surface_silhouettes(
             raw_segments.push((a, b));
         };
 
-        for ci in 0..cu {
-            for cj in 0..cv {
-                if !active_coarse[ci * cv + cj] {
+        for i in 0..nu {
+            for j in 0..nv {
+                let k0 = i * stride_v + j;
+                let k1 = (i + 1) * stride_v + j;
+                let k2 = (i + 1) * stride_v + (j + 1);
+                let k3 = i * stride_v + (j + 1);
+                if !(valid_grid[k0] && valid_grid[k1] && valid_grid[k2] && valid_grid[k3]) {
                     continue;
                 }
-                for i in ci * COARSE..(ci + 1) * COARSE {
-                    for j in cj * COARSE..(cj + 1) * COARSE {
-                        let k0 = i * stride_v + j;
-                        let k1 = (i + 1) * stride_v + j;
-                        let k2 = (i + 1) * stride_v + (j + 1);
-                        let k3 = i * stride_v + (j + 1);
-                        if !(valid_grid[k0] && valid_grid[k1] && valid_grid[k2] && valid_grid[k3]) {
-                            continue;
-                        }
-                        let f0 = f_grid[k0];
-                        let f1 = f_grid[k1];
-                        let f2 = f_grid[k2];
-                        let f3 = f_grid[k3];
-                        // A flat face perpendicular to the view direction has n·v ≈ 0 across the entire cell;
-                        // skip floating-point sign noise on planar patches whose edges are already extracted.
-                        if f0.abs().max(f1.abs()).max(f2.abs()).max(f3.abs()) <= 1e-9 {
-                            continue;
-                        }
-                        let b0 = f0 >= 0.0;
-                        let b1 = f1 >= 0.0;
-                        let b2 = f2 >= 0.0;
-                        let b3 = f3 >= 0.0;
-                        let mask =
-                            (b0 as u8) | ((b1 as u8) << 1) | ((b2 as u8) << 2) | ((b3 as u8) << 3);
-                        if mask == 0 || mask == 15 {
-                            continue;
-                        }
-                        let e0 = canon_h(i, j);
-                        let e1 = canon_v(i + 1, j);
-                        let e2 = canon_h(i, j + 1);
-                        let e3 = canon_v(i, j);
-                        match mask {
-                            1 | 14 => add_seg(e3, e0),
-                            2 | 13 => add_seg(e0, e1),
-                            3 | 12 => add_seg(e3, e1),
-                            4 | 11 => add_seg(e1, e2),
-                            6 | 9 => add_seg(e0, e2),
-                            7 | 8 => add_seg(e3, e2),
-                            5 | 10 => {
-                                let u_mid = 0.5 * (us[i] + us[i + 1]);
-                                let v_mid = 0.5 * (vs[j] + vs[j + 1]);
-                                let f_mid = surface.eval(u_mid, v_mid).normal.dot(basis.forward);
-                                let center_pos = f_mid >= 0.0;
-                                if (mask == 5 && center_pos) || (mask == 10 && !center_pos) {
-                                    add_seg(e3, e2);
-                                    add_seg(e0, e1);
-                                } else {
-                                    add_seg(e3, e0);
-                                    add_seg(e1, e2);
-                                }
-                            }
-                            _ => {}
+                let f0 = f_grid[k0];
+                let f1 = f_grid[k1];
+                let f2 = f_grid[k2];
+                let f3 = f_grid[k3];
+                // A flat face perpendicular to the view direction has n·v ≈ 0 across the entire cell;
+                // skip floating-point sign noise on planar patches whose edges are already extracted.
+                if f0.abs().max(f1.abs()).max(f2.abs()).max(f3.abs()) <= 1e-9 {
+                    continue;
+                }
+                let b0 = f0 >= 0.0;
+                let b1 = f1 >= 0.0;
+                let b2 = f2 >= 0.0;
+                let b3 = f3 >= 0.0;
+                let mask = (b0 as u8) | ((b1 as u8) << 1) | ((b2 as u8) << 2) | ((b3 as u8) << 3);
+                if mask == 0 || mask == 15 {
+                    continue;
+                }
+                let e0 = canon_h(i, j);
+                let e1 = canon_v(i + 1, j);
+                let e2 = canon_h(i, j + 1);
+                let e3 = canon_v(i, j);
+                match mask {
+                    1 | 14 => add_seg(e3, e0),
+                    2 | 13 => add_seg(e0, e1),
+                    3 | 12 => add_seg(e3, e1),
+                    4 | 11 => add_seg(e1, e2),
+                    6 | 9 => add_seg(e0, e2),
+                    7 | 8 => add_seg(e3, e2),
+                    5 | 10 => {
+                        let u_mid = 0.5 * (us[i] + us[i + 1]);
+                        let v_mid = 0.5 * (vs[j] + vs[j + 1]);
+                        let f_mid = surface.eval(u_mid, v_mid).normal.dot(basis.forward);
+                        let center_pos = f_mid >= 0.0;
+                        if (mask == 5 && center_pos) || (mask == 10 && !center_pos) {
+                            add_seg(e3, e2);
+                            add_seg(e0, e1);
+                        } else {
+                            add_seg(e3, e0);
+                            add_seg(e1, e2);
                         }
                     }
+                    _ => {}
                 }
             }
         }
