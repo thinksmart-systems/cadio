@@ -6,8 +6,10 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use super::pathtrace_instancing::{GpuInstance, HwInstancingStats, InstancedSceneData, RtScene};
-use crate::session::CaptureStyle;
+use super::pathtrace_instancing::{
+    DefinitionMeshRange, GpuInstance, HwInstancingStats, InstancedSceneData, InstancedUpdateKind,
+    RtDefinition,
+};
 use std::path::{Path, PathBuf};
 
 pub(super) mod pathtrace_hw {
@@ -35,13 +37,22 @@ pub(super) mod pathtrace_hw {
             None
         }
 
-        pub(crate) fn try_update_tlas_only(
+        pub(crate) fn resident_range(
+            &self,
+            _def: &RtDefinition,
+            _density: f32,
+        ) -> Option<DefinitionMeshRange> {
+            None
+        }
+        pub(crate) fn materials_changed(&self) -> bool {
+            false
+        }
+        pub(crate) fn try_update_resident(
             &mut self,
             _device: &wgpu::Device,
             _queue: &wgpu::Queue,
-            _rt_scene: &RtScene,
-            _style: &CaptureStyle,
-        ) -> Option<usize> {
+            _data: &InstancedSceneData,
+        ) -> Option<InstancedUpdateKind> {
             None
         }
 
@@ -55,6 +66,7 @@ pub(super) mod pathtrace_hw {
 
         pub(crate) fn stats(&self) -> HwInstancingStats {
             HwInstancingStats {
+                resident: Default::default(),
                 unique_blas_count: 0,
                 instance_count: 0,
                 blas_build_count: 0,

@@ -244,7 +244,9 @@ pub(super) struct SvgfPipeline {
     history: Option<HistoryTargets>,
     history_index: usize,
     history_valid: bool,
+    discard_radiance: bool,
     history_frames: u32,
+    pub(super) radiance_frames: u32,
     interactive_frame_seed: u32,
     prev_camera: Option<CameraProjectionBasis>,
     width: u32,
@@ -400,7 +402,9 @@ impl SvgfPipeline {
             history: None,
             history_index: 0,
             history_valid: false,
+            discard_radiance: false,
             history_frames: 0,
+            radiance_frames: 0,
             interactive_frame_seed: 0,
             prev_camera: None,
             width,
@@ -444,9 +448,16 @@ impl SvgfPipeline {
         self.invalidate_history();
     }
 
+    /// Retain previous-camera coordinates for temporal proposals without recycling mixed colour.
+    pub(super) fn discard_radiance(&mut self) {
+        self.discard_radiance = true;
+        self.radiance_frames = 0;
+    }
+
     pub(super) fn invalidate_history(&mut self) {
         self.history_valid = false;
         self.history_frames = 0;
+        self.radiance_frames = 0;
         self.prev_camera = None;
     }
 
@@ -508,7 +519,7 @@ impl SvgfPipeline {
         let rp = ReprojectUniforms {
             width: self.width,
             height: self.height,
-            history_valid: u32::from(history_usable),
+            history_valid: u32::from(history_usable && !self.discard_radiance),
             is_interactive: u32::from(is_interactive),
             alpha_min: INTERACTIVE_ALPHA_MIN,
             moments_alpha_min: INTERACTIVE_MOMENTS_ALPHA_MIN,
@@ -630,6 +641,12 @@ impl SvgfPipeline {
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 
+        self.radiance_frames = if rp.history_valid != 0 {
+            self.radiance_frames.saturating_add(1)
+        } else {
+            1
+        };
+        self.discard_radiance = false;
         self.history_index = write_idx;
         self.history_valid = true;
         self.history_frames = if history_usable {

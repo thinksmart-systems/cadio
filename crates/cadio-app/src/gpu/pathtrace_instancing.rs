@@ -223,11 +223,32 @@ pub enum InstancedUpdateKind {
     FullBuild,
     /// Fast kinematic path: 0 BLAS rebuilds and 0 CPU BVH rebuilds; only TLAS + instance metadata updated.
     TlasOnly { moving_instances: usize },
+    /// Retained definitions with replacement meshes or changed material bindings.
+    Resident {
+        changed_definitions: usize,
+        materials_changed: bool,
+    },
+}
+
+/// Cumulative traffic on this resident scene, excluding driver-owned acceleration memory.
+/// The peak counts explicit buffers during migration, not allocations awaiting GPU retirement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ResidentStats {
+    pub tessellated_definitions: u64,
+    pub geometry_upload_bytes: u64,
+    pub geometry_copy_bytes: u64,
+    pub instance_upload_bytes: u64,
+    pub material_upload_bytes: u64,
+    pub allocations: u64,
+    pub buffer_bytes: u64,
+    pub peak_transition_bytes: u64,
+    pub reprojectable_instances: usize,
 }
 
 /// Runtime telemetry reported by the hardware two-level TLAS/BLAS scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HwInstancingStats {
+    pub resident: ResidentStats,
     pub unique_blas_count: usize,
     pub instance_count: usize,
     pub blas_build_count: u64,
@@ -250,6 +271,12 @@ pub struct DefinitionMeshRange {
 
 /// CPU-prepared unique-definition mesh buffers and per-instance metadata ready for BLAS/TLAS build.
 pub struct InstancedSceneData {
+    /// Packed staging offset for newly tessellated definitions. None means GPU resident.
+    pub(crate) uploads: Vec<Option<usize>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) density: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sources: Vec<Arc<cadio_viewer::SceneEntity>>,
     pub definitions: Vec<DefinitionMeshRange>,
     pub def_id_to_slot: BTreeMap<u64, usize>,
     pub vertices: Vec<[f32; 3]>,
@@ -402,7 +429,7 @@ fn pixels_per_world_unit(
     h / (2.0 * half_span)
 }
 
-fn definition_band_segments(band: &cadio_viewer::SceneBand, px_per_world: f32) -> usize {
+pub(super) fn definition_band_segments(band: &cadio_viewer::SceneBand, px_per_world: f32) -> usize {
     let across = band
         .low_radius
         .abs()
@@ -466,6 +493,20 @@ impl InstancedSceneData {
         viewport: cadio_viewer::Viewport,
         style: &CaptureStyle,
     ) -> Self {
+        Self::prepare(rt_scene, camera, viewport, style, |_, _| None)
+    }
+
+    /// Produce only missing meshes. Triangle offsets in instances refer to the final GPU
+    /// layout, whereas the staging vectors contain a dense sequence of dirty ranges.
+    pub(super) fn prepare(
+        rt_scene: &RtScene,
+        camera: &cadio_viewer::CameraState,
+        viewport: cadio_viewer::Viewport,
+        style: &CaptureStyle,
+        mut reuse: impl FnMut(&RtDefinition, f32) -> Option<DefinitionMeshRange>,
+    ) -> Self {
+        let mut uploads = Vec::with_capacity(rt_scene.definitions.len());
+        let mut unique_triangle_count = 0;
         let (materials, instance_mats, materials_sig) = resolve_scene_materials(rt_scene, style);
         let px_per_world = pixels_per_world_unit(camera, viewport);
 
@@ -477,6 +518,15 @@ impl InstancedSceneData {
         let mut entity_vertices: Vec<Vertex> = Vec::new();
 
         for (def_idx, def) in rt_scene.definitions.iter().enumerate() {
+            def_id_to_slot.insert(def.definition_id, def_idx);
+            if let Some(mut range) = reuse(def, px_per_world) {
+                range.tri_offset = unique_triangle_count;
+                unique_triangle_count += range.tri_count;
+                definitions.push(range);
+                uploads.push(None);
+                continue;
+            }
+            uploads.push(Some(tri_geom.len()));
             entity_vertices.clear();
             let entity = def.local.as_ref();
             push_entity_faces(&mut entity_vertices, entity, def_idx as u32);
@@ -543,8 +593,8 @@ impl InstancedSceneData {
                 local_min = [0.0; 3];
                 local_max = [0.0; 3];
             }
-            let slot = definitions.len();
-            def_id_to_slot.insert(def.definition_id, slot);
+            let tri_offset = unique_triangle_count;
+            unique_triangle_count += tri_count;
             definitions.push(DefinitionMeshRange {
                 definition_id: def.definition_id,
                 tri_offset,
@@ -598,10 +648,18 @@ impl InstancedSceneData {
         let has_transmissive = materials
             .iter()
             .any(|m| m.transmission * (1.0 - m.metallic) > 0.01);
-        let unique_triangle_count = tri_geom.len() as u32;
         let total_instanced_triangle_count = total_instanced_tris.min(u64::from(u32::MAX)) as u32;
 
         Self {
+            uploads,
+            #[cfg(not(target_arch = "wasm32"))]
+            density: px_per_world,
+            #[cfg(not(target_arch = "wasm32"))]
+            sources: rt_scene
+                .definitions
+                .iter()
+                .map(|d| d.local.clone())
+                .collect(),
             definitions,
             def_id_to_slot,
             vertices,
@@ -624,6 +682,7 @@ impl InstancedSceneData {
     /// Flatten this instanced scene into a world-space CPU [`BvhScene`] on demand (used only when
     /// software Compute BVH is required, e.g. section planes or non-RT adapters).
     pub fn to_software_bvh(&self) -> BvhScene {
+        debug_assert!(self.uploads.iter().all(Option::is_some));
         let mut raw_tris = Vec::with_capacity(self.total_instanced_triangle_count as usize);
         let xform_pt = |m: &[f32; 4], m1: &[f32; 4], m2: &[f32; 4], p: [f32; 3]| -> [f32; 3] {
             [
@@ -700,6 +759,34 @@ mod tests {
             m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
             m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
         ]
+    }
+
+    #[test]
+    fn resident_ranges_skip_staging_without_changing_triangle_addresses() {
+        let mut driver = crate::session::driver::Driver::new();
+        for width in [6, 8, 12] {
+            driver
+                .call("doc.create_body", serde_json::json!({"width":width}))
+                .unwrap();
+        }
+        let scene = RtScene::from_flat(&driver.session().scene());
+        let camera = cadio_viewer::CameraState::new(cadio_viewer::Vec3::ZERO, 100.);
+        let vp = cadio_viewer::Viewport::new(120., 80.);
+        let style = CaptureStyle::default();
+        let full = InstancedSceneData::from_rt_scene(&scene, &camera, vp, &style);
+        let dirty = full.definitions[1];
+        let delta = InstancedSceneData::prepare(&scene, &camera, vp, &style, |d, _| {
+            (d.definition_id != dirty.definition_id)
+                .then(|| full.definitions[full.def_id_to_slot[&d.definition_id]])
+        });
+        assert_eq!(delta.uploads, [None, Some(0), None]);
+        assert_eq!(delta.instances, full.instances);
+        let first = dirty.tri_offset as usize * 3;
+        assert!(first > 0 && dirty.tri_count > 0);
+        assert_eq!(
+            delta.vertices,
+            full.vertices[first..first + dirty.tri_count as usize * 3]
+        );
     }
 
     #[test]
