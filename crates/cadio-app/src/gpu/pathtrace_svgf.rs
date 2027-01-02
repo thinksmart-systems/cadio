@@ -492,6 +492,7 @@ impl SvgfPipeline {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_svgf(
         &mut self,
+        timing: &super::pathtrace::timing::Timing,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -557,7 +558,7 @@ impl SvgfPipeline {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio svgf reproject pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("reprojection"),
             });
             pass.set_pipeline(&self.reproject_pipeline);
             pass.set_bind_group(0, &rp_bg, &[]);
@@ -594,7 +595,7 @@ impl SvgfPipeline {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio svgf variance pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("variance"),
             });
             pass.set_pipeline(&self.variance_pipeline);
             pass.set_bind_group(0, &vf_bg, &[]);
@@ -634,7 +635,7 @@ impl SvgfPipeline {
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cadio svgf atrous pass"),
-                timestamp_writes: None,
+                timestamp_writes: timing.pass("filter"),
             });
             pass.set_pipeline(&self.atrous_pipeline);
             pass.set_bind_group(0, &at_bg, &[]);

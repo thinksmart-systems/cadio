@@ -133,8 +133,9 @@ pub mod pathtrace_restir {
         pub(crate) fn invalidate_history(&mut self) {}
 
         #[allow(clippy::too_many_arguments)]
-        pub(crate) fn encode(
+        pub(in crate::gpu) fn encode(
             &mut self,
+            _timing: &crate::gpu::pathtrace::timing::Timing,
             _device: &wgpu::Device,
             _queue: &wgpu::Queue,
             _encoder: &mut wgpu::CommandEncoder,

@@ -1,11 +1,22 @@
 """Negative controls are synthetic and never written into run archives."""
 import copy
+import io
+import json
+import threading
 import unittest
 
-from scripts.glint.benchmark import check_size, freeze, joined, manifest, mask, path, quality, summarize, timing, validate
+from scripts.glint.benchmark import check_size, drive, events_from, freeze, joined, manifest, mask, path, quality, summarize, timing, validate
 
 
 class GlintBenchmark(unittest.TestCase):
+    def test_partial_shutdown_invalidates_timing_but_retains_complete_events(self):
+        report = {}
+        stream = io.BytesIO(b'CADIO_GLINT {"frame":1}\nCADIO_GLINT {"fra')
+        self.assertEqual(list(events_from(stream, report)), [{"frame":1}])
+        self.assertIn("truncated", report["error"])
+        with self.assertRaises(ValueError):
+            list(events_from([b'CADIO_GLINT bad\n'], {}))
+
     def test_drawable_preflight(self):
         for scale, pixels, expected in [(2, [2880, 1654], [1920, 1153]), (1, [1440, 827], [3840, 2233])]:
             report = {}
@@ -41,6 +52,27 @@ class GlintBenchmark(unittest.TestCase):
                 self.assertGreater(mask(region)["count"], 0)
         with self.assertRaises(ValueError):
             mask([0, 0, 3841, 2160])
+
+    def test_delayed_reader_never_serializes_input(self):
+        sent = []
+        output = io.StringIO()
+        result = dict(label="test", sent=0, expected=3)
+        third = threading.Event()
+        def send(cmd, params):
+            sent.append(params)
+            if len(sent) == 3:
+                third.set()
+        def receive():
+            self.assertTrue(third.wait(timeout=3))
+            return dict(ok=True)
+        drive([("orbit", i) for i in range(3)], result, send, receive, output, None)
+        self.assertEqual(sent, [0, 1, 2])
+        lines = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([r["params"] for r in lines], sent)
+        self.assertGreaterEqual(lines[0]["reply_ns"], lines[-1]["send_ns"])
+        with self.assertRaisesRegex(RuntimeError, "refused"):
+            drive([("orbit", 1)], dict(label="failure", sent=0, expected=1),
+                  send, lambda: dict(ok=False, error="refused"), io.StringIO(), None)
 
     def test_trajectory(self):
         sweep = list(path("coilover", "travel"))

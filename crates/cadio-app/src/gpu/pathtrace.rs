@@ -15,9 +15,11 @@
 //!   during active drags), and supports deterministic headless `spp` convergence for `view.capture`.
 
 pub(super) mod finish;
+mod output;
 pub mod primary;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
+pub(super) mod timing;
 
 use super::bvh::BvhScene;
 use super::pathtrace_gbuffer::{PrimaryGBuffer, PtUniforms};
@@ -26,8 +28,7 @@ use super::pathtrace_instancing::{
 };
 use super::pathtrace_present::{
     CameraSignature, DenoiseUniforms, GpuBvhBuffers, Rgba8Readback, RtPresenter, RtTargets,
-    SvgfStyleSignature, TonemapUniforms, build_pt_uniforms, encode_atrous_denoise_passes,
-    encode_tonemap_pass, read_rgba32f_texture,
+    SvgfStyleSignature, TonemapUniforms, build_pt_uniforms, read_rgba32f_texture,
 };
 use super::pathtrace_restir::{RestirDiPipeline, create_fallback_direct_view};
 use super::pathtrace_svgf::{
@@ -113,6 +114,7 @@ pub struct StudioPathTracer {
     finishes: finish::FinishMaps,
     atrous_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
+    timing: timing::Timing,
     presenter: RtPresenter,
     trace_pipeline: wgpu::ComputePipeline,
     trace_hw: Option<pathtrace_hw::HwTrace>,
@@ -337,6 +339,7 @@ impl StudioPathTracer {
             trace_bgl,
             atrous_bgl,
             tonemap_bgl,
+            timing: timing::Timing::default(),
             presenter,
             trace_pipeline,
             trace_hw,
@@ -876,6 +879,7 @@ impl StudioPathTracer {
         self.encode_trace_pass(encoder, use_hw, use_restir, frame_seed, true);
         let cur_idx = self.accum_index;
         self.svgf.encode_svgf(
+            &self.timing,
             &self.device,
             &self.queue,
             encoder,
@@ -1002,22 +1006,6 @@ impl StudioPathTracer {
             self.width,
             self.height,
         )
-    }
-
-    /// Blit the tonemapped Studio RT output texture onto a desktop viewport swapchain target.
-    pub fn encode_present(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-    ) {
-        self.presenter.encode_present(
-            &self.device,
-            encoder,
-            &self.targets.output_view,
-            target,
-            format,
-        );
     }
 
     /// Deterministically render `spp` samples for headless `view.capture` and read back RGBA8 bytes.
@@ -1233,6 +1221,7 @@ impl StudioPathTracer {
                     return;
                 };
                 Some(restir.encode(
+                    &self.timing,
                     &self.device,
                     &self.queue,
                     encoder,
@@ -1367,7 +1356,7 @@ impl StudioPathTracer {
 
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cadio rt trace pass"),
-            timestamp_writes: None,
+            timestamp_writes: self.timing.pass("transport"),
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
@@ -1431,8 +1420,7 @@ impl StudioPathTracer {
             &self.targets.albedo_views[read_idx],
             &self.targets.guide_views[read_idx],
             &self.targets.denoise_views[0],
-        );
-        true
+        )
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1444,37 +1432,6 @@ impl StudioPathTracer {
         pathtrace_oidn::record_denoiser_used("atrous_svgf");
         self.encode_atrous_denoise(encoder);
         self.encode_tonemap(encoder);
-    }
-
-    fn encode_atrous_denoise(&self, encoder: &mut wgpu::CommandEncoder) {
-        encode_atrous_denoise_passes(
-            &self.device,
-            &self.queue,
-            encoder,
-            &self.atrous_bgl,
-            &self.atrous_pipeline,
-            &self.denoise_uniforms,
-            &self.targets,
-            self.accum_index,
-            self.width,
-            self.height,
-            self.sample_count,
-        );
-    }
-
-    fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
-        encode_tonemap_pass(
-            &self.device,
-            &self.queue,
-            encoder,
-            &self.tonemap_bgl,
-            &self.tonemap_pipeline,
-            &self.tonemap_uniforms,
-            &self.targets,
-            self.width,
-            self.height,
-            DEFAULT_EXPOSURE,
-        );
     }
 }
 

@@ -100,6 +100,7 @@ impl RtPresenter {
 
     pub(crate) fn encode_present(
         &self,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         src_view: &wgpu::TextureView,
@@ -171,6 +172,7 @@ impl RtPresenter {
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cadio rt present"),
+            timestamp_writes,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -740,6 +742,7 @@ pub(super) fn build_pt_uniforms(
 /// Encode the adaptive 3-pass edge-preserving A-Trous wavelet denoiser (steps 1, 2, 4).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_atrous_denoise_passes(
+    timing: &super::pathtrace::timing::Timing,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
@@ -814,7 +817,7 @@ pub(super) fn encode_atrous_denoise_passes(
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cadio rt atrous pass"),
-            timestamp_writes: None,
+            timestamp_writes: timing.pass("filter"),
         });
         pass.set_pipeline(atrous_pipeline);
         pass.set_bind_group(0, &bg, &[]);
@@ -825,6 +828,7 @@ pub(super) fn encode_atrous_denoise_passes(
 /// Encode ACES Filmic tonemap + sRGB encoding from `denoise_views[0]` to `output_view`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_tonemap_pass(
+    timing: &super::pathtrace::timing::Timing,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
@@ -869,7 +873,7 @@ pub(super) fn encode_tonemap_pass(
     });
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("cadio rt tonemap pass"),
-        timestamp_writes: None,
+        timestamp_writes: timing.pass("tonemap"),
     });
     pass.set_pipeline(tonemap_pipeline);
     pass.set_bind_group(0, &tm_bg, &[]);

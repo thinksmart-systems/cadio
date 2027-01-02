@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue, Full
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -174,6 +176,7 @@ def joined(events):
             if e["frame"] in present:
                 raise ValueError("duplicate native presentation")
             present[e["frame"]] = e
+    gpu = {e["frame"]:e for e in events if e["event"] == "gpu_time"}
     done = frame_map("gpu_done")
     markers = frame_map("visible_marker", "decoded")
     inputs = {e["seq"]: e["ns"] for e in events if e["event"] == "input"}
@@ -194,7 +197,7 @@ def joined(events):
         display = callback.get("display_ns")
         valid = (isinstance(display, int) and e["ns"] <= display <= callback["ns"] and
                  callback.get("window") is not None and callback.get("drawable_id") is not None)
-        row = dict(e, gpu_done_ns=done.get(frame), present_ns=display if valid else None,
+        row = dict(e, gpu=gpu.get(frame), gpu_done_ns=done.get(frame), present_ns=display if valid else None,
                    callback_ns=callback.get("ns"), dropped=display == 0, marker=markers.get(frame),
                    window=callback.get("window"), drawable_id=callback.get("drawable_id"))
         if src["path"] == "offload":
@@ -218,6 +221,7 @@ def summarize(run, events, rows):
                encoded_states=len({r["source"]["state"]["seq"] for r in relevant}))
     run["dropped"] = sum(r["dropped"] for r in relevant)
     run["unconfirmed"] = sum(not r["dropped"] and r["present_ns"] is None for r in relevant)
+    start = run.get("host_start_ns", inputs[0] if inputs else 0)
     confirmed = []
     for r in relevant:
         src = r["source"]
@@ -228,9 +232,17 @@ def summarize(run, events, rows):
                 src["path"] not in ("direct", "offload") or r["present_ns"] < r["ns"]):
             continue
         state = src["state"]
-        confirmed.append(dict(ns=r["present_ns"]-inputs[0], seq=state["seq"]-first+1,
+        confirmed.append(dict(ns=r["present_ns"]-start, seq=state["seq"]-first+1,
                               frame=r["frame"], source="native_present", pose=state["pose"]))
-    run["timing"] = timing([x-inputs[0] for x in inputs], confirmed)
+    arrived = [x-start for x in inputs]
+    sends = run.pop("sends", arrived)
+    run["timing"] = timing(sends, confirmed)
+    if len(sends) != len(arrived) or any(tx > rx for tx,rx in zip(sends, arrived)):
+        run["timing"]["status"] = "unavailable"
+    elif arrived:
+        run["p95_dispatch_ms"] = rank([(rx-tx)/1e6 for tx,rx in zip(sends, arrived)], 95)
+        if arrived[-1] >= manifest["duration_s"]*NS and run["timing"]["status"] == "pass":
+            run["timing"]["status"] = "fail"
     run["ineligible"] = len(relevant)-len(confirmed)-run["dropped"]-run["unconfirmed"]
     if run["unconfirmed"] or run["ineligible"] or len({r["window"] for r in relevant}) > 1:
         run["timing"]["status"] = "unavailable"
@@ -261,9 +273,14 @@ def setup(call, case, control):
     call("view.projection", {"projection":definition["projection"]})
 
 
-def events_from(lines):
+def events_from(lines, report=None):
     for line in lines:
         if line.startswith(b"CADIO_GLINT "):
+            if report is not None and not line.endswith(b"\n"):
+                # Termination may interrupt a callback. Preserve earlier diagnostics,
+                # but never score a trace with incomplete evidence.
+                report.setdefault("error", "truncated trace on shutdown")
+                break
             yield json.loads(line[12:])
 
 
@@ -295,6 +312,55 @@ def check_size(report, window, frame):
     if stalled or len(attempts) >= 3 or not (math.isfinite(scale) and scale > 0):
         raise RuntimeError(f"unsupported drawable size: expected {goal}, got {actual}")
     return [round(w + (t-a)/scale) for w, t, a in zip(window, goal, actual)]
+
+
+def drive(commands, result, send, receive, dispatch, duration_ns):
+    """Bound outstanding work. Read replies in wire order without delaying dispatch."""
+    pending = Queue(maxsize=32)
+    start = time.monotonic_ns()
+    if platform.system() == "Darwin":
+        result.update(host_start_ns=start, sends=[])
+
+    def drain():
+        while (record := pending.get()) is not None:
+            reply = receive()
+            record["reply_ns"] = time.monotonic_ns()-start
+            dispatch.write(json.dumps(record)+"\n")
+            if not reply["ok"]:
+                raise RuntimeError(f'{record["command"]}: {reply["error"]}')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(drain)
+        try:
+            for i in range(result["expected"]):
+                cmd, params = commands[i % len(commands)]
+                scheduled = i*NS//manifest["input_hz"]
+                remaining = start+scheduled-time.monotonic_ns()
+                if remaining > 0:
+                    time.sleep(remaining/NS)
+                if worker.done():
+                    worker.result()
+                at = time.monotonic_ns()-start
+                if (duration_ns and at >= duration_ns) or pending.full():
+                    result["shortfall"] = "deadline" if duration_ns and at >= duration_ns else "backpressure"
+                    break
+                send(cmd, params)
+                result["sent"] += 1
+                if "sends" in result:
+                    result["sends"].append(at)
+                pending.put_nowait(dict(run=result["label"], index=i, scheduled_ns=scheduled,
+                                        send_ns=at, command=cmd, params=params))
+        finally:
+            result["dispatch_ns"] = time.monotonic_ns()-start
+            while not worker.done():
+                try:
+                    pending.put(None, timeout=.1)
+                    break
+                except Full:
+                    continue
+            worker.result()
+            result["elapsed_ns"] = time.monotonic_ns()-start
+            dispatch.flush()
 
 
 def replay(args, tmp, report, log, dispatch, window):
@@ -330,13 +396,18 @@ def replay(args, tmp, report, log, dispatch, window):
         with conn, conn.makefile("rb") as reader:
             seq = 0
             auth = token.read_text()
-            def call(command, params=None):
+            def send(command, params=None):
                 nonlocal seq
                 if command in ("view.orbit", "doc.set_parameter", "view.section", "doc.set_hidden"):
                     seq += 1
                 body = dict(id=command, token=auth, params=params or {}, allow_paths=[str(scene.parent)])
                 conn.sendall((json.dumps(body)+"\n").encode())
-                reply = json.loads(reader.readline())
+            def receive():
+                return json.loads(reader.readline())
+
+            def call(command, params=None):
+                send(command, params)
+                reply = receive()
                 if not reply["ok"]:
                     raise RuntimeError(f'{command}: {reply["error"]}')
                 return reply.get("result")
@@ -345,34 +416,26 @@ def replay(args, tmp, report, log, dispatch, window):
             if not args.smoke and (resize := check_size(report, window, wait_for_rt(log, proc))):
                 return resize
             commands = list(path(args.case, args.path))
-            if args.observer:
-                with (args.out/"pixel-changes.txt").open("wb") as changes:
-                    observer = subprocess.Popen([args.observer, str(proc.pid)], stdout=changes)
             def run(label, repeats=1):
+                nonlocal observer
                 call("view.named", {"name":manifest["camera"]["view"]})
                 fit = call("view.fit")
                 if args.smoke:
                     wait_for_rt(log, proc)
                 time.sleep(1)
-                start = time.monotonic_ns()
+                if args.observer:
+                    # Observe the fitted view after startup. A window stream may
+                    # include an initial offscreen drawable before it is mapped.
+                    with (args.out/"pixel-changes.txt").open("wb") as changes:
+                        observer = subprocess.Popen([args.observer, str(proc.pid)], stdout=changes)
+                    time.sleep(.5)
                 result = dict(label=label, fit=fit, expected=len(commands)*repeats, sent=0,
                               first_seq=seq+1)
                 report["runs"].append(result)
-                for i in range(result["expected"]):
-                    cmd, params = commands[i % len(commands)]
-                    scheduled = i*NS//manifest["input_hz"]
-                    remaining = start+scheduled-time.monotonic_ns()
-                    if remaining > 0:
-                        time.sleep(remaining/NS)
-                    at = time.monotonic_ns()-start
-                    if not args.smoke and at >= repeats*manifest["duration_s"]*NS:
-                        break
-                    call(cmd, params)
-                    result["sent"] += 1
-                    dispatch.write(json.dumps(dict(run=label, index=i, scheduled_ns=scheduled,
-                        send_ns=at, reply_ns=time.monotonic_ns()-start, command=cmd, params=params))+"\n")
-                result["elapsed_ns"] = time.monotonic_ns()-start
-                dispatch.flush()
+                drive(commands, result, send, receive, dispatch,
+                      None if args.smoke else repeats*manifest["duration_s"]*NS)
+                if result["sent"] != result["expected"]:
+                    raise RuntimeError("incomplete trajectory due to "+result["shortfall"])
                 time.sleep(3 if args.smoke else 1)
                 if platform.system() == "Darwin":
                     result["capture_end_ns"] = time.monotonic_ns()
@@ -452,7 +515,7 @@ def main():
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
                 report["error"] = str(exc)
         with (args.out/"app.log").open("rb") as log:
-            events = list(events_from(log))
+            events = list(events_from(log, report))
         if args.observer and os.environ.get("CADIO_GLINT_MARKER") == "1":
             observed = set()
             for line in (args.out / "pixel-changes.txt").read_text().splitlines():
@@ -478,6 +541,11 @@ def main():
                 out.write(json.dumps(frame)+"\n")
         for run in report["runs"]:
             summarize(run, events, rows)
+            if run["label"] == "warmup" and (run["missing"] or any(
+                    e["ns"] >= run["host_start_ns"]+manifest["warmup_s"]*NS
+                    for e in events if "host_start_ns" in run and e["event"] == "input"
+                    and run["first_seq"] <= e["seq"] < run["first_seq"]+run["sent"])):
+                report["error"] = "warmup input missed deadline"
         report.update(encodes=len(rows), gpu_done=sum(r["gpu_done_ns"] is not None for r in rows),
                       paths=Counter(r["source"]["path"] for r in rows))
         if "error" in report:

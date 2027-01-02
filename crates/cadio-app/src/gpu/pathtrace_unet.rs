@@ -1022,7 +1022,9 @@ impl GpuUnetDenoiser {
         );
     }
 
-    /// Denoise HDR `accum` + `albedo` + `guide` into `denoise_out`, one command submission per tile.
+    /// Denoise a blocking offline capture, returning false on a GPU wait failure.
+    /// Limit outstanding work so the final readback need not drain an entire
+    /// high-resolution neural pass. Never wait on unrelated later submissions.
     pub fn encode_denoise(
         &self,
         width: u32,
@@ -1031,7 +1033,7 @@ impl GpuUnetDenoiser {
         albedo_view: &wgpu::TextureView,
         guide_view: &wgpu::TextureView,
         denoise_out_view: &wgpu::TextureView,
-    ) {
+    ) -> bool {
         let width = width.max(1);
         let height = height.max(1);
         let input_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1089,7 +1091,20 @@ impl GpuUnetDenoiser {
 
         let norm_scale = pu_norm_scale();
         let rcp_norm_scale = pu_rcp_norm_scale();
+        const WINDOW: usize = 4;
+        let mut submitted = std::collections::VecDeque::with_capacity(WINDOW);
         for tile in tile_grid(width, height) {
+            if submitted.len() == WINDOW {
+                let wait = wgpu::PollType::Wait {
+                    submission_index: submitted.pop_front(),
+                    timeout: Some(std::time::Duration::from_secs(
+                        if super::is_software_adapter() { 60 } else { 10 },
+                    )),
+                };
+                if self.device.poll(wait).is_err() {
+                    return false;
+                }
+            }
             let input_params = UnetInputParams {
                 tile_w: tile.w,
                 tile_h: tile.h,
@@ -1161,8 +1176,9 @@ impl GpuUnetDenoiser {
                 &output_bg,
                 [tile.w.div_ceil(8), tile.h.div_ceil(8), 1],
             );
-            self.queue.submit(Some(encoder.finish()));
+            submitted.push_back(self.queue.submit(Some(encoder.finish())));
         }
+        true
     }
 }
 
