@@ -528,7 +528,7 @@ pub(super) fn pcurve_reference(
             let mut controls = Vec::with_capacity(spline.control.len());
             for point in &spline.control {
                 let point = parameters::to_file(surface, *point, scale)?;
-                controls.push(format!("#{}", entities.point2(point)));
+                controls.push(entities.point2(point));
             }
             let closed = spline.point_at(0.0).distance(spline.point_at(1.0)) <= 1e-9;
             Ok(entities.spline_curve(
@@ -734,9 +734,9 @@ pub(super) fn emit_edge_curves(
                 context: &mut context2,
             },
         )?;
-        let reference = entities.add(
+        let reference = entities.add_fmt(
             "EDGE_CURVE",
-            format!("'',#{},#{},#{geometry},.T.", ends[0], ends[1]),
+            format_args!("'',#{},#{},#{geometry},.T.", ends[0], ends[1]),
         );
         edge_refs.insert(edge.id, reference);
     }
@@ -807,11 +807,12 @@ pub(super) fn edge_geometry(
         let before = pcurve_refs.len();
         for pcurve in pcurves {
             let curve2d = pcurve_reference(entities, definition, pcurve, write.scale)?;
-            let representation = entities.add(
+            let representation = entities.add_fmt(
                 "DEFINITIONAL_REPRESENTATION",
-                format!("'',(#{}),#{context}", curve2d),
+                format_args!("'',(#{}),#{context}", curve2d),
             );
-            pcurve_refs.push(entities.add("PCURVE", format!("'',#{surface},#{representation}")));
+            pcurve_refs
+                .push(entities.add_fmt("PCURVE", format_args!("'',#{surface},#{representation}")));
         }
         is_seam |= pcurve_refs.len() - before > 1;
     }
@@ -1096,15 +1097,32 @@ pub(super) fn surface_reference(
             major_radius,
             minor_radius,
         } => {
-            let placement = entities.placement(centre, axis, "TOROIDAL_SURFACE", scale)?;
-            entities.add(
-                "TOROIDAL_SURFACE",
-                format!(
-                    "'',#{placement},{},{}",
-                    real(major_radius * scale),
-                    real(minor_radius * scale)
-                ),
-            )
+            let is_degenerate = major_radius < minor_radius;
+            let entity_name = if is_degenerate {
+                "DEGENERATE_TOROIDAL_SURFACE"
+            } else {
+                "TOROIDAL_SURFACE"
+            };
+            let placement = entities.placement(centre, axis, entity_name, scale)?;
+            if is_degenerate {
+                entities.add(
+                    entity_name,
+                    format!(
+                        "'',#{placement},{},{},.T.",
+                        real(major_radius * scale),
+                        real(minor_radius * scale)
+                    ),
+                )
+            } else {
+                entities.add(
+                    entity_name,
+                    format!(
+                        "'',#{placement},{},{}",
+                        real(major_radius * scale),
+                        real(minor_radius * scale)
+                    ),
+                )
+            }
         }
         SurfaceDef::Revolution {
             axis_origin,
@@ -1169,89 +1187,7 @@ pub(super) fn surface_reference(
                 format!("'',#{base_ref},{},.F.", real(distance * scale)),
             )
         }
-        SurfaceDef::Nurbs(surface) => {
-            if surface.control.is_empty() || surface.control[0].is_empty() {
-                return Err(StepError::Unsupported(
-                    "B_SPLINE_SURFACE_WITH_KNOTS: the control net is empty".to_owned(),
-                ));
-            }
-            // ISO 10303-42 orders control_points_list and weights_data as [u][v] (v varying fastest).
-            let references = surface
-                .control
-                .iter()
-                .map(|row| {
-                    let refs = row
-                        .iter()
-                        .map(|point| format!("#{}", entities.point(*point, scale)))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("({refs})")
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let weights_nested = surface
-                .weights
-                .iter()
-                .map(|row| {
-                    let vals = row
-                        .iter()
-                        .map(|weight| real(*weight))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("({vals})")
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            let (knots_u, multiplicities_u) = compress(&surface.knots_u);
-            let (knots_v, multiplicities_v) = compress(&surface.knots_v);
-            let counts = |values: &[usize]| {
-                values
-                    .iter()
-                    .map(|count| count.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            let values = |values: &[f64]| {
-                values
-                    .iter()
-                    .map(|knot| real(*knot))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            if surface.is_polynomial() {
-                entities.add(
-                    "B_SPLINE_SURFACE_WITH_KNOTS",
-                    format!(
-                        "'',{},{},({}),.UNSPECIFIED.,.F.,.F.,.F.,({}),({}),({}),({}),.UNSPECIFIED.",
-                        surface.degree_u,
-                        surface.degree_v,
-                        references,
-                        counts(&multiplicities_u),
-                        counts(&multiplicities_v),
-                        values(&knots_u),
-                        values(&knots_v)
-                    ),
-                )
-            } else {
-                entities.add_complex(&format!(
-                    "(BOUNDED_SURFACE() \
-                     B_SPLINE_SURFACE({},{},({}),.UNSPECIFIED.,.F.,.F.,.F.) \
-                     B_SPLINE_SURFACE_WITH_KNOTS(({}),({}),({}),({}),.UNSPECIFIED.) \
-                     GEOMETRIC_REPRESENTATION_ITEM() \
-                     RATIONAL_B_SPLINE_SURFACE(({})) \
-                     REPRESENTATION_ITEM('') \
-                     SURFACE())",
-                    surface.degree_u,
-                    surface.degree_v,
-                    references,
-                    counts(&multiplicities_u),
-                    counts(&multiplicities_v),
-                    values(&knots_u),
-                    values(&knots_v),
-                    weights_nested
-                ))
-            }
-        }
+        SurfaceDef::Nurbs(surface) => entities.nurbs_surface(&surface, scale)?,
     };
     Ok(reference)
 }

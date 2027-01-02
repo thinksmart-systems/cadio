@@ -662,7 +662,7 @@ pub(super) fn generate_section_hatch_segments(
     body_cut_loops: &[BodyCutLoops],
     sec_origin: Point3,
     sec_normal: Vector3,
-    face_index: &FaceOccluderIndex<'_>,
+    face_index: &FaceOccluderIndex<'_, '_>,
     splitter_index: &SplitterIndex,
     basis: &CameraBasis,
     tol_2d: f64,

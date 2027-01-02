@@ -10,6 +10,7 @@ mod projection;
 mod region;
 use cadio_model::nurbs::NurbsSurface;
 use cadio_model::{Point3, Vector3};
+pub(crate) use projection::IsoVSlice;
 pub use projection::TrimProjection;
 pub(crate) use region::{
     PolarDisk, PolarRim, Region, collapsed, collapsed_side, is_full_collapsed_patch, polar_axis,
@@ -41,6 +42,48 @@ pub(crate) fn spans(knots: &[f64], low: f64, high: f64) -> Vec<(f64, f64)> {
         spans.push((start, high));
     }
     spans
+}
+
+/// Zero-allocation rational B-spline curve position and first derivative with respect to
+/// normalized parameter `u_norm ∈ [0, 1]`.
+pub(crate) fn evaluate_curve_d1(curve: &cadio_model::NurbsCurve, u_norm: f64) -> (Point3, Vector3) {
+    let n = curve.control.len();
+    if n == 0 || curve.weights.len() != n || curve.knots.len() != n + curve.degree + 1 {
+        return (Point3::default(), Vector3::ZERO);
+    }
+    let [low, high] = curve.domain();
+    let span_len = high - low;
+    let t = (low + span_len * u_norm).clamp(low, high);
+    let span = find_span(&curve.knots, curve.degree, n, t);
+    let (values, derivatives) = basis_with_derivatives(&curve.knots, curve.degree, span, t);
+    let mut pt = [0.0; 4];
+    let mut d1 = [0.0; 4];
+    for (local, (&b, &db)) in values
+        .as_slice()
+        .iter()
+        .zip(derivatives.as_slice().iter())
+        .enumerate()
+    {
+        let idx = span - curve.degree + local;
+        let w = curve.weights[idx];
+        let c = curve.control[idx];
+        let h = [c.x * w, c.y * w, c.z * w, w];
+        for axis in 0..4 {
+            pt[axis] += h[axis] * b;
+            d1[axis] += h[axis] * db;
+        }
+    }
+    let w = pt[3];
+    if w == 0.0 || !w.is_finite() {
+        return (Point3::default(), Vector3::ZERO);
+    }
+    let place = Point3::new(pt[0] / w, pt[1] / w, pt[2] / w);
+    let deriv = Vector3::new(
+        (d1[0] - place.x * d1[3]) / w,
+        (d1[1] - place.y * d1[3]) / w,
+        (d1[2] - place.z * d1[3]) / w,
+    ) * span_len;
+    (place, deriv)
 }
 
 /// Position-only evaluation at `(u, v)`, skipping derivative basis computation for coarse

@@ -186,11 +186,8 @@ fn sample(surface: &SurfaceDef, u: f64, v: f64) -> SurfaceSample {
             direction,
         } => {
             let along = unit(*direction);
-            frame(
-                generator.point_at(u) + along * v,
-                generator_tangent(generator, u),
-                along,
-            )
+            let (pt, tangent) = generator_point_and_tangent(generator, u);
+            frame(pt + along * v, tangent, along)
         }
         // `u` is the angle round `axis` and `v` the angle round the tube, so `v = 0` is the
         // outermost equator: the tube's centre circle is at `major_radius` and the tube is
@@ -222,8 +219,8 @@ fn sample(surface: &SurfaceDef, u: f64, v: f64) -> SurfaceSample {
             generator,
         } => {
             let axis = unit(*axis_dir);
-            let offset = generator.point_at(v) - *axis_origin;
-            let (tangent, _) = generator_derivatives(generator, v);
+            let (pt, tangent) = generator_point_and_tangent(generator, v);
+            let offset = pt - *axis_origin;
             let turned = rodrigues(offset, axis, u);
             frame(
                 *axis_origin + turned,
@@ -422,6 +419,15 @@ fn rodrigues(offset: Vector3, axis: Vector3, angle: f64) -> Vector3 {
 ///
 /// Exact for every curve the model states: a line, an arc and an ellipse in closed form, and a
 /// rational spline through the same homogeneous de Boor the curve's own point uses. Only a
+/// Fast single-pass position and first derivative of a generator curve with respect to its
+/// normalized parameter `v ∈ [0, 1]`, avoiding heap allocations and unused 2nd-derivative work.
+pub(crate) fn generator_point_and_tangent(generator: &CurveDef, v: f64) -> (Point3, Vector3) {
+    match generator {
+        CurveDef::Nurbs(spline) => crate::nurbs::evaluate_curve_d1(spline, v),
+        _ => (generator.point_at(v), generator_derivatives(generator, v).0),
+    }
+}
+
 /// `CylinderSeam` — a solved quartic with no stated derivative — is read by a difference, and it
 /// says so where it is read.
 pub(crate) fn generator_derivatives(generator: &CurveDef, v: f64) -> (Vector3, Vector3) {
@@ -495,18 +501,6 @@ fn difference_derivatives(generator: &CurveDef, v: f64) -> (Vector3, Vector3) {
         (at(v + STEP) - at(v - STEP)) * (1.0 / (2.0 * STEP)),
         (at(v + STEP) - at(v) * 2.0 + at(v - STEP)) * (1.0 / (STEP * STEP)),
     )
-}
-
-/// The generator's tangent by a central difference: a curve states its point, not its derivative.
-fn generator_tangent(generator: &CurveDef, u: f64) -> Vector3 {
-    const STEP: f64 = 1e-6;
-    let low = (u - STEP).clamp(0.0, 1.0);
-    let high = (u + STEP).clamp(0.0, 1.0);
-    let span = high - low;
-    if span <= 0.0 {
-        return Vector3::ZERO;
-    }
-    (generator.point_at(high) - generator.point_at(low)) * (1.0 / span)
 }
 
 fn curvature_at(surface: &SurfaceDef, u: f64, v: f64) -> SurfaceCurvature {

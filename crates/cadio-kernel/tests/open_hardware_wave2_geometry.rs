@@ -1,0 +1,667 @@
+//! Synthetic kernel regression tests for the geometric and hot-path invariants hardened during
+//! the 100-case open-hardware STEP expansion (`H55`–`H100`).
+//!
+//! Covers:
+//! 1. Exact Green's-theorem `SurfaceDef::Revolution` volume integrals (off-origin partial turn
+//!    with parabolic NURBS generator, verified against analytic closed form) + 4-view HLR.
+//! 2. Lemon-torus (`major_radius <= 0, major_radius + minor_radius > 0`) polar-cap volume
+//!    integration for off-origin half-domes (`(-periodic_c_dot_rho_du) * j1` pole-closure term).
+//! 3. `BREP_WITH_VOIDS` outer-shell blend clearance certifying cavities containing partial
+//!    circular arcs via exact trigonometric arc AABBs (`curve_conservative_bounds`).
+//! 4. Analytic `classify_point` ray parity (`Plane`/`Cylinder`) and `validate::distance_to_curve`
+//!    coarse-to-fine accuracy on NURBS curves.
+//! 5. Strict 2-manifold flat-`Vec` `tessellate::is_closed` checks (watertight, open, 4-use pinch).
+
+#![allow(clippy::expect_used, reason = "kernel regression test assertions")]
+
+use std::f64::consts::PI;
+
+use cadio_kernel::blend::fillet_edges;
+use cadio_kernel::capability::Limit;
+use cadio_kernel::classify::{PointLocation, classify_point};
+use cadio_kernel::extrude::{extrude, extrude_on};
+use cadio_kernel::hlr::orthographic_sheet;
+use cadio_kernel::mass;
+use cadio_kernel::pcurve;
+use cadio_kernel::tessellate::{Triangle, is_closed, tessellate};
+use cadio_kernel::validate::{distance_to_curve, validate};
+use cadio_model::{
+    Body, BodyKind, Coedge, CurveDef, CurveRef, Edge, EntityId, Face, Loop, NurbsCurve, Plane,
+    Point2, Point3, Profile, Segment, Sense, Shell, SolidBoundary, SurfaceDef, SurfaceRef,
+    Tolerance, Turn, Vector3, Vertex,
+};
+
+fn id(v: u64) -> EntityId {
+    EntityId::new(v)
+}
+
+fn vertex(v: u64, point: Point3) -> Vertex {
+    Vertex {
+        id: id(v),
+        point,
+        tolerance: Tolerance::default(),
+    }
+}
+
+fn edge(v: u64, curve: usize, endpoints: [u64; 2]) -> Edge {
+    Edge {
+        id: id(v),
+        curve: CurveRef(curve),
+        vertices: [id(endpoints[0]), id(endpoints[1])],
+        tolerance: Tolerance::default(),
+    }
+}
+
+/// Build an exact `CurveDef::Circle` arc passing from `start_pt` to `end_pt` with signed sweep
+/// `span` around `centre` and `normal`, using `CurveDef::basis(normal)` for the exact start angle.
+fn circle_arc(centre: Point3, normal: Vector3, start_pt: Point3, span: f64) -> CurveDef {
+    let n = normal.normalized().expect("unit normal");
+    let (e1, e2) = CurveDef::basis(n);
+    let rel = start_pt - centre;
+    let radius = rel.length();
+    let start = rel.dot(e2).atan2(rel.dot(e1));
+    CurveDef::Circle {
+        centre,
+        normal: n,
+        radius,
+        start,
+        span,
+    }
+}
+
+/// Build an off-origin partial-turn (`sweep_angle` in `(0, PI]`) solid bounded on the outside by a
+/// `SurfaceDef::Revolution` with a parabolic NURBS generator `r(t) = 4 + 2t - t^2, z(t) = 6t`,
+/// inside by a cylinder `r = 2`, capped by bottom/top annular planes and two meridian end planes.
+fn make_parabolic_revolution_sector(axis_origin: Point3, sweep_angle: f64) -> Body {
+    let r_in = 2.0;
+    let r0 = 4.0;
+    let r1 = 5.0;
+    let h = 6.0;
+    let z_dir = Vector3::new(0.0, 0.0, 1.0);
+    let (e1, e2) = CurveDef::basis(z_dir);
+    let (s, c) = sweep_angle.sin_cos();
+
+    let pt = |r: f64, cos_a: f64, sin_a: f64, z: f64| {
+        axis_origin + (e1 * cos_a + e2 * sin_a) * r + z_dir * z
+    };
+    let gen_at = |cos_a: f64, sin_a: f64| {
+        CurveDef::Nurbs(
+            NurbsCurve::new(
+                2,
+                vec![
+                    pt(4.0, cos_a, sin_a, 0.0),
+                    pt(5.0, cos_a, sin_a, 3.0),
+                    pt(5.0, cos_a, sin_a, 6.0),
+                ],
+                vec![1.0, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .expect("valid parabolic generator"),
+        )
+    };
+    let generator_0 = gen_at(1.0, 0.0);
+    let generator_1 = gen_at(c, s);
+
+    let v1 = pt(r_in, 1.0, 0.0, 0.0);
+    let v2 = pt(r0, 1.0, 0.0, 0.0);
+    let v3 = pt(r1, 1.0, 0.0, h);
+    let v4 = pt(r_in, 1.0, 0.0, h);
+    let v5 = pt(r_in, c, s, 0.0);
+    let v6 = pt(r0, c, s, 0.0);
+    let v7 = pt(r1, c, s, h);
+    let v8 = pt(r_in, c, s, h);
+    let vertices = vec![
+        vertex(1, v1),
+        vertex(2, v2),
+        vertex(3, v3),
+        vertex(4, v4),
+        vertex(5, v5),
+        vertex(6, v6),
+        vertex(7, v7),
+        vertex(8, v8),
+    ];
+
+    let curves = vec![
+        CurveDef::line(v1, v2),
+        generator_0.clone(),
+        CurveDef::line(v3, v4),
+        CurveDef::line(v4, v1),
+        CurveDef::line(v5, v6),
+        generator_1,
+        CurveDef::line(v7, v8),
+        CurveDef::line(v8, v5),
+        circle_arc(axis_origin, z_dir, v1, sweep_angle),
+        circle_arc(axis_origin, z_dir, v2, sweep_angle),
+        circle_arc(axis_origin + z_dir * h, z_dir, v3, sweep_angle),
+        circle_arc(axis_origin + z_dir * h, z_dir, v4, sweep_angle),
+    ];
+    let edges = vec![
+        edge(10, 0, [1, 2]),
+        edge(11, 1, [2, 3]),
+        edge(12, 2, [3, 4]),
+        edge(13, 3, [4, 1]),
+        edge(14, 4, [5, 6]),
+        edge(15, 5, [6, 7]),
+        edge(16, 6, [7, 8]),
+        edge(17, 7, [8, 5]),
+        edge(18, 8, [1, 5]),
+        edge(19, 9, [2, 6]),
+        edge(20, 10, [3, 7]),
+        edge(21, 11, [4, 8]),
+    ];
+    let start_meridian_n = e2 * -1.0;
+    let end_meridian_n = e1 * -s + e2 * c;
+    let surfaces = vec![
+        SurfaceDef::Revolution {
+            axis_origin,
+            axis_dir: z_dir,
+            generator: Box::new(generator_0),
+        },
+        SurfaceDef::Cylinder {
+            origin: axis_origin,
+            axis: z_dir,
+            radius: r_in,
+        },
+        SurfaceDef::Plane {
+            origin: axis_origin,
+            normal: z_dir * -1.0,
+        },
+        SurfaceDef::Plane {
+            origin: axis_origin + z_dir * h,
+            normal: z_dir,
+        },
+        SurfaceDef::Plane {
+            origin: axis_origin,
+            normal: start_meridian_n,
+        },
+        SurfaceDef::Plane {
+            origin: axis_origin,
+            normal: end_meridian_n,
+        },
+    ];
+    let co = |e, sense| Coedge {
+        edge: id(e),
+        sense,
+        pcurve: None,
+    };
+    let face = |fid, surf, sense, coedges| Face {
+        id: id(fid),
+        surface: SurfaceRef(surf),
+        sense,
+        domain: None,
+        loops: vec![Loop {
+            internal: false,
+            split: None,
+            coedges,
+        }],
+        tolerance: Tolerance::default(),
+    };
+    let faces = vec![
+        // Outer revolution: outward normal points away from axis (`du x dv` = `e_theta x (dr*e_r + dz*e_z)` = `+dz*e_r - dr*e_z`, outward!).
+        face(
+            30,
+            0,
+            Sense::Forward,
+            vec![
+                co(19, Sense::Forward),
+                co(15, Sense::Forward),
+                co(20, Sense::Reversed),
+                co(11, Sense::Reversed),
+            ],
+        ),
+        face(
+            31,
+            1,
+            Sense::Reversed,
+            vec![
+                co(13, Sense::Reversed),
+                co(21, Sense::Forward),
+                co(17, Sense::Forward),
+                co(18, Sense::Reversed),
+            ],
+        ),
+        face(
+            32,
+            2,
+            Sense::Forward,
+            vec![
+                co(18, Sense::Forward),
+                co(14, Sense::Forward),
+                co(19, Sense::Reversed),
+                co(10, Sense::Reversed),
+            ],
+        ),
+        face(
+            33,
+            3,
+            Sense::Forward,
+            vec![
+                co(12, Sense::Reversed),
+                co(20, Sense::Forward),
+                co(16, Sense::Forward),
+                co(21, Sense::Reversed),
+            ],
+        ),
+        face(
+            34,
+            4,
+            Sense::Forward,
+            vec![
+                co(10, Sense::Forward),
+                co(11, Sense::Forward),
+                co(12, Sense::Forward),
+                co(13, Sense::Forward),
+            ],
+        ),
+        face(
+            35,
+            5,
+            Sense::Forward,
+            vec![
+                co(17, Sense::Reversed),
+                co(16, Sense::Reversed),
+                co(15, Sense::Reversed),
+                co(14, Sense::Reversed),
+            ],
+        ),
+    ];
+    let mut body = Body {
+        kind: BodyKind::Solid,
+        id: id(200),
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: Tolerance::default(),
+    };
+    pcurve::fill_pcurves(&mut body);
+    body
+}
+
+#[test]
+fn revolution_surface_mass_matches_analytic_closed_form_off_origin() {
+    // Full-turn volume: PI * ∫_0^1 (4 + 2t - t^2)^2 * 6 dt - PI * 2^2 * 6 = (656/5 - 24) * PI.
+    let v_full = (656.0 / 5.0 - 24.0) * PI;
+    let sweep = 2.0 * PI / 3.0;
+    let expected = v_full / 3.0;
+
+    let at_origin = make_parabolic_revolution_sector(Point3::new(0.0, 0.0, 0.0), sweep);
+    let shifted = make_parabolic_revolution_sector(Point3::new(15.0, -20.0, 7.0), sweep);
+    validate(&at_origin).expect("origin revolution sector validates");
+    validate(&shifted).expect("shifted revolution sector validates");
+
+    let v0 = mass::try_volume(&at_origin).expect("origin revolution volume");
+    let v1 = mass::try_volume(&shifted).expect("shifted revolution volume");
+    assert!(
+        (v0 - expected).abs() / expected <= 1e-6,
+        "origin revolution volume {v0} vs exact {expected}"
+    );
+    assert!(
+        (v1 - v0).abs() / v0 <= 1e-10,
+        "revolution volume must be translation invariant: origin={v0} vs shifted={v1}"
+    );
+
+    let sheet = orthographic_sheet(&[("rev", &shifted)], Tolerance::default());
+    assert!(!sheet.front.is_empty() && !sheet.top.is_empty() && !sheet.right.is_empty());
+}
+
+/// Build a closed half-dome lemon-torus solid (`R < 0, R + r > 0`) cut by its equatorial plane
+/// and a meridian plane, shifted to an arbitrary off-origin `centre`. Exercises the
+/// `(-periodic_c_dot_rho_du) * j1` pole-closure term.
+fn make_lemon_torus_half_dome(centre: Point3, major: f64, minor: f64) -> Body {
+    assert!(major <= 0.0 && major + minor > 0.0);
+    let r_eq = major + minor;
+    let pole_z = (minor * minor - major * major).sqrt();
+    let pole_angle = (-major / minor).acos();
+
+    let z_dir = Vector3::new(0.0, 0.0, 1.0);
+    let (e1, e2) = CurveDef::basis(z_dir);
+
+    let v_pos = centre + e1 * r_eq;
+    let v_neg = centre + e1 * -r_eq;
+    let v_pole = centre + z_dir * pole_z;
+
+    let vertices = vec![vertex(1, v_pos), vertex(2, v_neg), vertex(3, v_pole)];
+    // Meridian plane normal = -e2: +e1 -> +z is a +CCW rotation around -e2!
+    let meridian_n = e2 * -1.0;
+    let curves = vec![
+        // 0: equator semicircle in +e2 half-plane from v_pos to v_neg (+PI around +z)
+        circle_arc(centre, z_dir, v_pos, PI),
+        // 1: meridian diameter line from v_neg to v_pos
+        CurveDef::line(v_neg, v_pos),
+        // 2: +e1 meridian arc from v_pos up to v_pole (centre at centre + e1 * major, +pole_angle around -e2)
+        circle_arc(centre + e1 * major, meridian_n, v_pos, pole_angle),
+        // 3: -e1 meridian arc from v_pole down to v_neg (centre at centre - e1 * major, +pole_angle around -e2)
+        circle_arc(centre + e1 * -major, meridian_n, v_pole, pole_angle),
+    ];
+    let edges = vec![
+        edge(10, 0, [1, 2]),
+        edge(11, 1, [2, 1]),
+        edge(12, 2, [1, 3]),
+        edge(13, 3, [3, 2]),
+    ];
+    let surfaces = vec![
+        SurfaceDef::torus(centre, z_dir, major, minor),
+        SurfaceDef::Plane {
+            origin: centre,
+            normal: z_dir * -1.0,
+        },
+        SurfaceDef::Plane {
+            origin: centre,
+            normal: meridian_n,
+        },
+    ];
+    let co = |e, sense| Coedge {
+        edge: id(e),
+        sense,
+        pcurve: None,
+    };
+    let faces = vec![
+        Face {
+            id: id(20),
+            surface: SurfaceRef(0),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![
+                    co(10, Sense::Forward),
+                    co(13, Sense::Reversed),
+                    co(12, Sense::Reversed),
+                ],
+            }],
+            tolerance: Tolerance::default(),
+        },
+        Face {
+            id: id(21),
+            surface: SurfaceRef(1),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![co(10, Sense::Reversed), co(11, Sense::Reversed)],
+            }],
+            tolerance: Tolerance::default(),
+        },
+        Face {
+            id: id(22),
+            surface: SurfaceRef(2),
+            sense: Sense::Forward,
+            domain: None,
+            loops: vec![Loop {
+                internal: false,
+                split: None,
+                coedges: vec![
+                    co(11, Sense::Forward),
+                    co(12, Sense::Forward),
+                    co(13, Sense::Forward),
+                ],
+            }],
+            tolerance: Tolerance::default(),
+        },
+    ];
+    let mut body = Body {
+        kind: BodyKind::Solid,
+        id: id(100),
+        sweep: None,
+        shells: vec![Shell::new(faces)],
+        edges,
+        vertices,
+        surfaces,
+        curves,
+        tolerance: Tolerance::default(),
+    };
+    pcurve::fill_pcurves(&mut body);
+    body
+}
+
+#[test]
+fn lemon_torus_half_dome_volume_is_translation_invariant() {
+    let (major, minor): (f64, f64) = (-5.0, 25.0);
+    let v_pole = (-major / minor).acos();
+    let n = 4096usize;
+    let dv = v_pole / n as f64;
+    let mut exact = 0.0;
+    for i in 0..n {
+        let v = (i as f64 + 0.5) * dv;
+        let rad = major + minor * v.cos();
+        exact += 0.5 * PI * rad * rad * (minor * v.cos()) * dv;
+    }
+
+    let at_origin = make_lemon_torus_half_dome(Point3::new(0.0, 0.0, 0.0), major, minor);
+    let shifted = make_lemon_torus_half_dome(Point3::new(37.5, -23.1, 41.2), major, minor);
+    validate(&at_origin).expect("origin lemon half-dome validates");
+    validate(&shifted).expect("shifted lemon half-dome validates");
+
+    let v0 = mass::try_volume(&at_origin).expect("origin lemon half-dome volume");
+    let v1 = mass::try_volume(&shifted).expect("shifted lemon half-dome volume");
+    assert!(
+        (v0 - exact).abs() / exact <= 1e-5,
+        "origin lemon volume {v0} vs exact {exact}"
+    );
+    assert!(
+        (v1 - v0).abs() / v0 <= 1e-10,
+        "lemon half-dome volume must be translation invariant: origin={v0} vs shifted={v1}"
+    );
+}
+
+#[test]
+fn brep_with_voids_outer_fillet_clears_partial_arc_cavity() {
+    let tol = Tolerance::default();
+    // 40x40x40 outer box spanning z in [-20, +20].
+    let outer = extrude(
+        &Profile::rectangle(40.0, 40.0),
+        Limit::offset(20.0),
+        Limit::offset(20.0),
+        tol,
+    )
+    .expect("outer box");
+
+    // Thin cavity prism in z in [-3, +3] whose front face is a large-radius partial arc
+    // (radius 50 mm, centre at y = -49.84 — full circle would overlap the outer walls, while the
+    // exact trigonometric arc AABB sits strictly inside [-4, 4] x [-2, 0.2] x [-3, +3]).
+    let r = 50.0_f64;
+    let half_chord = 4.0_f64;
+    let cy = -(r * r - half_chord * half_chord).sqrt();
+    let cavity_profile = Profile::from_segments(vec![
+        Segment::Arc {
+            centre: Point2::new(0.0, cy),
+            radius: r,
+            from: Point2::new(half_chord, 0.0),
+            to: Point2::new(-half_chord, 0.0),
+            turn: Turn::Ccw,
+        },
+        Segment::Line {
+            from: Point2::new(-half_chord, 0.0),
+            to: Point2::new(-half_chord, -2.0),
+        },
+        Segment::Line {
+            from: Point2::new(-half_chord, -2.0),
+            to: Point2::new(half_chord, -2.0),
+        },
+        Segment::Line {
+            from: Point2::new(half_chord, -2.0),
+            to: Point2::new(half_chord, 0.0),
+        },
+    ]);
+    let cavity_plane = Plane::xy();
+    let cavity = extrude_on(
+        &cavity_profile,
+        cavity_plane,
+        Limit::offset(3.0),
+        Limit::offset(3.0),
+        tol,
+    )
+    .expect("cavity prism");
+
+    let mut combined = outer.clone();
+    let outer_id = id(1);
+    combined.shells[0].boundary = Some(SolidBoundary::Outer(outer_id));
+    let id_off = 1000u64;
+    let s_off = combined.surfaces.len();
+    let c_off = combined.curves.len();
+    combined.surfaces.extend(cavity.surfaces.iter().cloned());
+    combined.curves.extend(cavity.curves.iter().cloned());
+    for v in &cavity.vertices {
+        combined.vertices.push(Vertex {
+            id: id(v.id.value() + id_off),
+            point: v.point,
+            tolerance: v.tolerance,
+        });
+    }
+    for e in &cavity.edges {
+        combined.edges.push(Edge {
+            id: id(e.id.value() + id_off),
+            curve: CurveRef(e.curve.0 + c_off),
+            vertices: [
+                id(e.vertices[0].value() + id_off),
+                id(e.vertices[1].value() + id_off),
+            ],
+            tolerance: e.tolerance,
+        });
+    }
+    let void_faces = cavity.shells[0]
+        .faces
+        .iter()
+        .map(|f| Face {
+            id: id(f.id.value() + id_off),
+            surface: SurfaceRef(f.surface.0 + s_off),
+            sense: f.sense.flipped(),
+            domain: f.domain,
+            loops: f
+                .loops
+                .iter()
+                .map(|l| Loop {
+                    internal: l.internal,
+                    split: l.split,
+                    coedges: l
+                        .coedges
+                        .iter()
+                        .rev()
+                        .map(|c| Coedge {
+                            edge: id(c.edge.value() + id_off),
+                            sense: c.sense.flipped(),
+                            pcurve: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            tolerance: f.tolerance,
+        })
+        .collect();
+    combined.shells.push(Shell {
+        faces: void_faces,
+        boundary: Some(SolidBoundary::Void(outer_id)),
+    });
+    pcurve::fill_pcurves(&mut combined);
+    validate(&combined).expect("BREP_WITH_VOIDS body validates");
+
+    // Pick a bottom outer edge at z = -20 (strictly separated from cavity z in [-3, +3]).
+    let bottom_edge = combined
+        .edges
+        .iter()
+        .find(|e| {
+            e.id.value() < id_off
+                && combined
+                    .vertex(e.vertices[0])
+                    .is_some_and(|v| (v.point.z + 20.0).abs() < 1e-6)
+                && combined
+                    .vertex(e.vertices[1])
+                    .is_some_and(|v| (v.point.z + 20.0).abs() < 1e-6)
+        })
+        .expect("bottom outer edge")
+        .id;
+    let filleted = fillet_edges(&combined, &[bottom_edge], 1.0, tol)
+        .expect("outer fillet clears partial-arc cavity")
+        .body;
+    validate(&filleted).expect("filleted BREP_WITH_VOIDS validates");
+    let orig_vol = mass::try_volume(&combined).expect("orig void volume");
+    let new_vol = mass::try_volume(&filleted).expect("filleted void volume");
+    let expected_removed = 40.0 * (1.0 - PI / 4.0);
+    assert!(
+        ((orig_vol - new_vol) - expected_removed).abs() <= 1e-3,
+        "expected removed fillet volume {expected_removed}, got {}",
+        orig_vol - new_vol
+    );
+}
+
+#[test]
+fn analytic_classifier_distance_to_curve_and_manifold_is_closed() {
+    let tol = Tolerance::default();
+    let cyl = extrude(
+        &Profile::circle(10.0),
+        Limit::offset(10.0),
+        Limit::offset(10.0),
+        tol,
+    )
+    .expect("cylinder");
+    assert!(matches!(
+        classify_point(&cyl, Point3::new(0.0, 0.0, 0.0), tol).expect("inside"),
+        PointLocation::Inside
+    ));
+    assert!(matches!(
+        classify_point(&cyl, Point3::new(15.0, 0.0, 0.0), tol).expect("outside"),
+        PointLocation::Outside
+    ));
+    assert!(matches!(
+        classify_point(&cyl, Point3::new(10.0, 0.0, 0.0), tol).expect("boundary"),
+        PointLocation::OnBoundary { .. }
+    ));
+
+    let spline = CurveDef::Nurbs(
+        NurbsCurve::new(
+            2,
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(5.0, 10.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+            ],
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+        .expect("valid Bezier"),
+    );
+    assert!(distance_to_curve(&spline, Point3::new(0.0, 0.0, 0.0)) <= 1e-12);
+    assert!((distance_to_curve(&spline, Point3::new(5.0, 8.0, 0.0)) - 3.0).abs() <= 1e-9);
+    // A point sitting directly on a coarse secant chord of the Bezier must report the true
+    // non-zero distance to the curve, never a false zero chord distance.
+    let chord_mid = Point3::new(
+        0.5 * (spline.point_at(0.25).x + spline.point_at(0.75).x),
+        0.5 * (spline.point_at(0.25).y + spline.point_at(0.75).y),
+        0.0,
+    );
+    assert!(
+        distance_to_curve(&spline, chord_mid) > 0.5,
+        "chord midpoint must not report zero curve distance"
+    );
+
+    let box_body = extrude(
+        &Profile::rectangle(10.0, 10.0),
+        Limit::offset(5.0),
+        Limit::offset(5.0),
+        tol,
+    )
+    .expect("box");
+    let tris = tessellate(&box_body, tol).expect("tessellate box");
+    assert!(is_closed(&tris), "watertight box must be closed");
+    assert!(
+        !is_closed(&tris[1..]),
+        "missing triangle must not be closed"
+    );
+    let mut doubled = tris.clone();
+    for t in &tris {
+        doubled.push(Triangle {
+            a: t.a + Vector3::new(10.0, 0.0, 0.0),
+            b: t.b + Vector3::new(10.0, 0.0, 0.0),
+            c: t.c + Vector3::new(10.0, 0.0, 0.0),
+        });
+    }
+    assert!(
+        !is_closed(&doubled),
+        "4-use shared edge between touching solids must be rejected by strict 2-manifold is_closed"
+    );
+}

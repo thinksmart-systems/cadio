@@ -160,10 +160,23 @@ pub(super) fn spindle_stays_on_outer_lobe(
     }
     let margin = (minor_radius * 1e-7).max(1e-9);
     let tau = std::f64::consts::TAU;
+    let is_lemon = major_radius <= 0.0 && major_radius + minor_radius > margin;
+    let outer_lobe_tol = if is_lemon {
+        (body.tolerance.linear() * 100.0)
+            .max(face.tolerance.linear() * 4.0)
+            .max(1e-3)
+            .min(minor_radius * 1e-2)
+    } else {
+        (body.tolerance.linear() * 10.0)
+            .max(face.tolerance.linear() * 2.0)
+            .max(1e-5)
+            .min(minor_radius * 1e-3)
+    };
+    let min_allowed = if is_lemon { -outer_lobe_tol } else { margin };
     if let Some(d) = face.domain
         && d.v1 > d.v0
         && d.v1 - d.v0 < tau - 1e-6
-        && min_outer_radius_on_interval(major_radius, minor_radius, d.v0, d.v1) <= margin
+        && min_outer_radius_on_interval(major_radius, minor_radius, d.v0, d.v1) <= min_allowed
     {
         return false;
     }
@@ -177,7 +190,7 @@ pub(super) fn spindle_stays_on_outer_lobe(
     if torus_is_box_patch(body, face, domain) {
         return domain.v1 > domain.v0
             && min_outer_radius_on_interval(major_radius, minor_radius, domain.v0, domain.v1)
-                > margin;
+                > min_allowed;
     }
 
     let unwrap = |raw: f64, prev: Option<f64>| -> f64 {
@@ -186,13 +199,16 @@ pub(super) fn spindle_stays_on_outer_lobe(
         };
         raw - ((raw - p) / tau).round() * tau
     };
-    // On the inner lobe (`R + r cos(v) = -δ < 0`), `radius = δ` and
+    // On a spindle torus (`0 < R < r`), the inner lobe has `radius = δ` with
     // `r - hypot(radius - R, h) >= 2 R δ / r`. Requiring `radius > outer_lobe_tol * r / (2 R)`
     // leaves zero gap near the cusp where an inner-lobe sample could masquerade as outer-lobe.
-    let outer_lobe_tol = (body.tolerance.linear() * 10.0)
-        .max(1e-5)
-        .min(minor_radius * 1e-3);
-    let min_radius = (outer_lobe_tol * minor_radius / (2.0 * major_radius)).max(margin);
+    // On a lemon torus (`-r < R <= 0`), the outer lobe touches the axis cleanly at its apex poles
+    // without an inner self-intersecting lobe, so `radius == 0` at a pole is regular.
+    let min_radius = if is_lemon {
+        -1.0
+    } else {
+        (outer_lobe_tol * minor_radius / (2.0 * major_radius)).max(margin)
+    };
     let chart_anchor = face
         .domain
         .filter(|d| d.v1 > d.v0 && d.v1 - d.v0 < tau)
@@ -271,7 +287,7 @@ pub(super) fn spindle_stays_on_outer_lobe(
         }
         if !v_min.is_finite()
             || !v_max.is_finite()
-            || min_outer_radius_on_interval(major_radius, minor_radius, v_min, v_max) <= margin
+            || min_outer_radius_on_interval(major_radius, minor_radius, v_min, v_max) <= min_allowed
         {
             return false;
         }
@@ -279,7 +295,8 @@ pub(super) fn spindle_stays_on_outer_lobe(
     saw_sample
         && face_v_min.is_finite()
         && face_v_max.is_finite()
-        && min_outer_radius_on_interval(major_radius, minor_radius, face_v_min, face_v_max) > margin
+        && min_outer_radius_on_interval(major_radius, minor_radius, face_v_min, face_v_max)
+            > min_allowed
 }
 
 /// Sixteen-point Gauss-Legendre nodes and weights on `[-1, 1]`.
@@ -424,9 +441,13 @@ fn torus_trimmed_integrals(
 
     let (mut total_area, mut total_vol) = (0.0, 0.0);
     let (mut periodic_uv_area, mut periodic_area, mut periodic_vol) = (0.0, 0.0, 0.0);
+    let mut periodic_du_sum = 0.0;
+    let mut periodic_c_dot_rho_du = 0.0;
+    let mut pole_v_hint: Option<f64> = None;
 
     for loop_ in &face.loops {
         let mut loop_du = 0.0;
+        let mut loop_c_dot_rho_du = 0.0;
         let mut uv_area = 0.0;
         let mut area_loop = 0.0;
         let mut vol_loop = 0.0;
@@ -459,6 +480,7 @@ fn torus_trimmed_integrals(
                 + (major_radius * major_radius + minor_radius * minor_radius) * sin_v
                 + 0.5 * major_radius * minor_radius * (v + 0.5 * sin_2v);
             let c_dot_rho = c_vec.dot(radial);
+            loop_c_dot_rho_du += c_dot_rho * w;
             let g_vol = -(minor_radius / 3.0) * (c_dot_rho * j1 + c_a * j2 + j3);
             vol_loop += g_vol * w;
         };
@@ -510,6 +532,10 @@ fn torus_trimmed_integrals(
                 let height = offset.dot(unit_axis);
                 let across = offset - unit_axis * height;
                 let radius = across.length();
+                if radius <= 1e-12 {
+                    pole_v_hint = Some(height.atan2(-major_radius));
+                    return Some(());
+                }
                 let radial = across.normalized()?;
                 let w = unit_axis.cross(radial).dot(step) / radius;
                 accumulate(radial, height.atan2(radius - major_radius), w);
@@ -521,6 +547,8 @@ fn torus_trimmed_integrals(
         }
 
         if !loop_.internal && loop_du.abs() > 1e-6 {
+            periodic_du_sum += loop_du;
+            periodic_c_dot_rho_du += loop_c_dot_rho_du;
             periodic_uv_area += uv_area;
             periodic_area += area_loop;
             periodic_vol += vol_loop;
@@ -533,6 +561,45 @@ fn torus_trimmed_integrals(
             total_area += orient * area_loop;
             total_vol += orient * vol_loop;
         }
+    }
+
+    // A lemon/spindle polar cap bounded by a single periodic latitude loop (`|periodic_du_sum| ≈ TAU`)
+    // closes at its apex pole `v_pole` where `R + r cos(v_pole) == 0`; include that pole boundary's
+    // constant-v antiderivative term so Green's theorem integrates `[v_rim, v_pole]` exactly.
+    if major_radius <= 0.0 && major_radius + minor_radius > 0.0 && periodic_du_sum.abs() > 1e-3 {
+        let pole_abs = (-major_radius / minor_radius).clamp(-1.0, 1.0).acos();
+        let pole_sign = pole_v_hint
+            .map(|v| if v < 0.0 { -1.0 } else { 1.0 })
+            .unwrap_or_else(|| {
+                let mut sum_h = 0.0;
+                for c in face.loops.iter().flat_map(|l| &l.coedges) {
+                    if let Some(e) = body.edge(c.edge) {
+                        for vid in e.vertices {
+                            if let Some(v) = body.vertex(vid) {
+                                sum_h += (v.point - centre).dot(unit_axis);
+                            }
+                        }
+                    }
+                }
+                if sum_h < 0.0 { -1.0 } else { 1.0 }
+            });
+        let v_pole = pole_sign * pole_abs;
+        let w = -periodic_du_sum;
+        let (sin_v, cos_v) = v_pole.sin_cos();
+        let sin_2v = (2.0 * v_pole).sin();
+        let cos_2v = (2.0 * v_pole).cos();
+        periodic_uv_area += -v_pole * w;
+        periodic_area += -minor_radius.abs() * (major_radius * v_pole + minor_radius * sin_v) * w;
+        let j1 = major_radius * sin_v + 0.5 * minor_radius * (v_pole + 0.5 * sin_2v);
+        let j2 = -major_radius * cos_v - 0.25 * minor_radius * cos_2v;
+        let j3 = major_radius * minor_radius * v_pole
+            + (major_radius * major_radius + minor_radius * minor_radius) * sin_v
+            + 0.5 * major_radius * minor_radius * (v_pole + 0.5 * sin_2v);
+        // Because `c_vec · radial(u)` depends only on `u`, its integral along the closing pole
+        // boundary (`u_1 -> u_0`) is identically `-periodic_c_dot_rho_du`, which is zero on a
+        // full `2*PI` dome and exact on partial domes (such as half-domes) shifted off the origin.
+        periodic_vol +=
+            -(minor_radius / 3.0) * ((-periodic_c_dot_rho_du) * j1 + (c_a * j2 + j3) * w);
     }
 
     if periodic_uv_area.abs() > 1e-14 {

@@ -25,9 +25,31 @@ pub(super) fn shell_clears(
                 | SurfaceDef::Cylinder { .. }
                 | SurfaceDef::Extrusion { .. },
             ) => true,
-            // A revolved cone can have just one circular boundary.
-            // Its tip is a pole of the surface and has no coedge.
-            Some(SurfaceDef::Cone { apex, .. }) => clear(&[*apex], 0., 0.),
+            // A truncated cone frustum strictly on one side of its apex is a ruled surface bounded
+            // by its rims; only a cone face closing at its tip includes the apex pole.
+            Some(SurfaceDef::Cone { apex, axis, .. }) => {
+                let truncated_frustum = axis.normalized().is_some_and(|ua| {
+                    let mut h_min = f64::INFINITY;
+                    let mut h_max = f64::NEG_INFINITY;
+                    for c in face.loops.iter().flat_map(|l| &l.coedges) {
+                        if let Some(edge) = body.edge(c.edge) {
+                            for vid in edge.vertices {
+                                if let Some(v) = body.vertex(vid) {
+                                    let h = (v.point - *apex).dot(ua);
+                                    h_min = h_min.min(h);
+                                    h_max = h_max.max(h);
+                                }
+                            }
+                        }
+                    }
+                    h_min.is_finite()
+                        && h_max.is_finite()
+                        && h_max - h_min > 1e-6
+                        && h_min * h_max > 0.0
+                        && h_min.abs().min(h_max.abs()) > 1e-6
+                });
+                truncated_frustum || clear(&[*apex], 0., 0.)
+            }
             Some(SurfaceDef::Sphere { centre, radius }) => clear(&[*centre], *radius, *radius),
             Some(SurfaceDef::Nurbs(net)) => clear(&net.control.concat(), 0., 0.),
             _ => false,
@@ -50,7 +72,10 @@ pub(super) fn shell_clears(
                     normal,
                     radius,
                     ..
-                } => clear(&[*centre], *radius, *radius * normal.cross(dir).length()),
+                } => {
+                    clear(&[*centre], *radius, *radius * normal.cross(dir).length())
+                        || arc_aabb_clears(curve, &clear)
+                }
                 CurveDef::Ellipse {
                     centre,
                     normal,
@@ -60,11 +85,32 @@ pub(super) fn shell_clears(
                 } => {
                     let pad = major.max(*minor);
                     clear(&[*centre], pad, pad * normal.cross(dir).length())
+                        || arc_aabb_clears(curve, &clear)
                 }
                 _ => false,
             }
         })
     })
+}
+
+/// Certify a circular or elliptical arc via its exact trigonometric AABB's 8 corners.
+/// Every point of the arc lies in the convex hull of those corners, so any convex clearance
+/// predicate holding on all 8 corners holds across the entire arc without full-circle inflation.
+fn arc_aabb_clears(curve: &CurveDef, clear: &impl Fn(&[Point3], f64, f64) -> bool) -> bool {
+    let Some(bb) = crate::classify::curve_conservative_bounds(curve, 0.0, 1.0) else {
+        return false;
+    };
+    let corners = [
+        Point3::new(bb.min.x, bb.min.y, bb.min.z),
+        Point3::new(bb.min.x, bb.min.y, bb.max.z),
+        Point3::new(bb.min.x, bb.max.y, bb.min.z),
+        Point3::new(bb.min.x, bb.max.y, bb.max.z),
+        Point3::new(bb.max.x, bb.min.y, bb.min.z),
+        Point3::new(bb.max.x, bb.min.y, bb.max.z),
+        Point3::new(bb.max.x, bb.max.y, bb.min.z),
+        Point3::new(bb.max.x, bb.max.y, bb.max.z),
+    ];
+    clear(&corners, 0., 0.)
 }
 
 /// An independent cavity must fit strictly inside the convex retained
@@ -87,10 +133,74 @@ pub(super) fn require_retained_cavities(
     let Some(support) = body.shells.iter().find(|s| on_support(s)) else {
         return Err(refuse("missing blend shell"));
     };
-    if !plan.convex || matches!(support.boundary, Some(SolidBoundary::Void(_))) {
+    if matches!(support.boundary, Some(SolidBoundary::Void(_))) {
         return Err(refuse("cannot certify a cavity-side blend"));
     }
+    // A blend modifies material strictly inside the finite prism spanned by the edge and its
+    // setback rails. Any secondary shell separated from that expanded AABB along a world axis
+    // is disjoint from both convex cut-off wedges and concave added fillets.
     let [a, b] = plan.sides;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut include = |pt: Point3| {
+        lo[0] = lo[0].min(pt.x);
+        lo[1] = lo[1].min(pt.y);
+        lo[2] = lo[2].min(pt.z);
+        hi[0] = hi[0].max(pt.x);
+        hi[1] = hi[1].max(pt.y);
+        hi[2] = hi[2].max(pt.z);
+    };
+    for &end in &plan.points {
+        include(end);
+        include(end + a.inward * plan.setbacks[0]);
+        include(end + b.inward * plan.setbacks[1]);
+    }
+    let pad = plan.setbacks[0].max(plan.setbacks[1]).abs() + tol * 16.0;
+    for idx in 0..3 {
+        lo[idx] -= pad;
+        hi[idx] += pad;
+    }
+    let axes = [
+        (0usize, Vector3::new(1.0, 0.0, 0.0)),
+        (1usize, Vector3::new(0.0, 1.0, 0.0)),
+        (2usize, Vector3::new(0.0, 0.0, 1.0)),
+    ];
+    let coord = |pt: Point3, idx: usize| match idx {
+        0 => pt.x,
+        1 => pt.y,
+        _ => pt.z,
+    };
+    let aabb_separated = |shell: &Shell| -> bool {
+        axes.iter().any(|&(idx, dir)| {
+            shell_clears(
+                body,
+                shell,
+                dir,
+                |_| false,
+                |pts, _, axial_pad| {
+                    pts.iter()
+                        .all(|&pt| coord(pt, idx) + axial_pad < lo[idx] - tol)
+                },
+            ) || shell_clears(
+                body,
+                shell,
+                dir,
+                |_| false,
+                |pts, _, axial_pad| {
+                    pts.iter()
+                        .all(|&pt| coord(pt, idx) - axial_pad > hi[idx] + tol)
+                },
+            )
+        })
+    };
+    if !plan.convex {
+        for shell in body.shells.iter().filter(|s| !on_support(s)) {
+            if !aabb_separated(shell) {
+                return Err(refuse("blend would consume or touch another shell"));
+            }
+        }
+        return Ok(());
+    }
     let p = plan.points[0];
     let first = p + a.inward * plan.setbacks[0];
     let second = p + b.inward * plan.setbacks[1];
@@ -119,6 +229,9 @@ pub(super) fn require_retained_cavities(
         centre.distance(first) - largest
     };
     for shell in body.shells.iter().filter(|s| !on_support(s)) {
+        if aabb_separated(shell) {
+            continue;
+        }
         if !shell_clears(
             body,
             shell,

@@ -21,8 +21,9 @@ mod trimmed;
 
 use axial::{axial_domain, cone_apex_fan, cylinder_domain_strip, cylinder_strip};
 use grid::{
-    ChordalPatchSampler, c0_interior_knots, max_normal_turn, normal_angle, nurbs_region, oriented,
-    patch_grid_with_ring, patch_steps_of, point_to_segment_distance, unit_normal,
+    ChordalPatchSampler, c0_interior_knots, max_normal_turn, normal_angle, nurbs_face_tolerance,
+    nurbs_region, oriented, patch_grid_with_ring, patch_steps_of, point_to_segment_distance,
+    unit_normal,
 };
 pub(crate) use grid::{patch_steps, uniform_positions};
 use periodic::{
@@ -37,7 +38,7 @@ use refine::{
 use rings::{
     band, band_rings, circle_points, domain_extent, ellipse_points, extrusion_band,
     has_spline_trim, parameter_grid, ring_of_loop_cached, rings_of_cached, simplify_chords,
-    snap_corners, steps_for,
+    snap_corners, split_aliased_band_chords, steps_for,
 };
 pub(crate) use rings::{offset_mesh, ring_of_loop, rings_of, stated_domain};
 pub(crate) use sphere::sphere_cap;
@@ -308,6 +309,27 @@ fn face_triangles(
                 triangles.extend(strip);
                 return Ok(triangles);
             }
+            // Route loop-trimmed extruded walls through `trimmed_parameter_surface` so shared
+            // boundary edges consume the exact `edge_cache` vertices drawn by adjacent faces.
+            if !face.loops.is_empty() {
+                let (mut gen_lo, mut gen_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for step in 0..=16 {
+                    let along = unit.dot(Vector3::from(generator.point_at(step as f64 / 16.0)));
+                    gen_lo = gen_lo.min(along);
+                    gen_hi = gen_hi.max(along);
+                }
+                if gen_lo.is_finite() && gen_hi.is_finite() {
+                    let pad = (high - low).abs() * 0.1 + 1e-4;
+                    let domain =
+                        cadio_model::Domain::new(0.0, 1.0, low - gen_hi - pad, high - gen_lo + pad);
+                    if let Some(trimmed) = trimmed_parameter_surface(
+                        body, face, surface, domain, face.sense, edge_cache, tolerance, false,
+                    )? {
+                        triangles.extend(trimmed);
+                        return Ok(triangles);
+                    }
+                }
+            }
             // The cap's own sampler, so both sides of the shared edge carry the same points.
             let ring = match **generator {
                 cadio_model::CurveDef::Circle {
@@ -408,8 +430,11 @@ fn face_triangles(
                 if let Some((low, high, closed)) =
                     band_rings(body, face, *axis, edge_cache, tolerance)
                 {
-                    let strip = band(&low, &high, *origin, *axis, face.sense, closed);
+                    let mut strip = band(&low, &high, *origin, *axis, face.sense, closed);
                     if !strip.is_empty() {
+                        if closed {
+                            split_aliased_band_chords(body, face, &mut strip);
+                        }
                         return Ok(strip);
                     }
                 }
@@ -525,7 +550,7 @@ fn face_triangles(
             if !rings.is_empty()
                 && (matches!(region, Region::Trimmed)
                     || folded
-                    || (conforming && grid::wraps(surface)))
+                    || (grid::wraps(surface) && (conforming || rings.len() >= 2)))
             {
                 triangles.extend(trimmed_patch_cached(
                     body, face, surface, face.sense, edge_cache, tolerance,
@@ -547,7 +572,7 @@ fn face_triangles(
                 tolerance,
                 outer_ring,
                 conforming,
-                face.tolerance.linear().max(body.tolerance.linear()),
+                nurbs_face_tolerance(body, face),
             ));
         }
         SurfaceDef::Offset { .. } => {
@@ -599,16 +624,31 @@ pub fn is_closed(triangles: &[Triangle]) -> bool {
             (p.z * 1e9).round() as i64,
         )
     };
-    let mut edges: BTreeMap<EdgeKey, i32> = BTreeMap::new();
+    let mut edges: Vec<EdgeKey> = Vec::with_capacity(triangles.len() * 3);
     for triangle in triangles {
-        let corners = [triangle.a, triangle.b, triangle.c];
-        for index in 0..3 {
-            let (one, two) = (key(corners[index]), key(corners[(index + 1) % 3]));
-            let edge = if one < two { (one, two) } else { (two, one) };
-            *edges.entry(edge).or_default() += 1;
+        let k0 = key(triangle.a);
+        let k1 = key(triangle.b);
+        let k2 = key(triangle.c);
+        for (one, two) in [(k0, k1), (k1, k2), (k2, k0)] {
+            edges.push(if one < two { (one, two) } else { (two, one) });
         }
     }
-    edges.values().all(|count| *count == 2)
+    if !edges.len().is_multiple_of(2) {
+        return false;
+    }
+    edges.sort_unstable();
+    let mut i = 0usize;
+    while i < edges.len() {
+        let current = edges[i];
+        if edges[i + 1] != current {
+            return false;
+        }
+        if i + 2 < edges.len() && edges[i + 2] == current {
+            return false;
+        }
+        i += 2;
+    }
+    true
 }
 
 /// A planar face's own triangles, with a sampled loop cutting a hole in it.

@@ -73,6 +73,54 @@ fn ensure_positive_offset_volume(body: &Body) -> Result<(), KernelError> {
 // Mapped solid offsetting
 // -------------------------------------------------------------------------------------------------
 
+pub(super) struct OffsetIncidence<'a> {
+    pub(super) faces: Vec<&'a Face>,
+    vertex_faces: BTreeMap<EntityId, Vec<usize>>,
+    edge_faces: BTreeMap<EntityId, Vec<usize>>,
+}
+
+impl<'a> OffsetIncidence<'a> {
+    pub(super) fn build(body: &'a Body, released: &BTreeSet<(EntityId, EntityId)>) -> Self {
+        let faces: Vec<&Face> = body.shells.iter().flat_map(|s| &s.faces).collect();
+        let mut vertex_faces: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
+        let mut edge_faces: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
+        for (idx, face) in faces.iter().enumerate() {
+            for loop_ in &face.loops {
+                for coedge in &loop_.coedges {
+                    if released.contains(&(face.id, coedge.edge)) {
+                        continue;
+                    }
+                    let e_list = edge_faces.entry(coedge.edge).or_default();
+                    if e_list.last() != Some(&idx) && !e_list.contains(&idx) {
+                        e_list.push(idx);
+                    }
+                    if let Some(edge) = body.edge(coedge.edge) {
+                        for vid in edge.vertices {
+                            let v_list = vertex_faces.entry(vid).or_default();
+                            if v_list.last() != Some(&idx) && !v_list.contains(&idx) {
+                                v_list.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            faces,
+            vertex_faces,
+            edge_faces,
+        }
+    }
+
+    pub(super) fn for_vertex(&self, id: EntityId) -> &[usize] {
+        self.vertex_faces.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn for_edge(&self, id: EntityId) -> &[usize] {
+        self.edge_faces.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
 pub(super) struct OffsetMap {
     pub(super) edge_map: BTreeMap<EntityId, EntityId>,
     pub(super) face_map: BTreeMap<EntityId, EntityId>,
@@ -133,10 +181,19 @@ pub(super) fn offset_solid_mapped_with_open_step(
         (Some(open), None) => rim::tangent_contacts(body, open, tolerance)?,
         _ => BTreeSet::new(),
     };
+    let incidence = OffsetIncidence::build(body, &released);
     let mut new_vertex_pts: BTreeMap<EntityId, Point3> = BTreeMap::new();
     let mut vertex_err: Option<KernelError> = None;
     for vertex in &body.vertices {
-        match compute_offset_vertex(body, vertex, &face_offsets, &released, distance, tolerance) {
+        match compute_offset_vertex(
+            body,
+            vertex,
+            &incidence.faces,
+            incidence.for_vertex(vertex.id),
+            &face_offsets,
+            distance,
+            tolerance,
+        ) {
             Ok(pt) => {
                 new_vertex_pts.insert(vertex.id, pt);
             }
@@ -168,8 +225,9 @@ pub(super) fn offset_solid_mapped_with_open_step(
             let pt = compute_offset_vertex(
                 body,
                 vertex,
+                &incidence.faces,
+                incidence.for_vertex(vertex.id),
                 &extended_offsets,
-                &released,
                 distance,
                 tolerance,
             )?;
@@ -239,20 +297,17 @@ pub(super) fn offset_solid_mapped_with_open_step(
     let mut working_body = body.clone();
     working_body.sweep = None;
     let mut all_face_ids = BTreeSet::new();
-    for (idx, (fid, off_surf, _, off_dom)) in face_offsets.iter().enumerate() {
+    for (face, (fid, off_surf, _, off_dom)) in working_body
+        .shells
+        .iter_mut()
+        .flat_map(|s| &mut s.faces)
+        .zip(&face_offsets)
+    {
         all_face_ids.insert(*fid);
         let sref = SurfaceRef(working_body.surfaces.len());
         working_body.surfaces.push(off_surf.clone());
-        let mut cur_idx = 0usize;
-        for shell in &mut working_body.shells {
-            for face in &mut shell.faces {
-                if cur_idx == idx {
-                    face.surface = sref;
-                    face.domain = *off_dom;
-                }
-                cur_idx += 1;
-            }
-        }
+        face.surface = sref;
+        face.domain = *off_dom;
     }
     let tol_lin = tolerance.linear().max(body.tolerance.linear());
     let collapsed =
@@ -283,8 +338,9 @@ pub(super) fn offset_solid_mapped_with_open_step(
         let curve = compute_offset_edge_curve(
             body,
             edge,
+            &incidence.faces,
+            incidence.for_edge(edge.id),
             &face_offsets,
-            &released,
             &new_vertex_pts,
             distance,
             tolerance,
@@ -381,26 +437,19 @@ pub(super) fn fill_nurbs_trim_pcurves(body: &mut Body) {
 pub(super) fn compute_offset_vertex(
     body: &Body,
     vertex: &Vertex,
+    faces: &[&Face],
+    incident_indices: &[usize],
     face_offsets: &[(EntityId, SurfaceDef, Sense, Option<Domain>)],
-    released: &BTreeSet<(EntityId, EntityId)>,
     distance: f64,
     tolerance: Tolerance,
 ) -> Result<Point3, KernelError> {
-    let mut incident: Vec<(usize, &Face, &SurfaceDef, &SurfaceDef)> = Vec::new();
-    for (idx, face) in body.shells.iter().flat_map(|s| &s.faces).enumerate() {
-        let uses_v = face.loops.iter().any(|l| {
-            l.coedges.iter().any(|c| {
-                !released.contains(&(face.id, c.edge))
-                    && body
-                        .edge(c.edge)
-                        .is_some_and(|e| e.vertices[0] == vertex.id || e.vertices[1] == vertex.id)
-            })
-        });
-        if uses_v {
-            let old_s = req_surface(body, face.surface)?;
-            let new_s = &face_offsets[idx].1;
-            incident.push((idx, face, old_s, new_s));
-        }
+    let mut incident: Vec<(usize, &Face, &SurfaceDef, &SurfaceDef)> =
+        Vec::with_capacity(incident_indices.len());
+    for &idx in incident_indices {
+        let face = faces[idx];
+        let old_s = req_surface(body, face.surface)?;
+        let new_s = &face_offsets[idx].1;
+        incident.push((idx, face, old_s, new_s));
     }
     if incident.is_empty() {
         return Ok(vertex.point);
@@ -648,11 +697,13 @@ pub(super) fn compute_offset_vertex(
     Ok(x)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_offset_edge_curve(
     body: &Body,
     edge: &Edge,
+    faces: &[&Face],
+    incident_indices: &[usize],
     face_offsets: &[(EntityId, SurfaceDef, Sense, Option<Domain>)],
-    released: &BTreeSet<(EntityId, EntityId)>,
     new_vertex_pts: &BTreeMap<EntityId, Point3>,
     distance: f64,
     tolerance: Tolerance,
@@ -685,7 +736,7 @@ pub(super) fn compute_offset_edge_curve(
                 // shifted parallel to a torus meridian intersects the offset torus in a non-circular
                 // curve, which must fall back to exact intersection fitting).
                 let adj_surfs =
-                    edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
+                    edge_adjacent_offset_surfaces(body, faces, incident_indices, face_offsets);
                 let n = normal.normalized().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
                 let new_c = *centre + n * ((p0 - *centre).dot(n));
                 let new_r = p0.distance(new_c);
@@ -715,7 +766,8 @@ pub(super) fn compute_offset_edge_curve(
             }
             // Open arc: offset midpoint onto adjacent offset surfaces and fit circle through 3 pts.
             let old_mid = old_curve.point_at(0.5);
-            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
+            let adj_surfs =
+                edge_adjacent_offset_surfaces(body, faces, incident_indices, face_offsets);
             let mid_pt = project_point_onto_surfaces(old_mid, &adj_surfs, distance, tolerance)?;
             if let Some(circ) = circle_through_three_points(p0, mid_pt, p1, *normal, *span) {
                 let q1 = circ.point_at(0.25);
@@ -736,7 +788,8 @@ pub(super) fn compute_offset_edge_curve(
             fit_offset_nurbs_curve(old_curve, &adj_surfs, p0, p1, distance, tolerance)
         }
         _ => {
-            let adj_surfs = edge_adjacent_offset_surfaces(body, edge.id, face_offsets, released);
+            let adj_surfs =
+                edge_adjacent_offset_surfaces(body, faces, incident_indices, face_offsets);
             fit_offset_nurbs_curve(old_curve, &adj_surfs, p0, p1, distance, tolerance)
         }
     }
@@ -744,20 +797,14 @@ pub(super) fn compute_offset_edge_curve(
 
 fn edge_adjacent_offset_surfaces<'a>(
     body: &'a Body,
-    edge_id: EntityId,
+    faces: &[&Face],
+    incident_indices: &[usize],
     face_offsets: &'a [(EntityId, SurfaceDef, Sense, Option<Domain>)],
-    released: &BTreeSet<(EntityId, EntityId)>,
 ) -> Vec<(Sense, &'a SurfaceDef, &'a SurfaceDef)> {
-    let mut out = Vec::new();
-    for (idx, face) in body.shells.iter().flat_map(|s| &s.faces).enumerate() {
-        let has_edge = face
-            .loops
-            .iter()
-            .any(|l| l.coedges.iter().any(|c| c.edge == edge_id));
-        if has_edge
-            && !released.contains(&(face.id, edge_id))
-            && let Some(surf) = body.surface(face.surface)
-        {
+    let mut out = Vec::with_capacity(incident_indices.len());
+    for &idx in incident_indices {
+        let face = faces[idx];
+        if let Some(surf) = body.surface(face.surface) {
             out.push((face.sense, surf, &face_offsets[idx].1));
         }
     }

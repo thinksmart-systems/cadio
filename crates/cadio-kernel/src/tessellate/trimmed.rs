@@ -65,7 +65,20 @@ pub(super) fn trimmed_patch_cached(
     let (us, vs) = surface.domain();
     let period = us[1] - us[0];
     let closed = crate::nurbs_intersect::closes_along(surface, true) && period > 1e-12;
-    let closed_v = crate::surface_eval::spline_periods(surface).1.is_some();
+    let closed_v = crate::nurbs_intersect::closes_along(surface, false) && (vs[1] - vs[0]) > 1e-12;
+    if !closed && closed_v {
+        // Transpose a v-periodic NURBS surface so every periodic band, seam-splitting, and chart
+        // unwrapping path handles it uniformly along `u`; swapping `u <-> v` flips `du x dv`.
+        let transposed = transpose_nurbs_surface(surface);
+        return trimmed_patch_cached(
+            body,
+            face,
+            &transposed,
+            sense.flipped(),
+            edge_cache,
+            tolerance,
+        );
+    }
     let mut projection = None;
     let mut parameter: Vec<Vec<Point3>> = Vec::with_capacity(rings.len());
     for ring in rings.iter() {
@@ -131,9 +144,8 @@ pub(super) fn trimmed_patch_cached(
                     &mut projection,
                 ),
             )
-            && let Some(carrier) = body.surface(face.surface)
             && let Some(strip) = trimmed_periodic_band(
-                carrier,
+                &SurfaceDef::Nurbs(Box::new(surface.clone())),
                 cadio_model::Domain::new(us[0], us[1], vs[0], vs[1]),
                 sense,
                 &seam_chains,
@@ -158,9 +170,8 @@ pub(super) fn trimmed_patch_cached(
     }
     if closed
         && rings.len() == 2
-        && let Some(carrier) = body.surface(face.surface)
         && let Some(strip) = trimmed_periodic_band(
-            carrier,
+            &SurfaceDef::Nurbs(Box::new(surface.clone())),
             cadio_model::Domain::new(us[0], us[1], vs[0], vs[1]),
             sense,
             &rings,
@@ -320,8 +331,55 @@ pub(super) fn trimmed_patch_cached(
     let dom_v = (vs[1] - vs[0]).abs().max(1e-12);
     let grid_u = ((iso_u as f64 * (span_u / dom_u)).ceil() as usize).clamp(2, MAX_CDT_SEED_STEPS);
     let grid_v = ((iso_v as f64 * (span_v / dom_v)).ceil() as usize).clamp(2, MAX_CDT_SEED_STEPS);
+    let (scale_u, scale_v) = {
+        let (u_lo, u_hi, v_lo, v_hi) = parameter.iter().flatten().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(ul, uh, vl, vh), p| (ul.min(p.x), uh.max(p.x), vl.min(p.y), vh.max(p.y)),
+        );
+        let um = 0.5 * (u_lo + u_hi);
+        let vm = 0.5 * (v_lo + v_hi);
+        let mut phys_u = 0.0_f64;
+        let mut phys_v = 0.0_f64;
+        let mut prev_u = refine::eval_nurbs_param(surface, u_lo, vm, closed, us[0], period).0;
+        let mut prev_v = refine::eval_nurbs_param(surface, um, v_lo, closed, us[0], period).0;
+        for step in 1..=4 {
+            let f = step as f64 / 4.0;
+            let pu = refine::eval_nurbs_param(
+                surface,
+                u_lo + (u_hi - u_lo) * f,
+                vm,
+                closed,
+                us[0],
+                period,
+            )
+            .0;
+            phys_u += prev_u.distance(pu);
+            prev_u = pu;
+            let pv = refine::eval_nurbs_param(
+                surface,
+                um,
+                v_lo + (v_hi - v_lo) * f,
+                closed,
+                us[0],
+                period,
+            )
+            .0;
+            phys_v += prev_v.distance(pv);
+            prev_v = pv;
+        }
+        (
+            (phys_u / span_u.max(1e-12)).max(1e-6),
+            (phys_v / span_v.max(1e-12)).max(1e-6),
+        )
+    };
     if (iso_u > 2 || iso_v > 2)
-        && let Some(cdt_tris) = super::periodic::angular_grid(&parameter, grid_u, grid_v)
+        && let Some(cdt_tris) =
+            super::periodic::angular_grid_scaled(&parameter, grid_u, grid_v, scale_u, scale_v)
     {
         let refined_cdt = refine_nurbs_parameter_mesh_with_budget(
             surface,
@@ -375,45 +433,39 @@ fn invert_nurbs_ring<'a>(
 ) -> Result<Vec<Point3>, KernelError> {
     let mut loop_ = Vec::with_capacity(ring.len());
     let mut prev_uv: Option<(f64, f64)> = None;
+    let mut verified_gap = 0.0_f64;
+    let base_tol = tolerance.linear().max(face.tolerance.linear()).max(1e-12);
+    let patch_ext = patch_extent(surface);
+    let max_gap = base_tol.max(0.05 * patch_ext).max(0.1);
+    let warm_cap = base_tol.max(5e-3).min(max_gap);
     for point in ring {
-        let base_tol = tolerance.linear().max(1e-12);
-        // A warm start may stop at the seam while the next point lies on
-        // its other side. Try the entire chart at the requested precision
-        // before considering any approximation of the trim.
-        let warm = prev_uv.and_then(|seed| warm_start_nurbs_uv(surface, *point, seed, base_tol));
+        // A warm start may stop at the seam while the next point lies on its other side.
+        // Admit the face's own tolerance (and a bounded multiple of the last globally verified
+        // offset along a per-edge-widened trim) without feeding back warm residuals, preventing
+        // multiplicative drift while avoiding redundant global searches per vertex.
+        let warm_tol = base_tol.max((verified_gap * 1.15).min(warm_cap));
+        let warm = prev_uv.and_then(|seed| warm_start_nurbs_uv(surface, *point, seed, warm_tol));
         let (u, v) = match warm {
-            Some(uv) => uv,
-            None => {
-                let mut admitted = base_tol;
-                let inverted = loop {
-                    match crate::nurbs::invert(surface, *point, admitted) {
-                        Some(found) => break Some(found),
-                        None if admitted < 1e-2 => admitted *= 10.0,
-                        None => break None,
-                    }
-                };
-                match inverted {
-                    Some(uv) => uv,
-                    None => {
-                        let patch_ext = patch_extent(surface);
-                        let max_gap = face
-                            .tolerance
-                            .linear()
-                            .max(tolerance.linear())
-                            .max(0.05 * patch_ext)
-                            .max(0.1);
-                        projection
-                            .get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface))
-                            .parameters(*point, max_gap)
-                            .ok_or_else(|| {
-                                KernelError::unsupported(
-                                    Capability::MassProperties,
-                                    "a trim sample is not on its own surface within the body's tolerance, so it cannot be \
-                     inverted into the parameter domain",
-                                )
-                            })?
-                    }
+            Some((u, v)) => {
+                let gap = crate::nurbs::evaluate_point(surface, u, v).distance(*point);
+                if gap <= base_tol {
+                    verified_gap = verified_gap.min(gap);
                 }
+                (u, v)
+            }
+            None => {
+                let (gap, u, v) = projection
+                    .get_or_insert_with(|| crate::nurbs::TrimProjection::new(surface))
+                    .closest_within(*point, max_gap)
+                    .ok_or_else(|| {
+                        KernelError::unsupported(
+                            Capability::MassProperties,
+                            "a trim sample is not on its own surface within the body's tolerance, so it cannot be \
+                             inverted into the parameter domain",
+                        )
+                    })?;
+                verified_gap = gap;
+                (u, v)
             }
         };
         prev_uv = Some((u, v));
@@ -483,6 +535,27 @@ fn split_nurbs_seam_chains(
         rings.push(pts);
     }
     Some(rings)
+}
+
+fn transpose_nurbs_surface(surface: &cadio_model::NurbsSurface) -> cadio_model::NurbsSurface {
+    let nu = surface.control.len();
+    let nv = surface.control.first().map_or(0, Vec::len);
+    let mut control = vec![vec![Point3::new(0.0, 0.0, 0.0); nu]; nv];
+    let mut weights = vec![vec![1.0; nu]; nv];
+    for i in 0..nu {
+        for j in 0..nv {
+            control[j][i] = surface.control[i][j];
+            weights[j][i] = surface.weights[i][j];
+        }
+    }
+    cadio_model::NurbsSurface {
+        degree_u: surface.degree_v,
+        degree_v: surface.degree_u,
+        control,
+        weights,
+        knots_u: surface.knots_v.clone(),
+        knots_v: surface.knots_u.clone(),
+    }
 }
 
 /// Closest-point UV projection fallback on a `NurbsSurface` when `nurbs::invert` cannot reach

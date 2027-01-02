@@ -60,7 +60,10 @@ impl<'a> PointClassifier<'a> {
             }
         }
         // Then the parity count, one vote per ray that met nothing on an edge, a vertex or a silhouette.
-        let mut votes: Vec<bool> = Vec::new();
+        let mut votes: Vec<bool> = Vec::with_capacity(PROBE_DIRECTIONS.len());
+        let mut inside_votes = 0usize;
+        let mut outside_votes = 0usize;
+        let majority = PROBE_DIRECTIONS.len() / 2 + 1;
         for direction in PROBE_DIRECTIONS {
             let Some(direction) =
                 cadio_model::Vector3::new(direction[0], direction[1], direction[2]).normalized()
@@ -94,9 +97,19 @@ impl<'a> PointClassifier<'a> {
             if !trustworthy {
                 continue;
             }
-            votes.push(crossings.len() % 2 == 1);
+            let is_inside = crossings.len() % 2 == 1;
+            votes.push(is_inside);
+            if is_inside {
+                inside_votes += 1;
+            } else {
+                outside_votes += 1;
+            }
+            // Once a strict majority of all probe rays agrees, remaining rays cannot change the vote.
+            if inside_votes >= majority || outside_votes >= majority {
+                break;
+            }
         }
-        match (votes.iter().filter(|vote| **vote).count(), votes.len()) {
+        match (inside_votes, votes.len()) {
             (_, 0) => Err(KernelError::Ambiguous {
                 predicate: "point in solid",
             }),

@@ -27,10 +27,7 @@ pub(super) fn emit_unit_entities(entities: &mut Entities, file_unit: Unit) -> u6
         Unit::Metre => entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))"),
         Unit::Inch => {
             let base = entities.add_complex("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-            let exp = entities.add(
-                "DIMENSIONAL_EXPONENTS",
-                "1.0,0.0,0.0,0.0,0.0,0.0,0.0".to_owned(),
-            );
+            let exp = entities.add("DIMENSIONAL_EXPONENTS", "1.0,0.0,0.0,0.0,0.0,0.0,0.0");
             let measure =
                 entities.add("MEASURE_WITH_UNIT", format!("LENGTH_MEASURE(25.4),#{base}"));
             entities.add_complex(&format!(
@@ -486,18 +483,33 @@ pub(super) fn widen_import_tolerances(
         .collect();
 
     // 1. Measure VertexOffCurve across all edges (Line, Circle, Ellipse, Nurbs, CylinderSeam).
+    // For open edges also include the oriented curve-endpoint distance so exact vertex-pinning
+    // consumers (such as analytic spline mass integration) see the true stored endpoint gap.
     for edge in &body.edges {
         let Some(curve) = body.curves.get(edge.curve.0) else {
             continue;
         };
-        for vid in edge.vertices {
+        let open = edge.vertices[0] != edge.vertices[1];
+        let mut ends = edge.vertices;
+        if open && body.edge_curve_sense(edge) == cadio_model::Sense::Reversed {
+            ends.reverse();
+        }
+        for (end_idx, vid) in ends.into_iter().enumerate() {
             let Some(&v_idx) = vertex_index.get(&vid) else {
                 continue;
             };
-            let residual =
-                cadio_kernel::validate::distance_to_curve(curve, body.vertices[v_idx].point);
+            let pt = body.vertices[v_idx].point;
+            let mut residual = cadio_kernel::validate::distance_to_curve(curve, pt);
+            if open {
+                let end_dist = curve.point_at(end_idx as f64).distance(pt);
+                if end_dist <= bounded_tol {
+                    residual = residual.max(end_dist);
+                }
+            }
             if residual > body.vertices[v_idx].tolerance.linear() && residual <= bounded_tol {
-                let needed = (residual * 1.1).min(bounded_tol).max(residual);
+                let needed = (residual * (1.0 + 1e-6) + 1e-12)
+                    .min(bounded_tol)
+                    .max(residual);
                 body.vertices[v_idx].tolerance = widen(body.vertices[v_idx].tolerance, needed);
             }
         }
@@ -511,6 +523,37 @@ pub(super) fn widen_import_tolerances(
             };
             let mut projection = None;
             let mut max_surf_res = 0.0_f64;
+            let min_nurbs_edge_len = if matches!(surface, SurfaceDef::Nurbs(_)) {
+                let mut min_len = f64::INFINITY;
+                for loop_ in &face.loops {
+                    for coedge in &loop_.coedges {
+                        let Some(&e_idx) = edge_index.get(&coedge.edge) else {
+                            continue;
+                        };
+                        let Some(curve) = body.curves.get(body.edges[e_idx].curve.0) else {
+                            continue;
+                        };
+                        let chord = curve.point_at(0.0).distance(curve.point_at(1.0));
+                        let len = if chord > 1e-12 {
+                            chord
+                        } else {
+                            (0..4)
+                                .map(|k| {
+                                    curve
+                                        .point_at(k as f64 / 4.0)
+                                        .distance(curve.point_at((k + 1) as f64 / 4.0))
+                                })
+                                .sum()
+                        };
+                        if len.is_finite() && len > 0.0 {
+                            min_len = min_len.min(len);
+                        }
+                    }
+                }
+                min_len
+            } else {
+                f64::INFINITY
+            };
             for loop_ in &face.loops {
                 for coedge in &loop_.coedges {
                     let Some(&e_idx) = edge_index.get(&coedge.edge) else {
@@ -522,8 +565,21 @@ pub(super) fn widen_import_tolerances(
                     if let SurfaceDef::Nurbs(patch) = surface {
                         let projector = projection
                             .get_or_insert_with(|| cadio_kernel::nurbs::TrimProjection::new(patch));
-                        if let Some((distance, _)) = projector.curve(curve) {
-                            max_surf_res = max_surf_res.max(distance);
+                        if let Some((distance, _)) = projector.curve(curve)
+                            && distance <= bounded_tol
+                        {
+                            // Keep the 1.1 safety factor over the 64-station `TrimProjection`
+                            // probe so finer quadrature subdivisions stay within tolerance. When a
+                            // rough edge would exceed half the length of an unrelated short edge on
+                            // the same face, record it only on that edge instead of widening
+                            // `face.tolerance` across every coedge of the face.
+                            let needed = (distance * 1.1).min(bounded_tol).max(distance);
+                            if needed < min_nurbs_edge_len * 0.5 {
+                                max_surf_res = max_surf_res.max(distance);
+                            } else if needed > body.edges[e_idx].tolerance.linear() {
+                                body.edges[e_idx].tolerance =
+                                    widen(body.edges[e_idx].tolerance, needed);
+                            }
                         }
                         continue;
                     }
@@ -567,7 +623,13 @@ pub(super) fn widen_import_tolerances(
                 }
             }
             if max_surf_res > face.tolerance.linear() && max_surf_res <= bounded_tol {
-                let needed = (max_surf_res * 1.1).min(bounded_tol).max(max_surf_res);
+                let needed = if matches!(surface, SurfaceDef::Nurbs(_)) {
+                    (max_surf_res * 1.1).min(bounded_tol).max(max_surf_res)
+                } else {
+                    (max_surf_res * (1.0 + 1e-6) + 1e-12)
+                        .min(bounded_tol)
+                        .max(max_surf_res)
+                };
                 face.tolerance = widen(face.tolerance, needed);
             }
         }

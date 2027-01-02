@@ -37,8 +37,7 @@ pub use crate::cellular_partition::{
     partition_mixed_bodies, select_cells,
 };
 use crate::classify::{
-    PointLocation, TangentCellClass, classify_point, classify_tangent_junction,
-    sample_interior_point,
+    PointLocation, TangentCellClass, classify_tangent_junction, sample_interior_point,
 };
 use crate::error::KernelError;
 use crate::face_split::{SplitCurve, split_face};
@@ -245,25 +244,43 @@ pub(crate) fn fuse_region(
     // keeps the branch's own fitted pcurve, and the march pins a boundary endpoint to the shared
     // seam to parameter convergence, so complementary arcs across a seam-patched chart meet at
     // the same endpoint and state the same crossing.
+    let face_by_id_a: BTreeMap<EntityId, &Face> = prepared_a
+        .body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .map(|face| (face.id, face))
+        .collect();
+    let face_by_id_b: BTreeMap<EntityId, &Face> = prepared_b
+        .body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .map(|face| (face.id, face))
+        .collect();
+    let face_list_a: Vec<Option<&Face>> = faces_a
+        .iter()
+        .map(|id| face_by_id_a.get(id).copied())
+        .collect();
+    let face_list_b: Vec<Option<&Face>> = faces_b
+        .iter()
+        .map(|id| face_by_id_b.get(id).copied())
+        .collect();
+    let domains_a: Vec<_> = face_list_a
+        .iter()
+        .map(|face| face.and_then(|f| face_domain(&prepared_a.body, f, tolerance)))
+        .collect();
+    let domains_b: Vec<_> = face_list_b
+        .iter()
+        .map(|face| face.and_then(|f| face_domain(&prepared_b.body, f, tolerance)))
+        .collect();
     let mut cuts_a: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_a.len()];
     let mut cuts_b: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_b.len()];
     let mut coincident_a: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     let mut coincident_b: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     let mut contacts = Vec::new();
     for (index_a, index_b) in pairs {
-        let face_a = prepared_a
-            .body
-            .shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .find(|face| face.id == faces_a[index_a]);
-        let face_b = prepared_b
-            .body
-            .shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .find(|face| face.id == faces_b[index_b]);
-        let (Some(face_a), Some(face_b)) = (face_a, face_b) else {
+        let (Some(face_a), Some(face_b)) = (face_list_a[index_a], face_list_b[index_b]) else {
             continue;
         };
         let (Some(surface_a), Some(surface_b)) = (
@@ -272,10 +289,7 @@ pub(crate) fn fuse_region(
         ) else {
             continue;
         };
-        let (Some(domain_a), Some(domain_b)) = (
-            face_domain(&prepared_a.body, face_a, tolerance),
-            face_domain(&prepared_b.body, face_b, tolerance),
-        ) else {
+        let (Some(domain_a), Some(domain_b)) = (domains_a[index_a], domains_b[index_b]) else {
             continue;
         };
         let outcome = intersect_surfaces(surface_a, domain_a, surface_b, domain_b, tolerance)
@@ -443,24 +457,37 @@ pub(crate) fn fuse_region(
         } else {
             &faces_a
         };
+        let own_face_by_id = if side == Side::Left {
+            &face_by_id_a
+        } else {
+            &face_by_id_b
+        };
+        let other_classifier = crate::classify::PointClassifier::new(other, tolerance);
         for item in work {
-            let body = match item.sheet {
-                Some(index) => &sheets[index],
+            let (body, face) = match item.sheet {
+                Some(index) => {
+                    let sheet = &sheets[index];
+                    let Some(face) = sheet
+                        .shells
+                        .iter()
+                        .flat_map(|shell| &shell.faces)
+                        .find(|face| face.id == item.face)
+                    else {
+                        continue;
+                    };
+                    (sheet, face)
+                }
                 None => {
-                    if side == Side::Left {
+                    let own = if side == Side::Left {
                         &prepared_a.body
                     } else {
                         &prepared_b.body
-                    }
+                    };
+                    let Some(&face) = own_face_by_id.get(&item.face) else {
+                        continue;
+                    };
+                    (own, face)
                 }
-            };
-            let Some(face) = body
-                .shells
-                .iter()
-                .flat_map(|shell| &shell.faces)
-                .find(|face| face.id == item.face)
-            else {
-                continue;
             };
             let point = item
                 .probe
@@ -468,7 +495,7 @@ pub(crate) fn fuse_region(
                 .ok_or_else(|| {
                     refuse("cannot classify a cell without a point inside its trim".into())
                 })?;
-            let mut location = classify_point(other, point, tolerance)?;
+            let mut location = other_classifier.classify(point)?;
             let mut stated = if matches!(location, PointLocation::OnBoundary { .. }) {
                 coincident_sense_at_subface(
                     other,
@@ -830,22 +857,42 @@ fn split_solid_by_sheet_with_options(
     let bounds_sheet = face_bounds(&prepared_sheet.body, &faces_sheet, tolerance)?;
     let pairs = overlapping_pairs(&bounds_solid, &bounds_sheet);
 
+    let solid_face_by_id: BTreeMap<EntityId, &Face> = prepared_solid
+        .body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .map(|face| (face.id, face))
+        .collect();
+    let sheet_face_by_id: BTreeMap<EntityId, &Face> = prepared_sheet
+        .body
+        .shells
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .map(|face| (face.id, face))
+        .collect();
+    let solid_face_list: Vec<Option<&Face>> = faces_solid
+        .iter()
+        .map(|id| solid_face_by_id.get(id).copied())
+        .collect();
+    let sheet_face_list: Vec<Option<&Face>> = faces_sheet
+        .iter()
+        .map(|id| sheet_face_by_id.get(id).copied())
+        .collect();
+    let solid_domains: Vec<_> = solid_face_list
+        .iter()
+        .map(|face| face.and_then(|f| face_domain(&prepared_solid.body, f, tolerance)))
+        .collect();
+    let sheet_domains: Vec<_> = sheet_face_list
+        .iter()
+        .map(|face| face.and_then(|f| face_domain(&prepared_sheet.body, f, tolerance)))
+        .collect();
     let mut cuts_solid: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_solid.len()];
     let mut cuts_sheet: Vec<Vec<SplitCurve>> = vec![Vec::new(); faces_sheet.len()];
     for (index_solid, index_sheet) in pairs {
-        let face_solid = prepared_solid
-            .body
-            .shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .find(|face| face.id == faces_solid[index_solid]);
-        let face_sheet = prepared_sheet
-            .body
-            .shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .find(|face| face.id == faces_sheet[index_sheet]);
-        let (Some(face_solid), Some(face_sheet)) = (face_solid, face_sheet) else {
+        let (Some(face_solid), Some(face_sheet)) =
+            (solid_face_list[index_solid], sheet_face_list[index_sheet])
+        else {
             continue;
         };
         let (Some(surface_solid), Some(surface_sheet)) = (
@@ -854,10 +901,9 @@ fn split_solid_by_sheet_with_options(
         ) else {
             continue;
         };
-        let (Some(domain_solid), Some(domain_sheet)) = (
-            face_domain(&prepared_solid.body, face_solid, tolerance),
-            face_domain(&prepared_sheet.body, face_sheet, tolerance),
-        ) else {
+        let (Some(domain_solid), Some(domain_sheet)) =
+            (solid_domains[index_solid], sheet_domains[index_sheet])
+        else {
             continue;
         };
         let outcome = intersect_surfaces(
@@ -974,18 +1020,27 @@ fn split_solid_by_sheet_with_options(
     )?;
 
     let mut kept_sheet_cells: Vec<CellData> = Vec::new();
+    let solid_classifier = crate::classify::PointClassifier::new(&prepared_solid.body, tolerance);
     for item in work_sheet {
-        let body = match item.sheet {
-            Some(index) => &sheets[index],
-            None => &prepared_sheet.body,
-        };
-        let Some(face) = body
-            .shells
-            .iter()
-            .flat_map(|shell| &shell.faces)
-            .find(|face| face.id == item.face)
-        else {
-            continue;
+        let (body, face) = match item.sheet {
+            Some(index) => {
+                let sheet = &sheets[index];
+                let Some(face) = sheet
+                    .shells
+                    .iter()
+                    .flat_map(|shell| &shell.faces)
+                    .find(|face| face.id == item.face)
+                else {
+                    continue;
+                };
+                (sheet, face)
+            }
+            None => {
+                let Some(&face) = sheet_face_by_id.get(&item.face) else {
+                    continue;
+                };
+                (&prepared_sheet.body, face)
+            }
         };
         let Some(point) = item
             .probe
@@ -993,10 +1048,7 @@ fn split_solid_by_sheet_with_options(
         else {
             continue;
         };
-        if matches!(
-            classify_point(&prepared_solid.body, point, tolerance)?,
-            PointLocation::Inside
-        ) {
+        if matches!(solid_classifier.classify(point)?, PointLocation::Inside) {
             kept_sheet_cells.push(cell_of(
                 Side::Right,
                 faces_sheet[item.origin],

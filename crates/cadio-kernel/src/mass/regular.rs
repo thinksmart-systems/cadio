@@ -135,13 +135,19 @@ pub(super) fn terms(
         return Ok(None);
     }
     let face_tol = face.tolerance.linear().max(body.tolerance.linear());
+    let mut rim_tol = face_tol;
+    for c in face.loops.iter().flat_map(|l| &l.coedges) {
+        if let Some(edge) = body.edge(c.edge) {
+            rim_tol = rim_tol.max(edge.tolerance.linear());
+        }
+    }
     // A 3-sided collapsed-pole patch whose single loop traces all 3 non-collapsed boundary
     // iso-curves covers its entire `[u0, u1] x [v0, v1]` domain; defer to exact whole-patch
     // Gauss-Legendre quadrature (whose interior nodes never hit the pole singularity).
     if face.loops.len() == 1
         && crate::nurbs::collapsed_side(surface).is_some()
         && let Some(outer) = crate::tessellate::rings_of(body, face, body.tolerance).first()
-        && crate::nurbs::is_full_collapsed_patch(surface, outer, face_tol).is_some()
+        && crate::nurbs::is_full_collapsed_patch(surface, outer, rim_tol).is_some()
     {
         return Ok(None);
     }
@@ -291,6 +297,10 @@ fn integrate(
             let mut corner = |i: usize| -> Option<Option<(f64, f64)>> {
                 let vertex = body.vertex(ends[i])?;
                 let limit = vertex.tolerance.linear().max(edge_tol);
+                // By the triangle inequality, a vertex within `vertex.tolerance` of its edge curve
+                // whose edge curve lies within `edge_tol` of the surface can legitimately stand up
+                // to `vertex.tolerance + edge_tol` from the surface.
+                let surf_limit = vertex.tolerance.linear() + edge_tol;
                 // A closed curve can start anywhere along its seam.
                 let closed = ends[0] == ends[1];
                 let shared = if closed {
@@ -301,14 +311,14 @@ fn integrate(
                 if curve.point_at(i as f64).distance(shared) > limit {
                     return None;
                 }
-                if pole_point.is_some_and(|pole| shared.distance(pole) <= limit) {
+                if pole_point.is_some_and(|pole| shared.distance(pole) <= surf_limit) {
                     return Some(None);
                 }
                 if !closed && let Some(&uv) = corners.get(&vertex.id) {
                     return Some(Some(uv));
                 }
                 let uv = if let Some(projection) = &projection {
-                    projection.parameters(shared, limit)?
+                    projection.parameters(shared, surf_limit)?
                 } else {
                     // Refine from the stated branch. A global projection can
                     // jump to another branch near a pole.
@@ -321,7 +331,7 @@ fn integrate(
                         (u0, u1),
                         (v0, v1),
                     )?;
-                    (gap <= limit).then_some((u, v))?
+                    (gap <= surf_limit).then_some((u, v))?
                 };
                 if !closed {
                     corners.insert(vertex.id, uv);
@@ -339,7 +349,7 @@ fn integrate(
                     }
                 }
             };
-            let (a, t) = boundary_terms(surface, tolerance, |count| {
+            let (a, t) = boundary_terms(surface, edge_tol, |count| {
                 let mut points = if let Some(projection) = &projection {
                     let (gap, points) = projection.sample_curve(curve, count)?;
                     if gap > edge_tol {
@@ -460,6 +470,8 @@ fn strips(
 ) -> Option<(f64, f64)> {
     let mut area = 0.;
     let mut term = 0.;
+    let from_upper = crate::nurbs::collapsed_side(surface) == Some((false, 1));
+    let mut iso = crate::nurbs::IsoVSlice::new();
     for pair in points.windows(stride + 1).step_by(stride) {
         let (u0, v0) = pair[0];
         let (u1, v1) = pair[stride];
@@ -471,7 +483,7 @@ fn strips(
         for (a, b) in spans(&surface.knots_v, v0.min(v1), v0.max(v1)) {
             let v = (a + b) * 0.5;
             let u = u0 + (u1 - u0) * ((v - v0) / (v1 - v0));
-            let (da, dt) = strip(surface, u, v, tolerance)?;
+            let (da, dt) = strip(surface, &mut iso, from_upper, u, v, tolerance)?;
             let width = (b - a).copysign(v1 - v0);
             area += width * da;
             term += width * dt;
@@ -483,12 +495,20 @@ fn strips(
 // Refining the boundary alone cannot see quadrature error along u.
 // Compare each primitive against its two halves. A linear displacement
 // sweeps area at a rate bounded by |dv| per unit of v.
-fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f64, f64)> {
+fn strip(
+    surface: &NurbsSurface,
+    iso: &mut crate::nurbs::IsoVSlice,
+    from_upper: bool,
+    end: f64,
+    v: f64,
+    tolerance: f64,
+) -> Option<(f64, f64)> {
+    iso.reset(surface, v);
     let sample = |a: f64, b: f64| {
         let (mut area, mut flux) = (0., 0.);
         let half = (b - a) * 0.5;
         for (node, w) in GAUSS {
-            let (p, du, dv) = evaluate(surface, a + half * (1. + node), v);
+            let (p, du, dv) = iso.eval(surface, a + half * (1. + node));
             let normal = du.cross(dv);
             area += w * half * normal.length();
             flux += w * half * Vector3::from(p).dot(normal) / 3.;
@@ -498,7 +518,6 @@ fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f6
     let ([u_min, u_max], _) = surface.domain();
     // Anchor the Green's-theorem u-primitive at `u_max` when `u = u_max` is a collapsed pole so
     // any jump along the collapsed boundary contributes zero.
-    let from_upper = crate::nurbs::collapsed_side(surface) == Some((false, 1));
     let (intervals, sign) = if from_upper {
         (spans(&surface.knots_u, end, u_max), -1.0)
     } else {
@@ -508,7 +527,7 @@ fn strip(surface: &NurbsSurface, end: f64, v: f64, tolerance: f64) -> Option<(f6
     let mut flux = 0.;
     let mut pending = Vec::new();
     for &(a, b) in &intervals {
-        let (p, _, dv) = evaluate(surface, (a + b) * 0.5, v);
+        let (p, _, dv) = iso.eval(surface, (a + b) * 0.5);
         let reach = Vector3::from(p).length().max(tolerance);
         let budget = tolerance * dv.length() / intervals.len() as f64;
         pending.push((a, b, sample(a, b), budget, 0));

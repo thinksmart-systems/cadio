@@ -386,6 +386,16 @@ pub(crate) fn uniform_positions(domain: [f64; 2], steps: usize) -> Vec<f64> {
         .collect()
 }
 
+pub(super) fn nurbs_face_tolerance(body: &Body, face: &Face) -> f64 {
+    let mut tol = face.tolerance.linear().max(body.tolerance.linear());
+    for c in face.loops.iter().flat_map(|l| &l.coedges) {
+        if let Some(edge) = body.edge(c.edge) {
+            tol = tol.max(edge.tolerance.linear());
+        }
+    }
+    tol
+}
+
 pub(super) fn nurbs_region(
     body: &Body,
     face: &Face,
@@ -397,10 +407,7 @@ pub(super) fn nurbs_region(
         face,
         surface,
         rings,
-        tolerance
-            .linear()
-            .max(face.tolerance.linear())
-            .max(body.tolerance.linear()),
+        tolerance.linear().max(nurbs_face_tolerance(body, face)),
     )
 }
 
@@ -478,8 +485,7 @@ pub(super) fn conforming_faces(
                     let corner = crate::nurbs::evaluate(patch, uv.x, uv.y).0;
                     p.is_some_and(|point| {
                         *point != corner
-                            && point.distance(corner)
-                                <= face.tolerance.linear().max(body.tolerance.linear())
+                            && point.distance(corner) <= nurbs_face_tolerance(body, face)
                     })
                 })
         };

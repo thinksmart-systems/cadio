@@ -201,11 +201,15 @@ pub(super) fn cylinder_domain_strip(
             "strip_domain"
         );
     }
-    // This grid joins vertices by straight chords. Any NURBS rim needs the cached
-    // interior samples shared with its neighbour (handled by `trimmed_parameter_surface`).
+    // This grid joins coedge vertices by straight `(angle, height)` chords. Any curved rim
+    // (`Nurbs`, `Circle`, or `Ellipse`) needs its cached interior samples shared with adjacent
+    // faces (handled by `trimmed_parameter_surface`).
     for loop_ in &face.loops {
         for c in &loop_.coedges {
-            if matches!(body.curve(body.edge(c.edge)?.curve)?, CurveDef::Nurbs(_)) {
+            if matches!(
+                body.curve(body.edge(c.edge)?.curve)?,
+                CurveDef::Nurbs(_) | CurveDef::Circle { .. } | CurveDef::Ellipse { .. }
+            ) {
                 return None;
             }
         }

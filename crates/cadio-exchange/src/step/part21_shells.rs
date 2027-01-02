@@ -329,31 +329,45 @@ impl Part21 {
                         }
                     }
                     CurveEntity::Line { point, vector } => {
-                        if let Some(direction) = (to - from).normalized() {
+                        let line_origin = self.point_at(point, scale)?;
+                        let (direction_ref, magnitude) = self
+                            .vectors
+                            .get(&vector)
+                            .copied()
+                            .ok_or_else(|| Self::missing(vector, "vector"))?;
+                        let line_dir = self.axis_at(direction_ref)?;
+                        let t0 = (from - line_origin).dot(line_dir);
+                        let t1 = (to - line_origin).dot(line_dir);
+                        let p0 = line_origin + line_dir * t0;
+                        let p1 = line_origin + line_dir * t1;
+                        let span = (t1 - t0).abs();
+                        if span > 1e-12
+                            && from.distance(p0) <= bounded_tol
+                            && to.distance(p1) <= bounded_tol
+                        {
+                            CurveDef::Line {
+                                origin: p0,
+                                direction: if t1 >= t0 { line_dir } else { line_dir * -1.0 },
+                                length: span,
+                            }
+                        } else if let Some(direction) = (to - from).normalized() {
                             CurveDef::Line {
                                 origin: from,
                                 direction,
                                 length: from.distance(to),
                             }
                         } else {
-                            let origin = self.point_at(point, scale)?;
-                            let (direction, magnitude) = self
-                                .vectors
-                                .get(&vector)
-                                .copied()
-                                .ok_or_else(|| Self::missing(vector, "vector"))?;
-                            let dir = self.axis_at(direction)?;
                             let len = magnitude / scale;
                             if edge.same_sense {
                                 CurveDef::Line {
-                                    origin,
-                                    direction: dir,
+                                    origin: line_origin,
+                                    direction: line_dir,
                                     length: len,
                                 }
                             } else {
                                 CurveDef::Line {
-                                    origin: origin + dir * len,
-                                    direction: dir * -1.0,
+                                    origin: line_origin + line_dir * len,
+                                    direction: line_dir * -1.0,
                                     length: len,
                                 }
                             }
@@ -521,7 +535,7 @@ impl Part21 {
                 }
                 for &inner in voids {
                     if !selected.contains(&inner)
-                        || !matches!(self.oriented_shells.get(&inner), Some((_, false)))
+                        || !self.oriented_shells.contains_key(&inner)
                         || boundaries
                             .insert(inner, SolidBoundary::Void(solid))
                             .is_some()

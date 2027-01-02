@@ -2,16 +2,20 @@
 
 use super::*;
 
-pub(super) fn collect_occluding_faces<'a>(
+pub(super) fn collect_occluding_faces<'a, 'c>(
     bodies: &[(&str, &'a Body)],
     basis: &CameraBasis,
     tol: Tolerance,
     tol_2d: f64,
-) -> Vec<OccludingFace<'a>> {
+    cache: &'c SceneFaceCache<'a>,
+) -> Vec<OccludingFace<'a, 'c>> {
     let mut faces = Vec::new();
     for (body_index, (_, body)) in bodies.iter().enumerate() {
+        let mut flat_face_index = 0usize;
         for shell in &body.shells {
             for face in &shell.faces {
+                let prep = cache.face(body_index, flat_face_index);
+                flat_face_index += 1;
                 let Some(surface) = body.surface(face.surface) else {
                     continue;
                 };
@@ -32,11 +36,10 @@ pub(super) fn collect_occluding_faces<'a>(
                 };
                 faces.push(OccludingFace::new(
                     body_index,
-                    body,
                     face,
                     surface,
                     (min_2d, max_2d, min_depth),
-                    tol,
+                    prep,
                 ));
             }
         }

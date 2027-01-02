@@ -245,6 +245,10 @@ pub(super) struct Part21 {
     /// AP242 `TESSELLATED_SOLID` id -> triangulated face ids.
     pub(super) tessellated_solids: BTreeMap<u64, Vec<u64>>,
     pub(super) tessellated_solid_ids: Vec<u64>,
+    /// `REPRESENTATION_MAP` id -> `(mapping_origin, mapped_representation)`.
+    pub(super) representation_maps: BTreeMap<u64, (u64, u64)>,
+    /// `MAPPED_ITEM` id -> `(mapping_source, mapping_target)`.
+    pub(super) mapped_items: BTreeMap<u64, (u64, u64)>,
 }
 
 impl Part21 {
@@ -1028,6 +1032,52 @@ impl Part21 {
                     },
                 ));
             }
+            "DEGENERATE_TOROIDAL_SURFACE" => {
+                let items = named(&arguments, 4).map_err(malformed)?;
+                let placement = reference_of(items[0]).map_err(malformed)?;
+                let major = number_of(items[1]).map_err(malformed)?;
+                let minor = number_of(items[2]).map_err(malformed)?;
+                let select_outer = flag_of(items[3]).map_err(malformed)?;
+                if !select_outer {
+                    return Err(StepError::Unsupported(format!(
+                        "DEGENERATE_TOROIDAL_SURFACE #{number} selects the inner lemon lobe \
+                         (select_outer = .F.), which this subset does not read"
+                    )));
+                }
+                if !(major.is_finite() && minor.is_finite() && major > 0.0 && minor > 0.0) {
+                    return Err(StepError::Unsupported(format!(
+                        "DEGENERATE_TOROIDAL_SURFACE #{number} requires positive finite radii, \
+                         got major={major}, minor={minor}"
+                    )));
+                }
+                self.surfaces.push((
+                    number,
+                    SurfaceEntity::Torus {
+                        placement,
+                        major,
+                        minor,
+                    },
+                ));
+            }
+            "REPRESENTATION_MAP" => {
+                let items = arguments_of(inside(&arguments));
+                if items.len() != 2 {
+                    return Err(malformed(
+                        "REPRESENTATION_MAP needs mapping_origin and mapped_representation"
+                            .to_owned(),
+                    ));
+                }
+                let origin = reference_of(items[0]).map_err(malformed)?;
+                let mapped_rep = reference_of(items[1]).map_err(malformed)?;
+                self.representation_maps
+                    .insert(number, (origin, mapped_rep));
+            }
+            "MAPPED_ITEM" => {
+                let items = named(&arguments, 2).map_err(malformed)?;
+                let source = reference_of(items[0]).map_err(malformed)?;
+                let target = reference_of(items[1]).map_err(malformed)?;
+                self.mapped_items.insert(number, (source, target));
+            }
             "SURFACE_OF_REVOLUTION" => {
                 let items = named(&arguments, 2).map_err(malformed)?;
                 self.surfaces.push((
@@ -1056,10 +1106,25 @@ impl Part21 {
                     },
                 ));
             }
-            "LENGTH_UNIT" => {}
-            "NAMED_UNIT" => {}
-            "PLANE_ANGLE_UNIT" => {}
-            "SOLID_ANGLE_UNIT" => {}
+            "LENGTH_UNIT"
+            | "NAMED_UNIT"
+            | "PLANE_ANGLE_UNIT"
+            | "SOLID_ANGLE_UNIT"
+            | "MASS_UNIT"
+            | "AREA_UNIT"
+            | "VOLUME_UNIT"
+            | "TIME_UNIT"
+            | "FORCE_UNIT"
+            | "ELECTRIC_CURRENT_UNIT"
+            | "THERMODYNAMIC_TEMPERATURE_UNIT"
+            | "AMOUNT_OF_SUBSTANCE_UNIT"
+            | "LUMINOUS_INTENSITY_UNIT"
+            | "RATIO_UNIT"
+            | "MASS_MEASURE_WITH_UNIT"
+            | "AREA_MEASURE_WITH_UNIT"
+            | "VOLUME_MEASURE_WITH_UNIT"
+            | "TIME_MEASURE_WITH_UNIT"
+            | "RATIO_MEASURE_WITH_UNIT" => {}
             "PLANE_ANGLE_MEASURE_WITH_UNIT" => self.measure(number, &arguments, line)?,
             "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
             "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
@@ -1116,6 +1181,21 @@ impl Part21 {
             .iter()
             .any(|(name, _)| matches!(name.as_str(), "PLANE_ANGLE_UNIT" | "SOLID_ANGLE_UNIT"));
         let has_length_unit = parts.iter().any(|(name, _)| name == "LENGTH_UNIT");
+        let has_other_unit = parts.iter().any(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "MASS_UNIT"
+                    | "AREA_UNIT"
+                    | "VOLUME_UNIT"
+                    | "TIME_UNIT"
+                    | "FORCE_UNIT"
+                    | "ELECTRIC_CURRENT_UNIT"
+                    | "THERMODYNAMIC_TEMPERATURE_UNIT"
+                    | "AMOUNT_OF_SUBSTANCE_UNIT"
+                    | "LUMINOUS_INTENSITY_UNIT"
+                    | "RATIO_UNIT"
+            )
+        });
 
         for (name, args) in parts {
             match name.as_str() {
@@ -1149,22 +1229,37 @@ impl Part21 {
                 // Units and representation contexts are complex instances too; their parts were
                 // read above, and they carry no geometry of their own.
                 "SI_UNIT" => {
-                    self.si_unit_part(Some(number), args, line)?;
+                    if !has_other_unit || has_length_unit || has_angle_unit {
+                        self.si_unit_part(Some(number), args, line)?;
+                    }
                 }
                 "CONVERSION_BASED_UNIT" => {
                     if has_angle_unit && !has_length_unit {
                         let items = named(args, 1).map_err(malformed)?;
                         let measure = reference_of(items[0]).map_err(malformed)?;
                         self.angle_conversion_unit(Some(number), measure)?;
+                    } else if has_other_unit && !has_length_unit {
+                        // Non-length physical conversion unit (e.g. MASS_UNIT gram -> kg).
                     } else if !has_angle_unit || has_length_unit {
                         self.conversion_unit(Some(number), args, line)?;
                     }
                 }
                 "MEASURE_WITH_UNIT" => self.measure(number, args, line)?,
-                "LENGTH_UNIT" => {}
-                "NAMED_UNIT" => {}
-                "PLANE_ANGLE_UNIT" => {}
-                "SOLID_ANGLE_UNIT" => {}
+                "LENGTH_UNIT"
+                | "NAMED_UNIT"
+                | "PLANE_ANGLE_UNIT"
+                | "SOLID_ANGLE_UNIT"
+                | "MASS_UNIT"
+                | "AREA_UNIT"
+                | "VOLUME_UNIT"
+                | "TIME_UNIT"
+                | "FORCE_UNIT"
+                | "ELECTRIC_CURRENT_UNIT"
+                | "THERMODYNAMIC_TEMPERATURE_UNIT"
+                | "AMOUNT_OF_SUBSTANCE_UNIT"
+                | "LUMINOUS_INTENSITY_UNIT"
+                | "RATIO_UNIT"
+                | "TESSELLATED_SHAPE_REPRESENTATION" => {}
                 "PLANE_ANGLE_MEASURE_WITH_UNIT" => self.measure(number, args, line)?,
                 "GEOMETRIC_REPRESENTATION_CONTEXT" => {}
                 "PARAMETRIC_REPRESENTATION_CONTEXT" => {}
