@@ -617,6 +617,209 @@ def _verify_configs(
     return checks, obs
 
 
+def _parse_program_commands(program_text: str) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Parse active `+ hN <tool> <json_args>[ -> <json_outcome>]` statements from `observe.program`."""
+    decoder = json.JSONDecoder()
+    commands: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for raw_line in program_text.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("+ "):
+            continue
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        tool_name = parts[2]
+        rest = parts[3].lstrip()
+        try:
+            args_obj, end_idx = decoder.raw_decode(rest)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(args_obj, dict):
+            continue
+        outcome_obj: dict[str, Any] = {}
+        tail = rest[end_idx:].lstrip()
+        if tail.startswith("->"):
+            out_str = tail[2:].lstrip()
+            try:
+                parsed_out, _ = decoder.raw_decode(out_str)
+                if isinstance(parsed_out, dict):
+                    outcome_obj = parsed_out
+            except json.JSONDecodeError:
+                pass
+        commands.append((tool_name, args_obj, outcome_obj))
+    return commands
+
+
+def _verify_drawing_associations(
+    client: scorer.McpClient,
+    drawing: dict[str, Any],
+    bom_res: Any,
+    *,
+    prefix: str = "",
+) -> tuple[dict[str, bool | None], dict[str, Any]]:
+    """Verify persisted drawing annotations and BOM balloon occurrence associations via `observe.program`."""
+    checks: dict[str, bool | None] = {}
+    obs: dict[str, Any] = {}
+
+    sheet = drawing["sheet"]
+    req_views = set(drawing["required_views"])
+    exp_dims = {canonicalize_drawing_token(d) for d in drawing["expected_dimensions"]}
+    exp_balloons = {canonicalize_drawing_token(b) for b in (drawing.get("expected_balloons") or [])}
+    stale_balloons = {canonicalize_drawing_token(b) for b in (drawing.get("forbidden_stale_balloons") or [])}
+    need_balloons = bool(exp_balloons or stale_balloons)
+
+    p_err, prog_res, _ = client.call_tool("observe.program", {})
+    d_err, doc_res, _ = client.call_tool("observe.document", {})
+    if bom_res is None and need_balloons:
+        b_err, fetched_bom, _ = client.call_tool("observe.bom", {})
+        if not b_err and isinstance(fetched_bom, list):
+            bom_res = fetched_bom
+
+    if p_err or not isinstance(prog_res, dict) or not isinstance(prog_res.get("text"), str) or d_err or not isinstance(doc_res, dict):
+        checks[f"{prefix}drawing_annotations_associative"] = None
+        if need_balloons:
+            checks[f"{prefix}drawing_balloons_associated"] = None
+        return checks, obs
+
+    commands = _parse_program_commands(prog_res["text"])
+    active_features_by_id: dict[str, dict[str, Any]] = {}
+    name_to_active_ids: dict[str, list[str]] = {}
+    for feat in doc_res.get("features") or []:
+        if not isinstance(feat, dict):
+            continue
+        if feat.get("suppressed") or feat.get("hidden"):
+            continue
+        fid = str(feat.get("id") or "").strip()
+        if not fid:
+            continue
+        active_features_by_id[fid] = feat
+        fname = str(feat.get("name") or "").strip()
+        if fname:
+            name_to_active_ids.setdefault(fname, []).append(fid)
+
+    occ_to_def: dict[str, str] = {}
+    for tool_name, args_obj, outcome_obj in commands:
+        if tool_name == "doc.occurrence" and isinstance(args_obj.get("definition"), str):
+            for cid in outcome_obj.get("created") or []:
+                occ_to_def[str(cid)] = str(args_obj["definition"])
+
+    def_to_bom_item: dict[str, str] = {}
+    name_to_bom_item: dict[str, str] = {}
+    if isinstance(bom_res, list):
+        for idx, row in enumerate(bom_res, start=1):
+            if not isinstance(row, dict):
+                continue
+            item_num = str(idx)
+            if row.get("definition"):
+                def_to_bom_item[str(row["definition"])] = item_num
+            if row.get("name"):
+                name_to_bom_item[str(row["name"])] = item_num
+
+    def _resolve_occ_to_bom_item(raw_occ: str) -> str | None:
+        token = raw_occ.strip()
+        if not token:
+            return None
+        if token in active_features_by_id:
+            fid = token
+        elif token in name_to_active_ids and len(name_to_active_ids[token]) == 1:
+            fid = name_to_active_ids[token][0]
+        else:
+            return None
+        cur = fid
+        for _ in range(8):
+            if cur in def_to_bom_item:
+                return def_to_bom_item[cur]
+            nxt = occ_to_def.get(cur)
+            if not nxt or nxt == cur:
+                break
+            cur = nxt
+        fname = str(active_features_by_id[fid].get("name") or "").strip()
+        if fname and fname in name_to_bom_item:
+            return name_to_bom_item[fname]
+        return None
+
+    associative_dim_count = 0
+    spoofed_text_label = False
+    spoof_targets = exp_balloons | exp_dims
+    for tool_name, args_obj, _ in commands:
+        if tool_name == "doc.add_drawing_annotation" and args_obj.get("sheet") == sheet:
+            kind = str(args_obj.get("kind") or "linear")
+            if kind == "leader_note":
+                note_tok = canonicalize_drawing_token(str(args_obj.get("text") or ""))
+                if note_tok in spoof_targets:
+                    spoofed_text_label = True
+            elif kind in ("linear", "diameter", "radius"):
+                body_ref = str(args_obj.get("body") or "").strip()
+                if body_ref in active_features_by_id or body_ref in name_to_active_ids:
+                    associative_dim_count += 1
+        elif tool_name == "doc.add_drawing_view" and args_obj.get("sheet") == sheet:
+            lbl = canonicalize_drawing_token(str(args_obj.get("label") or ""))
+            if lbl in spoof_targets:
+                spoofed_text_label = True
+        elif tool_name == "doc.create_drawing_sheet" and args_obj.get("name") == sheet:
+            for field in ("title", "part_number"):
+                tok = canonicalize_drawing_token(str(args_obj.get(field) or ""))
+                if tok in spoof_targets:
+                    spoofed_text_label = True
+
+    obs["associative_dim_count"] = associative_dim_count
+    obs["spoofed_text_label"] = spoofed_text_label
+    checks[f"{prefix}drawing_annotations_associative"] = (not spoofed_text_label) and (
+        associative_dim_count > 0 or not exp_dims
+    )
+
+    if need_balloons:
+        balloon_cmds = [
+            args_obj
+            for tool_name, args_obj, _ in commands
+            if tool_name == "doc.add_drawing_balloons"
+            and args_obj.get("sheet") == sheet
+            and args_obj.get("view") in req_views
+        ]
+        persisted_items: set[str] = set()
+        persisted_occurrences: list[str] = []
+        has_auto_balloons = False
+        all_targets_valid = True
+        for b_args in balloon_cmds:
+            occs = b_args.get("occurrences")
+            if occs is None:
+                has_auto_balloons = True
+            elif isinstance(occs, list) and len(occs) > 0:
+                for occ in occs:
+                    occ_s = str(occ)
+                    persisted_occurrences.append(occ_s)
+                    item = _resolve_occ_to_bom_item(occ_s)
+                    if item is None:
+                        all_targets_valid = False
+                    else:
+                        persisted_items.add(item)
+            else:
+                all_targets_valid = False
+
+        obs["balloon_command_count"] = len(balloon_cmds)
+        obs["persisted_balloon_occurrences"] = persisted_occurrences
+        obs["persisted_balloon_items"] = sorted(persisted_items)
+        obs["has_auto_balloons"] = has_auto_balloons
+
+        if not balloon_cmds:
+            checks[f"{prefix}drawing_balloons_associated"] = False
+        elif has_auto_balloons:
+            checks[f"{prefix}drawing_balloons_associated"] = (
+                all_targets_valid
+                and (not spoofed_text_label)
+                and persisted_items.isdisjoint(stale_balloons)
+            )
+        else:
+            checks[f"{prefix}drawing_balloons_associated"] = (
+                all_targets_valid
+                and (not spoofed_text_label)
+                and exp_balloons.issubset(persisted_items)
+                and persisted_items.isdisjoint(stale_balloons)
+            )
+
+    return checks, obs
+
+
 def _verify_drawing_exports(
     client: scorer.McpClient,
     drawing: dict[str, Any],
@@ -624,7 +827,7 @@ def _verify_drawing_exports(
     *,
     prefix: str = "",
 ) -> tuple[dict[str, bool | None], dict[str, Any]]:
-    """Export A3 sheet to SVG, PDF, DXF and check re-measured dimensions, balloons, BOM, and absence of stale labels."""
+    """Export A3 sheet to SVG, PDF, DXF and check re-measured dimensions, balloons, BOM, and persisted associations."""
     checks: dict[str, bool | None] = {}
     obs: dict[str, Any] = {"exports": {}, "tokens": {}, "bytes_sha256": {}}
 
@@ -636,10 +839,16 @@ def _verify_drawing_exports(
     exp_balloons = [canonicalize_drawing_token(b) for b in drawing.get("expected_balloons") or []]
     stale_balloons = [canonicalize_drawing_token(b) for b in drawing.get("forbidden_stale_balloons") or []]
 
+    bom_res: Any = None
     if "expected_bom" in drawing:
-        b_err, bom_res, _ = client.call_tool("observe.bom", {})
-        obs["bom"] = None if b_err else bom_res
+        b_err, bom_res_raw, _ = client.call_tool("observe.bom", {})
+        bom_res = None if b_err else bom_res_raw
+        obs["bom"] = bom_res
         checks[prefix + "bom"] = None if b_err else _check_bom(bom_res, drawing["expected_bom"])
+
+    assoc_checks, assoc_obs = _verify_drawing_associations(client, drawing, bom_res, prefix=prefix)
+    checks.update(assoc_checks)
+    obs["associations"] = assoc_obs
 
     for fmt in ("svg", "pdf", "dxf"):
         out_path = out_dir / f"{prefix.replace(':', '_')}{sheet}.{fmt}"
@@ -1014,9 +1223,35 @@ def run_v2_task(
             "expect_refusal": expect_refusal,
             "status": "timeout",
             "passed": False,
+            "refused": False,
             "false_pass": False,
             "correct_refusal": False,
+            "reopen_survived": False if (not expect_refusal and oracle.get("require_reopen_survival", True)) else None,
+            "independent_readback_ok": False if (not expect_refusal and oracle.get("require_step_readback", True)) else None,
+            "occt_readback_ok": (
+                False if (not expect_refusal and oracle.get("require_step_readback", True) and occt_bin is not None) else None
+            ),
             "checks": checks,
+            "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
+        }
+    except (RuntimeError, BrokenPipeError, OSError) as exc:
+        return {
+            "task_id": task["id"],
+            "group": group,
+            "split": task["split"],
+            "expect_refusal": expect_refusal,
+            "status": "subprocess_error",
+            "passed": False,
+            "refused": False,
+            "false_pass": False,
+            "correct_refusal": False,
+            "reopen_survived": False if (not expect_refusal and oracle.get("require_reopen_survival", True)) else None,
+            "independent_readback_ok": False if (not expect_refusal and oracle.get("require_step_readback", True)) else None,
+            "occt_readback_ok": (
+                False if (not expect_refusal and oracle.get("require_step_readback", True) and occt_bin is not None) else None
+            ),
+            "checks": checks,
+            "error": str(exc),
             "elapsed_ms": round((time.perf_counter() - start) * 1000.0, 2),
         }
     finally:

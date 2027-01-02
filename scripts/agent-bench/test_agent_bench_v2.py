@@ -551,6 +551,106 @@ class AgentBenchV2ManifestAndUnitTests(unittest.TestCase):
             self.assertFalse(v2_scorer._verify_cadio_config_directives(cadio_path, oracle))
             self.assertTrue(v2_scorer._verify_cadio_config_directives(cadio_path, oracle_allow_extra))
 
+    def test_drawing_associations_reject_spoofed_leader_notes_and_wrong_occurrences(self) -> None:
+        """Regression: persisted BOM balloons & associative dims cannot be spoofed by leader notes."""
+        bom = [
+            {"definition": "f4", "name": "Vented housing", "quantity": 1},
+            {"definition": "f10", "name": "PCB", "quantity": 1},
+            {"definition": "f23", "name": "Cover", "quantity": 1},
+        ]
+        doc = {
+            "features": [
+                {"id": "f26", "name": "Vented housing", "suppressed": False, "hidden": False},
+                {"id": "f27", "name": "PCB", "suppressed": False, "hidden": False},
+                {"id": "f24", "name": "Cover", "suppressed": False, "hidden": False},
+            ]
+        }
+        base_prog = "\n".join([
+            '+ h1 doc.occurrence {"definition":"f4","quantity":1} -> {"created":["f26"]}',
+            '+ h2 doc.occurrence {"definition":"f10","quantity":1} -> {"created":["f27"]}',
+            '+ h3 doc.occurrence {"definition":"f23","quantity":1} -> {"created":["f24"]}',
+            '+ h4 doc.add_drawing_annotation {"body":"f26","entity_id":105,"kind":"linear","sheet":"PCB","view":"front"}',
+        ])
+        drawing = {
+            "sheet": "PCB",
+            "required_views": ["front"],
+            "expected_dimensions": ["38.00"],
+            "expected_balloons": ["1", "3"],
+        }
+
+        class FakeDrawClient:
+            def __init__(self, program_text: str) -> None:
+                self.program_text = program_text
+
+            def call_tool(self, name, args):
+                if name == "observe.program":
+                    return False, {"text": self.program_text}, {}
+                if name == "observe.document":
+                    return False, doc, {}
+                if name == "observe.bom":
+                    return False, bom, {}
+                return False, {}, {}
+
+        # 1. Leader notes spoofing balloon numbers "1" and "3" without doc.add_drawing_balloons.
+        spoof_prog = base_prog + "\n" + "\n".join([
+            '+ h5 doc.add_drawing_annotation {"body":"f26","kind":"leader_note","sheet":"PCB","text":"1","view":"front"}',
+            '+ h6 doc.add_drawing_annotation {"body":"f24","kind":"leader_note","sheet":"PCB","text":"3","view":"front"}',
+        ])
+        c_spoof, _ = v2_scorer._verify_drawing_associations(FakeDrawClient(spoof_prog), drawing, bom)
+        self.assertIs(c_spoof["drawing_balloons_associated"], False)
+        self.assertIs(c_spoof["drawing_annotations_associative"], False)
+
+        # 2. Wrong occurrence target (f27 = item 2 instead of f24 = item 3).
+        wrong_occ_prog = base_prog + '\n+ h5 doc.add_drawing_balloons {"occurrences":["f26","f27"],"sheet":"PCB","view":"front"}'
+        c_wrong, _ = v2_scorer._verify_drawing_associations(FakeDrawClient(wrong_occ_prog), drawing, bom)
+        self.assertIs(c_wrong["drawing_balloons_associated"], False)
+        self.assertIs(c_wrong["drawing_annotations_associative"], True)
+
+        # 3. Spoofed dimension leader note ("38.00") even with genuine balloons.
+        spoof_dim_prog = base_prog + "\n" + "\n".join([
+            '+ h5 doc.add_drawing_balloons {"occurrences":["f26","f24"],"sheet":"PCB","view":"front"}',
+            '+ h6 doc.add_drawing_annotation {"body":"f26","kind":"leader_note","sheet":"PCB","text":"38.00","view":"front"}',
+        ])
+        c_dim, _ = v2_scorer._verify_drawing_associations(FakeDrawClient(spoof_dim_prog), drawing, bom)
+        self.assertIs(c_dim["drawing_annotations_associative"], False)
+        self.assertIs(c_dim["drawing_balloons_associated"], False)
+
+        # 4. Genuine occurrence-linked BOM balloons + associative dimension -> passes!
+        good_prog = base_prog + '\n+ h5 doc.add_drawing_balloons {"occurrences":["f26","f24"],"sheet":"PCB","view":"front"}'
+        c_good, obs_good = v2_scorer._verify_drawing_associations(FakeDrawClient(good_prog), drawing, bom)
+        self.assertIs(c_good["drawing_balloons_associated"], True)
+        self.assertIs(c_good["drawing_annotations_associative"], True)
+        self.assertEqual(obs_good["persisted_balloon_items"], ["1", "3"])
+
+    def test_subprocess_crash_returns_failed_task_record_without_aborting_suite(self) -> None:
+        """Regression: crashing MCP executable (`/bin/false`) yields subprocess_error record, not suite crash."""
+        mini_manifest = copy.deepcopy(self.manifest)
+        mini_manifest["tasks"] = self.manifest["tasks"][:2]
+        mini_manifest["planted_negative_controls"] = []
+
+        # Direct task run with `/bin/false` returns a structured failure record.
+        false_bin = "/bin/false" if Path("/bin/false").exists() else sys.executable
+        if Path("/bin/false").exists():
+            res = v2_scorer.run_v2_task(mini_manifest["tasks"][0], false_bin, REPO_ROOT)
+            self.assertEqual(res["status"], "subprocess_error")
+            self.assertFalse(res["passed"])
+            self.assertFalse(res["false_pass"])
+            self.assertTrue(res.get("error"))
+
+            # Full parallel suite still finishes, writes every task outcome, and renders markdown!
+            report = v2_scorer.run_v2_suite(
+                mini_manifest,
+                false_bin,
+                REPO_ROOT,
+                workers=2,
+                verify_negative_controls=False,
+            )
+            self.assertEqual(len(report["tasks"]), 2)
+            self.assertEqual([t["status"] for t in report["tasks"]], ["subprocess_error", "subprocess_error"])
+            self.assertEqual(report["overall"]["pass_at_1_count"], 0)
+            md = v2_scorer.render_v2_markdown(report)
+            self.assertIn("subprocess_error", md)
+
 
 class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
     """End-to-end tests against the real headless `cadio mcp` binary (and OCCT when available)."""
@@ -605,6 +705,59 @@ class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
         self.assertIs(checks.get("config:ExtraBroken:zero_floating_bodies"), False)
         self.assertIs(checks.get("reopened_config:ExtraBroken:lint_clean"), False)
         self.assertIs(checks.get("reopened_config:ExtraBroken:zero_floating_bodies"), False)
+
+    def test_ad01_non_balloon_text_spoofing_balloons_rejected_live_and_reopened(self) -> None:
+        """End-to-end headless check: ad_01 with spoofed '1'/'5' drawing labels instead of BOM balloons fails live & reopen."""
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, _ = v2_scorer.load_v2_manifest()
+        ad01 = next(t for t in manifest["tasks"] if t["id"] == "ad_01_pcb_enclosure_a3_height_update")
+        # Update H=38 genuinely, skip `doc.add_drawing_balloons`, and spoof "1" and "5" as detail-view labels
+        # so the exported SVG/PDF/DXF text streams contain "1" and "5" without any BOM balloon association!
+        spoof_actions = [
+            {"tool": "doc.set_parameter", "args": {"name": "H", "expr": "38"}},
+            {
+                "tool": "doc.add_drawing_view",
+                "args": {
+                    "sheet": "PCB",
+                    "view": "d1",
+                    "kind": "detail",
+                    "parent": "front",
+                    "crop_center_mm": [0.0, 0.0],
+                    "crop_radius_mm": 10.0,
+                    "scale": 2.0,
+                    "origin_mm": [280.0, 90.0],
+                    "label": "1",
+                },
+            },
+            {
+                "tool": "doc.add_drawing_view",
+                "args": {
+                    "sheet": "PCB",
+                    "view": "d5",
+                    "kind": "detail",
+                    "parent": "front",
+                    "crop_center_mm": [0.0, 10.0],
+                    "crop_radius_mm": 10.0,
+                    "scale": 2.0,
+                    "origin_mm": [280.0, 200.0],
+                    "label": "5",
+                },
+            },
+        ]
+        res = v2_scorer.run_v2_task(ad01, cadio_bin, REPO_ROOT, actions_override=spoof_actions)
+        self.assertFalse(res["passed"], f"non-balloon text spoof MUST fail: {res}")
+        self.assertFalse(res["reopen_survived"], f"reopen must also reject non-balloon spoof: {res}")
+        checks = res["checks"]
+        # Confirm "1" and "5" really appeared in SVG/PDF/DXF text, proving why persisted BOM balloon checks are essential!
+        self.assertIs(checks.get("drawing_balloons_svg"), True)
+        self.assertIs(checks.get("drawing_balloons_pdf"), True)
+        self.assertIs(checks.get("drawing_balloons_dxf"), True)
+        self.assertIs(checks.get("drawing_balloons_associated"), False)
+        self.assertIs(checks.get("reopened_drawing_balloons_associated"), False)
+        self.assertIs(checks.get("drawing_annotations_associative"), False)
+        self.assertIs(checks.get("reopened_drawing_annotations_associative"), False)
 
 
 if __name__ == "__main__":
