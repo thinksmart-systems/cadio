@@ -1,6 +1,6 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -229,6 +229,10 @@
+@@ -229,6 +229,20 @@
      pub data: JsonValue,
  }
 
@@ -8,19 +8,31 @@
 +/// must still check the features of the device they actually receive.
 +pub const RAY_QUERY_REQUESTED: bool = cfg!(all(feature = "ray-query", any(target_os = "macos", windows)));
 +
++/// Host clock shared with Metal and the native replay scheduler.
++#[cfg(target_os = "macos")]
++pub fn host_ns() -> u64 {
++    (objc2_quartz_core::CACurrentMediaTime() * 1e9).round() as u64
++}
++
++/// Window, drawable and actual host presentation time (zero for dropped frames).
++#[cfg(target_os = "macos")]
++pub type Presentation = Box<dyn FnOnce(u64, usize, u64) + Send>;
++
  /// One frame of a GPU view, as its renderer encodes it.
  #[non_exhaustive]
  pub struct GpuFrame<'a> {
-@@ -242,6 +246,8 @@
+@@ -242,6 +256,10 @@
      time: Duration,
      encoder: &'a mut wgpu::CommandEncoder,
      events: &'a mut Vec<GpuEvent>,
 +    identity: Option<&'a std::sync::Arc<()>>,
 +    readback: Option<bool>,
++    #[cfg(target_os = "macos")]
++    present: Option<Presentation>,
      on_gpu_done: Vec<Box<dyn FnOnce() + Send + 'static>>,
  }
 
-@@ -300,6 +306,25 @@
+@@ -300,6 +318,37 @@
  }
 
  impl<'a> GpuFrame<'a> {
@@ -36,6 +48,18 @@
 +        self.identity
 +    }
 +
++    /// Observe display of this specific frame on a compatible native host.
++    #[cfg(target_os = "macos")]
++    pub fn on_presented(&mut self, callback: Presentation) {
++        self.present = Some(callback);
++    }
++
++    #[cfg(target_os = "macos")]
++    #[doc(hidden)]
++    pub fn take_presentation(&mut self) -> Option<Presentation> {
++        self.present.take()
++    }
++
 +    /// Whether the host will read the colour attachment back for display.
 +    /// A host without this information returns `None`. This reports the
 +    /// target chosen before submission, never proof of visible presentation.
@@ -46,12 +70,14 @@
      /// A frame of `parts` (made by the runtime that runs renderers).
      pub fn new(parts: GpuFrameParts<'a>) -> Self {
          let GpuFrameParts {
-@@ -325,6 +350,8 @@
+@@ -325,6 +374,10 @@
              time,
              encoder,
              events,
 +            identity: None,
 +            readback: None,
++            #[cfg(target_os = "macos")]
++            present: None,
              on_gpu_done: Vec::new(),
          }
      }

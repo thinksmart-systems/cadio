@@ -60,6 +60,10 @@ tokio = { version = "1", features = ["rt-multi-thread"], default-features = fals
 nsh-updater = { version = "=0.11.0", optional = true }
 env_filter = { version = "2", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAMetalLayer", "CALayer", "CATransaction", "objc2-metal", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColorSpace"] }
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6.5" }
 block2 = { version = "0.6.2", optional = true }
@@ -85,7 +89,7 @@ default-features = false
 version = "0.3.2"
 features = [
     "std", "block2", "objc2-io-surface", "MTLAllocation", "MTLCommandBuffer", "MTLCommandQueue",
-    "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes",
+    "MTLDrawable", "objc2-core-foundation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes",
 ]
 optional = true
 default-features = false

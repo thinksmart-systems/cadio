@@ -25,9 +25,9 @@ Use `--path` and `--control` to select non-default entries. The manifest fixes b
 
 ## Evidence boundary
 
-- `inputs.jsonl` uses runner-relative nanoseconds. The app writes `CADIO_GLINT` JSON lines to `app.log` when `CADIO_GLINT_TRACE=1`. The app clock starts at its first event. Sequence numbers join the two streams. The driver never subtracts timestamps from different clocks.
+- `inputs.jsonl` uses runner-relative nanoseconds. The app writes `CADIO_GLINT` JSON lines to `app.log` when `CADIO_GLINT_TRACE=1`. On macOS the app uses the Metal host clock. Elsewhere its clock starts at its first event. Sequence numbers join the two streams. The driver never subtracts timestamps from different clocks.
 - `frames.jsonl` keeps the encode and GPU callback times separately. The worker generation links a completed upload to its original scene, view epoch and input. Repeat blits and raster fallback have their own paths. Renderer transfer counts exclude host readbacks. Unknown values remain null.
-- `report.json` counts inputs and states per window. The timing scorer expects matching native presentation and independently decoded frame IDs. It includes boundary gaps and drained inputs and uses nearest-rank percentiles. The patch scorer requires 100 matched endpoints per region and checks adjacent patches, independent reference batches, third-frame residual and release delay. Synthetic tests exercise rejection only. Full 4K reference images, optical controls, physical pick latency and visible marker correlation are still unmeasured.
+- `report.json` counts inputs and states per window. Metal events provide separate display and callback times. Zero display time records a drop. Absent or invalid feedback invalidates timing. It includes boundary gaps and drained inputs and uses nearest-rank percentiles. The patch scorer requires 100 matched endpoints per region and checks adjacent patches, independent reference batches, third-frame residual and release delay. Synthetic tests exercise rejection only. Full 4K reference images, optical controls, physical pick latency and flagship comparisons are still unmeasured.
 - On macOS, optionally compile `swiftc -parse-as-library scripts/tests/viewport-frames-macos.swift -o /tmp/glint-observer` and add `--observer /tmp/glint-observer` to a **separate smoke**. With existing screen recording permission this records the arrival times and digests of changed centre pixels in this app's window. Neither ScreenCaptureKit arrival nor IOSurface publication establishes the display instant.
 
 ## Base evidence
@@ -42,3 +42,11 @@ A 256 × 16 pixel marker identifies the encoded frame in that window. The observ
 decodes its sync word and verifies an inverted copy. Check `observed_markers` and
 `unknown_markers` in the report. This opt-in pass changes pixels and cannot
 qualify timing or image quality. The unmarked run remains the default.
+
+For an unmarked release replay supply `--marker-run /path/to/marked-smoke`.
+Keep the executable, case, path, control, OS and manifest identical. Require at
+least two distinct independently decoded IDs, all confirmed by native feedback,
+and no unknown IDs. Frame IDs are local to each process. Each timed frame uses
+its own callback, never an ID copied from another run. Exit codes 0 and 1 cover
+the two timing windows only (pass or fail), 2 means unavailable. Smoke always
+returns 2. Check the hardware, warmup and quality evidence independently.

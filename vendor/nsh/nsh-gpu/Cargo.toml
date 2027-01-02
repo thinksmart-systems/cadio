@@ -47,6 +47,9 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CABase", "objc2-core-foundation"] }
+
 [build-dependencies]
 diffy = "0.4"
 flate2 = "1"

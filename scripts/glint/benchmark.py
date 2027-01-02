@@ -86,7 +86,7 @@ def timing(inputs, frames):
     """One trace, confirmed native times relative to the input window start."""
     result = dict(status="unavailable", inputs=len(inputs), records=len(frames))
     if not frames or any(not f.get("frame") or f.get("source") != "native_present" or
-                         f.get("marker") != f.get("frame") for f in frames):
+                         f.get("marker", f["frame"]) != f["frame"] for f in frames):
         return result
     result["status"] = "fail"
     if len(inputs) != COUNT or inputs[0] < 0 or inputs[-1] >= 60*NS or any(
@@ -168,7 +168,13 @@ def joined(events):
     # Presentation and visible IDs are independent of GPU completion.
     def frame_map(event, field="ns"):
         return {e["frame"]: e[field] for e in events if e["event"] == event}
-    present, done = frame_map("native_present"), frame_map("gpu_done")
+    present = {}
+    for e in events:
+        if e["event"] == "native_present":
+            if e["frame"] in present:
+                raise ValueError("duplicate native presentation")
+            present[e["frame"]] = e
+    done = frame_map("gpu_done")
     markers = frame_map("visible_marker", "decoded")
     inputs = {e["seq"]: e["ns"] for e in events if e["event"] == "input"}
     results = {e["seq"]: e["ns"] for e in events if e["event"] == "result" and e["ok"]}
@@ -184,7 +190,13 @@ def joined(events):
             continue
         src = e["source"]
         frame = e["frame"]
-        row = dict(e, gpu_done_ns=done.get(frame), present_ns=present.get(frame), marker=markers.get(frame))
+        callback = present.get(frame, {})
+        display = callback.get("display_ns")
+        valid = (isinstance(display, int) and e["ns"] <= display <= callback["ns"] and
+                 callback.get("window") is not None and callback.get("drawable_id") is not None)
+        row = dict(e, gpu_done_ns=done.get(frame), present_ns=display if valid else None,
+                   callback_ns=callback.get("ns"), dropped=display == 0, marker=markers.get(frame),
+                   window=callback.get("window"), drawable_id=callback.get("drawable_id"))
         if src["path"] == "offload":
             state = jobs.get(src["generation"])
             worker = readbacks.get((src["generation"], src["moving"], src["spp"]))
@@ -202,19 +214,22 @@ def summarize(run, events, rows):
     relevant = [r for r in rows if first <= (r["source"].get("state") or {}).get("seq", 0) < end]
     run.update(received=len(inputs), missing=run["expected"]-len(inputs),
                encoded_states=len({r["source"]["state"]["seq"] for r in relevant}))
+    run["dropped"] = sum(r["dropped"] for r in relevant)
     confirmed = []
     for r in relevant:
         src = r["source"]
-        if (r["present_ns"] is None or r["marker"] is None or r["gpu_done_ns"] is None or
+        if r["dropped"]:
+            continue
+        if (not inputs or r["present_ns"] is None or r["gpu_done_ns"] is None or
                 r["applied_ns"] is None or r["debug"] or r["drawable"] != manifest["drawable"] or
                 src["path"] not in ("direct", "offload") or r["present_ns"] < r["ns"]):
             continue
         state = src["state"]
         confirmed.append(dict(ns=r["present_ns"]-inputs[0], seq=state["seq"]-first+1,
-                              frame=r["frame"], marker=r["marker"], source="native_present", pose=state["pose"]))
+                              frame=r["frame"], source="native_present", pose=state["pose"]))
     run["timing"] = timing([x-inputs[0] for x in inputs], confirmed)
-    run["unconfirmed"] = len(relevant)-len(confirmed)
-    if run["unconfirmed"]:
+    run["unconfirmed"] = len(relevant)-len(confirmed)-run["dropped"]
+    if run["unconfirmed"] or len({r["window"] for r in relevant}) > 1:
         run["timing"]["status"] = "unavailable"
 
 
@@ -390,6 +405,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--observer", type=Path, help="compiled viewport-frames-macos.swift for smoke only")
+    parser.add_argument("--marker-run", type=Path, help="independent marked smoke directory")
     args = parser.parse_args()
     validate(manifest)
     if os.environ.get("CADIO_GLINT_MARKER") == "1" and not (args.observer and args.smoke):
@@ -443,6 +459,11 @@ def main():
             report["unknown_markers"] = sorted(observed - encoded)
             events.extend(dict(event="visible_marker", frame=n, decoded=n) for n in observed & encoded)
         rows = joined(events)
+        displayed = {r["frame"] for r in rows if r["present_ns"] is not None}
+        report.update(presented=len(displayed), dropped=sum(r["dropped"] for r in rows))
+        if "observed_markers" in report:
+            report["matched"] = sorted(displayed.intersection(report["observed_markers"]))
+            report["unmatched"] = sorted(set(report["observed_markers"]) - displayed)
         with (args.out/"frames.jsonl").open("w") as out:
             for frame in rows:
                 out.write(json.dumps(frame)+"\n")
@@ -456,11 +477,27 @@ def main():
             report["reason"] = "no instrumented RT frames"
         elif any(r["debug"] for r in rows):
             report["reason"] = "debug build"
+        elif args.smoke:
+            report["reason"] = "smoke only"
+        elif displayed:
+            report["reason"] = "independent marker verification required"
+            if args.marker_run:
+                marker = json.loads((args.marker_run/"report.json").read_text())
+                if (not marker.get("smoke") or "error" in marker or len(marker.get("matched", [])) < 2
+                        or marker["unknown_markers"] or marker["unmatched"]
+                        or any(report[k] != marker[k] for k in
+                               ("case", "path", "control", "exe_sha256", "manifest_sha256", "os"))):
+                    raise ValueError("independent marker check failed")
+                report["marker_run"] = str(args.marker_run.resolve())
+                statuses = [r["timing"]["status"] for r in report["runs"] if r["label"].startswith("timed-")]
+                if len(statuses) == manifest["runs"] and "unavailable" not in statuses:
+                    report["status"] = "pass" if all(s == "pass" for s in statuses) else "fail"
+                    report["reason"] = "timing only, device and quality gates separate"
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         report["reason"] = str(exc)
     (args.out/"report.json").write_text(json.dumps(report, indent=2)+"\n")
     print(json.dumps(report))
-    return 2
+    return {"pass":0, "fail":1, "unavailable":2}[report["status"]]
 
 
 if __name__ == "__main__":
