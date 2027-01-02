@@ -1009,6 +1009,35 @@ class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
         self.assertTrue(res_valid_top["passed"], f"valid view 'top' missing-occurrence refusal should pass: {res_valid_top}")
         self.assertTrue(res_valid_top["correct_refusal"])
 
+    def test_ad04_rejects_recreated_view_that_drops_required_zigzag_break(self) -> None:
+        """End-to-end headless check: ad_04 fails live & reopen if beam_sheet/front is restated without its break."""
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, _ = v2_scorer.load_v2_manifest()
+        ad04 = next(t for t in manifest["tasks"] if t["id"] == "ad_04_unseen_broken_beam_true_dimension_update")
+
+        # Perform the genuine L=180 geometry edit, then reissue `doc.add_drawing_view` for `beam_sheet/front`,
+        # wiping the required horizontal zigzag break [-25, 25], gap_mm=8 while keeping annotations/balloons!
+        unbroken_actions = list(ad04["reference_actions"]) + [
+            {
+                "tool": "doc.add_drawing_view",
+                "args": {
+                    "sheet": "beam_sheet",
+                    "view": "front",
+                    "kind": "orthographic",
+                    "direction": "front",
+                    "origin_mm": [180.0, 120.0],
+                },
+            }
+        ]
+        res = v2_scorer.run_v2_task(ad04, cadio_bin, REPO_ROOT, actions_override=unbroken_actions)
+        self.assertFalse(res["passed"], f"removing required zigzag break MUST fail: {res}")
+        self.assertFalse(res["reopen_survived"], f"reopen must also reject removed break: {res}")
+        self.assertIs(res["checks"].get("drawing_dimensions_svg"), True)
+        self.assertIs(res["checks"].get("drawing_breaks_preserved"), False)
+        self.assertIs(res["checks"].get("reopened_drawing_breaks_preserved"), False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,7 +60,7 @@ assertion):
   `sha256: f2b6480fc3ac0c7804cc8d3fd35231598eb26e7c7b4042c03b9a924db9fc1697`)
 - **Frozen v2 manifest**: `scripts/agent-bench/tasks_v2.json` (`agent-bench-v2`, 18 tasks + 8
   planted negative controls,
-  `sha256: 7c1866ed805a7b99d869542b469a86af806841776d5d47fc9d0d83ebaf29080a`)
+  `sha256: dc417e61bc87b877fa0574a56b6cf7c2b95cb97b7c63353df787d108d6e98f6e`)
 
 | Dimension (`group`) | Tasks (`dev` / `unseen`) | Nominal / Refusal | Planted Negative Controls | Core Verifier Oracles |
 | --- | --- | --- | --- | --- |

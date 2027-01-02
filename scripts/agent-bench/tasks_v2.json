@@ -7415,7 +7415,17 @@
               2
             ]
           ],
-          "require_deterministic_reexport": true
+          "require_deterministic_reexport": true,
+          "required_breaks": [
+            {
+              "view": "front",
+              "orientation": "horizontal",
+              "start_mm": -25.0,
+              "end_mm": 25.0,
+              "gap_mm": 8.0,
+              "style": "zigzag"
+            }
+          ]
         }
       }
     },

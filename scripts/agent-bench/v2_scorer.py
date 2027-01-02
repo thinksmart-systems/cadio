@@ -137,6 +137,22 @@ def _validate_drawing_oracle(drawing: Any) -> list[str]:
                 errs.append(f"drawing.{key} must be a list of non-empty strings")
     if "expected_bom" in drawing and not _validate_bom_spec(drawing["expected_bom"]):
         errs.append("drawing.expected_bom must be [[name, quantity], ...]")
+    if "required_breaks" in drawing:
+        rbs = drawing["required_breaks"]
+        if not isinstance(rbs, list) or not rbs:
+            errs.append("drawing.required_breaks must be a non-empty list")
+        else:
+            for br in rbs:
+                if not (
+                    isinstance(br, dict)
+                    and isinstance(br.get("view"), str)
+                    and br["view"]
+                    and scorer.is_finite_number(br.get("start_mm"))
+                    and scorer.is_finite_number(br.get("end_mm"))
+                    and scorer.is_finite_number(br.get("gap_mm"))
+                    and float(br["gap_mm"]) > 0
+                ):
+                    errs.append(f"invalid drawing.required_breaks entry: {br!r}")
     return errs
 
 
@@ -722,6 +738,7 @@ def _verify_drawing_associations(
     exp_dims = {canonicalize_drawing_token(d) for d in drawing["expected_dimensions"]}
     exp_balloons = {canonicalize_drawing_token(b) for b in (drawing.get("expected_balloons") or [])}
     stale_balloons = {canonicalize_drawing_token(b) for b in (drawing.get("forbidden_stale_balloons") or [])}
+    required_breaks = drawing.get("required_breaks") or []
     need_balloons = bool(exp_balloons or stale_balloons)
 
     p_err, prog_res, _ = client.call_tool("observe.program", {})
@@ -735,6 +752,8 @@ def _verify_drawing_associations(
         checks[f"{prefix}drawing_annotations_associative"] = None
         if need_balloons:
             checks[f"{prefix}drawing_balloons_associated"] = None
+        if required_breaks:
+            checks[f"{prefix}drawing_breaks_preserved"] = None
         return checks, obs
 
     commands = _parse_program_commands(prog_res["text"])
@@ -797,6 +816,7 @@ def _verify_drawing_associations(
     associative_dim_count = 0
     spoofed_text_label = False
     spoof_targets = exp_balloons | exp_dims
+    active_breaks_by_view: dict[str, list[dict[str, Any]]] = {}
     for tool_name, args_obj, _ in commands:
         if tool_name == "doc.add_drawing_annotation" and args_obj.get("sheet") == sheet:
             kind = str(args_obj.get("kind") or "linear")
@@ -812,6 +832,31 @@ def _verify_drawing_associations(
             lbl = canonicalize_drawing_token(str(args_obj.get("label") or ""))
             if lbl in spoof_targets:
                 spoofed_text_label = True
+            vname = str(args_obj.get("view") or "").strip()
+            if vname:
+                # `DrawingSheet::with_view()` replaces the view spec with an empty break list.
+                active_breaks_by_view[vname] = []
+        elif tool_name == "doc.add_drawing_break" and args_obj.get("sheet") == sheet:
+            vname = str(args_obj.get("view") or "").strip()
+            if (
+                vname
+                and scorer.is_finite_number(args_obj.get("start_mm"))
+                and scorer.is_finite_number(args_obj.get("end_mm"))
+                and scorer.is_finite_number(args_obj.get("gap_mm"))
+            ):
+                s_mm = float(args_obj["start_mm"])
+                e_mm = float(args_obj["end_mm"])
+                style = str(args_obj.get("style") or "zigzag").strip().lower()
+                if style == "scurve":
+                    style = "s_curve"
+                orient = str(args_obj.get("orientation") or "horizontal").strip().lower()
+                active_breaks_by_view.setdefault(vname, []).append({
+                    "orientation": orient,
+                    "start_mm": min(s_mm, e_mm),
+                    "end_mm": max(s_mm, e_mm),
+                    "gap_mm": float(args_obj["gap_mm"]),
+                    "style": style,
+                })
         elif tool_name == "doc.create_drawing_sheet" and args_obj.get("name") == sheet:
             for field in ("title", "part_number"):
                 tok = canonicalize_drawing_token(str(args_obj.get(field) or ""))
@@ -823,6 +868,32 @@ def _verify_drawing_associations(
     checks[f"{prefix}drawing_annotations_associative"] = (not spoofed_text_label) and (
         associative_dim_count > 0 or not exp_dims
     )
+
+    if required_breaks:
+        obs["active_breaks_by_view"] = active_breaks_by_view
+        breaks_ok = True
+        for req in required_breaks:
+            vname = str(req["view"])
+            req_orient = str(req.get("orientation", "horizontal")).strip().lower()
+            req_style = str(req.get("style", "zigzag")).strip().lower()
+            if req_style == "scurve":
+                req_style = "s_curve"
+            req_start = min(float(req["start_mm"]), float(req["end_mm"]))
+            req_end = max(float(req["start_mm"]), float(req["end_mm"]))
+            req_gap = float(req["gap_mm"])
+            tol = float(req.get("tolerance", 1e-4))
+            matched = any(
+                b["orientation"] == req_orient
+                and b["style"] == req_style
+                and abs(b["start_mm"] - req_start) <= tol
+                and abs(b["end_mm"] - req_end) <= tol
+                and abs(b["gap_mm"] - req_gap) <= tol
+                for b in active_breaks_by_view.get(vname, [])
+            )
+            if not matched:
+                breaks_ok = False
+                break
+        checks[f"{prefix}drawing_breaks_preserved"] = breaks_ok
 
     if need_balloons:
         balloon_cmds = [
