@@ -216,6 +216,11 @@ pub enum PluginError {
     InvalidSchema(String),
     InvalidRecipe(String),
     PluginRefused(String),
+    InvalidDigest(String),
+    DigestMismatch { expected: String, actual: String },
+    DisallowedSourceConstruct { construct: String, reason: String },
+    InsecureSource(String),
+    PackageFetchFailed { source: String, reason: String },
 }
 
 impl fmt::Display for PluginError {
@@ -263,6 +268,19 @@ impl fmt::Display for PluginError {
             Self::InvalidSchema(msg) => write!(f, "invalid custom feature schema: {msg}"),
             Self::InvalidRecipe(msg) => write!(f, "invalid custom feature geometry recipe: {msg}"),
             Self::PluginRefused(msg) => write!(f, "custom feature refused parameters: {msg}"),
+            Self::InvalidDigest(msg) => write!(f, "invalid SHA-256 digest pin: {msg}"),
+            Self::DigestMismatch { expected, actual } => write!(
+                f,
+                "SHA-256 digest mismatch: expected `{expected}`, computed `{actual}`"
+            ),
+            Self::DisallowedSourceConstruct { construct, reason } => write!(
+                f,
+                "disallowed construct `{construct}` in .rs package source: {reason}"
+            ),
+            Self::InsecureSource(msg) => write!(f, "insecure package source refused: {msg}"),
+            Self::PackageFetchFailed { source, reason } => {
+                write!(f, "failed to load package from `{source}`: {reason}")
+            }
         }
     }
 }

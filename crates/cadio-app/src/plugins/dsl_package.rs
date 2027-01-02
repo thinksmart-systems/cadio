@@ -46,28 +46,12 @@ pub struct DslFeaturePackage {
 }
 
 impl DslFeaturePackage {
-    /// Parse, validate metadata & parameter schema, and dry-run default evaluation of a `.rs`
-    /// custom feature package source string.
+    /// Parse, statically audit, validate metadata & parameter schema, and dry-run default
+    /// evaluation of a `.rs` custom feature package source string.
     pub fn from_source(source: &str) -> Result<Self, PluginError> {
-        if source.len() > MAX_DSL_SOURCE_BYTES {
-            return Err(PluginError::InvalidDslPackage(format!(
-                "DSL package source size {} bytes exceeds limit {MAX_DSL_SOURCE_BYTES} bytes",
-                source.len()
-            )));
-        }
-        let (schema, constraints) = parse_dsl_header_schema(source)?;
-        schema.validate()?;
-        validate_constraints(&schema, &constraints)?;
+        let pkg = Self::parse_and_validate_without_dry_run(source)?;
 
-        let sha256 = sha256_hex(source.as_bytes());
-        let pkg = Self {
-            schema,
-            source: source.to_owned(),
-            sha256,
-            constraints,
-        };
-
-        // Dry-run default parameters upfront so broken DSL packages refuse cleanly on registration.
+        // Dry-run default parameters upfront so broken external DSL packages refuse cleanly on registration.
         let defaults = pkg
             .schema
             .to_custom_feature_schema()
@@ -75,6 +59,87 @@ impl DslFeaturePackage {
             .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
         let _ = pkg.lower("__validate__", &defaults)?;
         Ok(pkg)
+    }
+
+    /// Parse and validate a compile-time bundled official `.rs` package without running an eager
+    /// `eval_rust_dsl` dry-run during cold startup (`Session::new()`). All bundled packages are
+    /// exhaustively verified by integration tests and still execute full validation on `lower()`.
+    pub(crate) fn from_bundled_source(source: &str) -> Result<Self, PluginError> {
+        Self::parse_and_validate_without_dry_run(source)
+    }
+
+    fn parse_and_validate_without_dry_run(source: &str) -> Result<Self, PluginError> {
+        if source.len() > MAX_DSL_SOURCE_BYTES {
+            return Err(PluginError::InvalidDslPackage(format!(
+                "DSL package source size {} bytes exceeds limit {MAX_DSL_SOURCE_BYTES} bytes",
+                source.len()
+            )));
+        }
+        validate_dsl_source_safety(source)?;
+        let (schema, constraints) = parse_dsl_header_schema(source)?;
+        schema.validate()?;
+        validate_constraints(&schema, &constraints)?;
+
+        let sha256 = sha256_hex(source.as_bytes());
+        Ok(Self {
+            schema,
+            source: source.to_owned(),
+            sha256,
+            constraints,
+        })
+    }
+
+    /// Validate `params` against this package's `@param` bounds and `@require` geometric
+    /// invariants (coercing integral JSON floats for `count` parameters), returning the
+    /// specialized `.rs` source text in a single linear pass.
+    pub fn validate_and_specialize(&self, params: &Value) -> Result<String, PluginError> {
+        let coerced = coerce_schema_overrides(&self.schema, params, false)?;
+        let validated = self
+            .schema
+            .to_custom_feature_schema()
+            .validate_params(&coerced)
+            .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
+        enforce_constraints(&self.schema, &self.constraints, &validated)?;
+        specialize_dsl_source(&self.source, &self.schema, &validated, false)
+    }
+
+    /// Validate `overrides` against this package's `@param` bounds and `@require` geometric
+    /// invariants while **preserving** the current `const` values already embedded in `self.source`
+    /// for any unspecified parameter (rather than resetting omitted fields back to header defaults).
+    ///
+    /// Integral numeric overrides for `count` parameters (e.g. `6.0` from URL query or JSON float
+    /// parsing) are converted to exact JSON integers before schema validation, while fractional
+    /// values (`6.5`) are still rejected. Unspecified declarations (including multiline ones) are
+    /// left byte-for-byte untouched.
+    pub fn validate_and_specialize_preserving_current(
+        &self,
+        overrides: &Value,
+    ) -> Result<String, PluginError> {
+        let merged = coerce_schema_overrides(&self.schema, overrides, true)?;
+        let override_keys: BTreeSet<&str> = merged
+            .as_object()
+            .map(|obj| obj.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut base = extract_current_const_values(&self.source, &self.schema);
+        if let Some(obj) = merged.as_object() {
+            for (k, v) in obj {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        let validated = self
+            .schema
+            .to_custom_feature_schema()
+            .validate_params(&Value::Object(base))
+            .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
+        enforce_constraints(&self.schema, &self.constraints, &validated)?;
+        if override_keys.is_empty() {
+            return Ok(self.source.clone());
+        }
+        let overridden_only: BTreeMap<String, Value> = validated
+            .into_iter()
+            .filter(|(k, _)| override_keys.contains(k.as_str()))
+            .collect();
+        specialize_dsl_source(&self.source, &self.schema, &overridden_only, true)
     }
 
     /// Substitute validated parameters into the `.rs` source, evaluate via `cadio_design`,
@@ -85,7 +150,7 @@ impl DslFeaturePackage {
         params: &BTreeMap<String, Value>,
     ) -> Result<Vec<Record>, PluginError> {
         enforce_constraints(&self.schema, &self.constraints, params)?;
-        let specialized = specialize_dsl_source(&self.source, &self.schema, params)?;
+        let specialized = specialize_dsl_source(&self.source, &self.schema, params, false)?;
         let evaluated = cadio_design::eval_rust_dsl(&specialized)
             .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
 
@@ -679,21 +744,47 @@ fn parse_param_default(
     }
 }
 
+#[derive(Clone, Copy)]
+enum ParamReplacement {
+    Float(f64),
+    Int(i64),
+    Bool(bool),
+}
+
+fn format_dsl_f64(value: f64) -> String {
+    let rendered = format!("{value}");
+    if rendered.contains('.') || rendered.contains('e') || rendered.contains('E') {
+        rendered
+    } else {
+        format!("{rendered}.0")
+    }
+}
+
+/// Rewrite all declared numeric, count, and bool `const` parameter declarations in a single
+/// linear scan (`O(L)`) over the `.rs` source string instead of `O(P * L)` full-string clones.
 fn specialize_dsl_source(
     source: &str,
     schema: &PackageSchema,
     params: &BTreeMap<String, Value>,
+    only_present: bool,
 ) -> Result<String, PluginError> {
-    let mut current = source.to_owned();
+    if schema.params.is_empty() {
+        return Ok(source.to_owned());
+    }
+
+    let mut targets: BTreeMap<&str, ParamReplacement> = BTreeMap::new();
     for spec in &schema.params {
-        let val = params.get(&spec.id).unwrap_or(&spec.default);
-        match spec.kind {
+        let val = match params.get(&spec.id) {
+            Some(v) => v,
+            None if only_present => continue,
+            None => &spec.default,
+        };
+        let replacement = match spec.kind {
             PackageParamKind::Length | PackageParamKind::Angle => {
                 let num = val.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
                     PluginError::DslEvaluation(format!("parameter `{}` must be finite", spec.id))
                 })?;
-                current = cadio_design::rewrite_param_literal(&current, &spec.id, num)
-                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                ParamReplacement::Float(num)
             }
             PackageParamKind::Count => {
                 let n = val.as_i64().ok_or_else(|| {
@@ -702,8 +793,7 @@ fn specialize_dsl_source(
                         spec.id
                     ))
                 })?;
-                current = cadio_design::rewrite_param_literal(&current, &spec.id, n as f64)
-                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                ParamReplacement::Int(n)
             }
             PackageParamKind::Bool => {
                 let flag = val.as_bool().ok_or_else(|| {
@@ -712,54 +802,418 @@ fn specialize_dsl_source(
                         spec.id
                     ))
                 })?;
-                current = rewrite_bool_const(&current, &spec.id, flag)?;
+                ParamReplacement::Bool(flag)
             }
+        };
+        targets.insert(spec.id.as_str(), replacement);
+    }
+
+    let mut out = String::with_capacity(source.len() + 64);
+    let mut replaced: BTreeSet<&str> = BTreeSet::new();
+    let mut lex = RustLineLexState::default();
+
+    for (line_idx, line) in source.lines().enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        if lex.advance_line_is_clean_top_level(line)
+            && let Some((name, rewritten)) = try_rewrite_const_line(line, &targets, &replaced)
+        {
+            out.push_str(&rewritten);
+            replaced.insert(name);
+        } else {
+            out.push_str(line);
+        }
+    }
+    if source.ends_with('\n') {
+        out.push('\n');
+    }
+
+    // Fallback to comment/string-stripped top-level span rewriting (and `cadio_design` AST rewrite
+    // as final fallback) for multiline, inline-commented, or multi-declaration lines.
+    let mut current = out;
+    for spec in &schema.params {
+        if replaced.contains(spec.id.as_str()) {
+            continue;
+        }
+        match targets.get(spec.id.as_str()).copied() {
+            Some(rep @ ParamReplacement::Float(num)) => {
+                if let Some(updated) = rewrite_const_in_source(&current, &spec.id, rep) {
+                    current = updated;
+                } else {
+                    current = cadio_design::rewrite_param_literal(&current, &spec.id, num)
+                        .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                }
+            }
+            Some(rep @ ParamReplacement::Int(n)) => {
+                if let Some(updated) = rewrite_const_in_source(&current, &spec.id, rep) {
+                    current = updated;
+                } else {
+                    current = cadio_design::rewrite_param_literal(&current, &spec.id, n as f64)
+                        .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                }
+            }
+            Some(rep @ ParamReplacement::Bool(_)) => {
+                current = rewrite_const_in_source(&current, &spec.id, rep).ok_or_else(|| {
+                    PluginError::InvalidDslPackage(format!(
+                        "declared bool parameter `{}` has no matching `const {}: bool = ...;` in .rs source",
+                        spec.id, spec.id
+                    ))
+                })?;
+            }
+            None => {}
         }
     }
     Ok(current)
 }
 
-fn rewrite_bool_const(source: &str, name: &str, value: bool) -> Result<String, PluginError> {
-    let mut out = Vec::new();
-    let mut replaced = false;
-    let literal = if value { "true" } else { "false" };
+fn coerce_schema_overrides(
+    schema: &PackageSchema,
+    raw: &Value,
+    reject_unknown: bool,
+) -> Result<Value, PluginError> {
+    if raw.is_null() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    let Some(obj) = raw.as_object() else {
+        return Err(PluginError::InvalidSchema(
+            "custom feature parameters must be a JSON object".to_owned(),
+        ));
+    };
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        let Some(spec) = schema.params.iter().find(|p| p.id == *k) else {
+            if reject_unknown {
+                return Err(PluginError::InvalidSchema(format!(
+                    "unknown parameter `{k}` for `{}`",
+                    schema.type_id
+                )));
+            }
+            out.insert(k.clone(), v.clone());
+            continue;
+        };
+        if spec.kind == PackageParamKind::Count
+            && v.as_i64().is_none()
+            && let Some(num) = v.as_f64()
+            && num.is_finite()
+            && num.fract() == 0.0
+            && num >= (i64::MIN as f64)
+            && num <= (i64::MAX as f64)
+        {
+            out.insert(k.clone(), Value::from(num as i64));
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(Value::Object(out))
+}
 
-    for line in source.lines() {
-        let code_only = line.split_once("//").map_or(line, |(head, _)| head).trim();
-        let code_no_pub = code_only.strip_prefix("pub ").map_or(code_only, str::trim);
-        let prefix = format!("const {name}");
-        if !replaced && code_no_pub.starts_with(&prefix) {
-            let after_name = &code_no_pub[prefix.len()..];
-            let valid_boundary = after_name
-                .bytes()
-                .next()
-                .is_some_and(|b| b == b':' || b.is_ascii_whitespace());
-            if valid_boundary && code_no_pub.contains("bool") && code_no_pub.ends_with(';') {
-                let indent_len = line.len() - line.trim_start().len();
-                let indent = &line[..indent_len];
-                let vis = if code_only.starts_with("pub ") {
-                    "pub "
-                } else {
-                    ""
-                };
-                out.push(format!("{indent}{vis}const {name}: bool = {literal};"));
-                replaced = true;
+pub use super::dsl_lex::validate_dsl_source_safety;
+pub(crate) use super::dsl_lex::{RustLineLexState, strip_rust_comments_and_literals};
+
+/// Locate all top-level (`brace_depth == 0`) `const <name>: <ty> = <rhs>;` declarations
+/// inside comment/string-stripped Rust source (whose byte offsets match the original source 1:1).
+/// Returns `(name, ty_trimmed, rhs_trimmed_start, rhs_trimmed_end)` in source order.
+fn find_top_level_const_spans(stripped: &str) -> Vec<(&str, &str, usize, usize)> {
+    let bytes = stripped.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
                 continue;
             }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            _ if brace_depth > 0 => {
+                i += 1;
+                continue;
+            }
+            _ => {}
         }
-        out.push(line.to_owned());
-    }
+        let is_const_kw = bytes[i..].starts_with(b"const")
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && bytes.get(i + 5).is_some_and(u8::is_ascii_whitespace);
+        if !is_const_kw {
+            i += 1;
+            continue;
+        }
+        let mut cur = i + 5;
+        while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        let name_start = cur;
+        while cur < bytes.len() && (bytes[cur].is_ascii_alphanumeric() || bytes[cur] == b'_') {
+            cur += 1;
+        }
+        let name = &stripped[name_start..cur];
+        let mut semi = cur;
+        let mut local_depth = 0usize;
+        while semi < bytes.len() {
+            match bytes[semi] {
+                b'{' => local_depth += 1,
+                b'}' => local_depth = local_depth.saturating_sub(1),
+                b';' if local_depth == 0 => break,
+                _ => {}
+            }
+            semi += 1;
+        }
+        if semi >= bytes.len() {
+            break;
+        }
+        i = semi + 1;
 
-    if !replaced {
-        return Err(PluginError::InvalidDslPackage(format!(
-            "declared bool parameter `{name}` has no matching `const {name}: bool = ...;` in .rs source"
-        )));
+        while cur < semi && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        if cur >= semi || bytes[cur] != b':' {
+            continue;
+        }
+        let ty_start = cur + 1;
+        let Some(eq_rel) = stripped[ty_start..semi].find('=') else {
+            continue;
+        };
+        let eq_pos = ty_start + eq_rel;
+        let ty_trimmed = stripped[ty_start..eq_pos].trim();
+        let mut rhs_start = eq_pos + 1;
+        while rhs_start < semi && bytes[rhs_start].is_ascii_whitespace() {
+            rhs_start += 1;
+        }
+        let mut rhs_end = semi;
+        while rhs_end > rhs_start && bytes[rhs_end - 1].is_ascii_whitespace() {
+            rhs_end -= 1;
+        }
+        if !name.is_empty() && rhs_start < rhs_end {
+            out.push((name, ty_trimmed, rhs_start, rhs_end));
+        }
     }
-    let mut joined = out.join("\n");
-    if source.ends_with('\n') {
-        joined.push('\n');
+    out
+}
+
+fn rewrite_const_in_source(
+    source: &str,
+    target_name: &str,
+    replacement: ParamReplacement,
+) -> Option<String> {
+    let stripped = strip_rust_comments_and_literals(source);
+    if stripped.len() != source.len() {
+        return None;
     }
-    Ok(joined)
+    for (name, ty, rhs_start, rhs_end) in find_top_level_const_spans(&stripped) {
+        if name != target_name {
+            continue;
+        }
+        let rhs_expr = &stripped[rhs_start..rhs_end];
+        let new_rhs = match replacement {
+            ParamReplacement::Bool(flag) => {
+                if ty != "bool" || (rhs_expr != "true" && rhs_expr != "false") {
+                    continue;
+                }
+                if flag {
+                    "true".to_owned()
+                } else {
+                    "false".to_owned()
+                }
+            }
+            ParamReplacement::Int(n) => {
+                if !matches!(ty, "i64" | "i32" | "usize" | "u64" | "u32") {
+                    continue;
+                }
+                format!("{n}")
+            }
+            ParamReplacement::Float(val) => {
+                if ty == "f64" || ty == "f32" {
+                    format_dsl_f64(val)
+                } else if rhs_expr.ends_with(".mm()") {
+                    format!("{}.mm()", format_dsl_f64(val))
+                } else if rhs_expr.ends_with(".deg()") {
+                    format!("{}.deg()", format_dsl_f64(val))
+                } else if rhs_expr.starts_with("mm(") && rhs_expr.ends_with(')') {
+                    format!("mm({})", format_dsl_f64(val))
+                } else if rhs_expr.starts_with("deg(") && rhs_expr.ends_with(')') {
+                    format!("deg({})", format_dsl_f64(val))
+                } else {
+                    continue;
+                }
+            }
+        };
+        let mut out = String::with_capacity(source.len() + new_rhs.len());
+        out.push_str(&source[..rhs_start]);
+        out.push_str(&new_rhs);
+        out.push_str(&source[rhs_end..]);
+        return Some(out);
+    }
+    None
+}
+
+pub(crate) fn rewrite_bool_const_in_source(
+    source: &str,
+    target_name: &str,
+    flag: bool,
+) -> Option<String> {
+    rewrite_const_in_source(source, target_name, ParamReplacement::Bool(flag))
+}
+
+fn extract_current_const_values(
+    source: &str,
+    schema: &PackageSchema,
+) -> serde_json::Map<String, Value> {
+    let specs: BTreeMap<&str, &PackageParamSchema> = schema
+        .params
+        .iter()
+        .map(|spec| (spec.id.as_str(), spec))
+        .collect();
+    let mut out = serde_json::Map::with_capacity(schema.params.len());
+    let stripped = strip_rust_comments_and_literals(source);
+
+    for (name, _ty, rhs_start, rhs_end) in find_top_level_const_spans(&stripped) {
+        let Some(&spec) = specs.get(name) else {
+            continue;
+        };
+        if out.contains_key(name) {
+            continue;
+        }
+        let rhs_expr = &stripped[rhs_start..rhs_end];
+        let parsed = match spec.kind {
+            PackageParamKind::Bool => match rhs_expr {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            PackageParamKind::Count => {
+                let cleaned = rhs_expr.replace('_', "");
+                let stripped_num = [
+                    "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "usize", "isize",
+                ]
+                .iter()
+                .find_map(|sfx| cleaned.strip_suffix(sfx))
+                .unwrap_or(&cleaned);
+                stripped_num.parse::<i64>().ok().map(Value::from)
+            }
+            PackageParamKind::Length | PackageParamKind::Angle => {
+                let inner = rhs_expr
+                    .strip_suffix(".mm()")
+                    .or_else(|| rhs_expr.strip_suffix(".deg()"))
+                    .or_else(|| {
+                        rhs_expr
+                            .strip_prefix("mm(")
+                            .and_then(|s| s.strip_suffix(')'))
+                    })
+                    .or_else(|| {
+                        rhs_expr
+                            .strip_prefix("deg(")
+                            .and_then(|s| s.strip_suffix(')'))
+                    })
+                    .unwrap_or(rhs_expr)
+                    .trim();
+                let cleaned = inner.replace('_', "");
+                let stripped_num = cleaned
+                    .strip_suffix("f64")
+                    .or_else(|| cleaned.strip_suffix("f32"))
+                    .unwrap_or(&cleaned);
+                stripped_num
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| json!(v))
+            }
+        };
+        if let Some(val) = parsed {
+            out.insert(spec.id.clone(), val);
+        }
+    }
+    for spec in &schema.params {
+        out.entry(spec.id.clone())
+            .or_insert_with(|| spec.default.clone());
+    }
+    out
+}
+
+fn try_rewrite_const_line<'a>(
+    line: &str,
+    targets: &BTreeMap<&'a str, ParamReplacement>,
+    replaced: &BTreeSet<&str>,
+) -> Option<(&'a str, String)> {
+    let (code_raw, trailing_comment) = match line.split_once("//") {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (line, None),
+    };
+    let code = code_raw.trim();
+    let (vis, after_vis) = match code.strip_prefix("pub ") {
+        Some(rest) => ("pub ", rest.trim_start()),
+        None => ("", code),
+    };
+    let after_const = after_vis.strip_prefix("const ")?.trim_start();
+    let name_len = after_const
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let name = &after_const[..name_len];
+    let (&key, replacement) = targets.get_key_value(name)?;
+    if replaced.contains(key) {
+        return None;
+    }
+    let after_name = after_const[name_len..].trim_start();
+    let after_colon = after_name.strip_prefix(':')?.trim_start();
+    let (ty_part, rhs_part) = after_colon.split_once('=')?;
+    let ty_trimmed = ty_part.trim();
+    let rhs_trimmed = rhs_part.trim();
+    let rhs_expr = rhs_trimmed.strip_suffix(';')?;
+    if rhs_expr.contains(';') {
+        return None;
+    }
+    let rhs_expr = rhs_expr.trim();
+    let indent_len = line.len() - line.trim_start().len();
+    let indent = &line[..indent_len];
+
+    let new_rhs = match replacement {
+        ParamReplacement::Bool(flag) => {
+            if ty_trimmed != "bool" {
+                return None;
+            }
+            if *flag {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            }
+        }
+        ParamReplacement::Int(n) => {
+            if !matches!(ty_trimmed, "i64" | "i32" | "usize" | "u64" | "u32") {
+                return None;
+            }
+            format!("{n}")
+        }
+        ParamReplacement::Float(val) => {
+            if ty_trimmed == "f64" || ty_trimmed == "f32" {
+                format_dsl_f64(*val)
+            } else if rhs_expr.ends_with(".mm()") {
+                format!("{}.mm()", format_dsl_f64(*val))
+            } else if rhs_expr.ends_with(".deg()") {
+                format!("{}.deg()", format_dsl_f64(*val))
+            } else if rhs_expr.starts_with("mm(") && rhs_expr.ends_with(')') {
+                format!("mm({})", format_dsl_f64(*val))
+            } else {
+                return None;
+            }
+        }
+    };
+
+    let mut rewritten = format!("{indent}{vis}const {key}: {ty_trimmed} = {new_rhs};");
+    if let Some(comment) = trailing_comment {
+        rewritten.push_str(" //");
+        rewritten.push_str(comment);
+    }
+    Some((key, rewritten))
 }
 
 fn rewrite_ids_in_value(value: &mut Value, id_map: &BTreeMap<String, String>) {
@@ -805,4 +1259,30 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         let _ = write!(hex, "{b:02x}");
     }
     hex
+}
+
+/// Normalize and validate a 64-character hexadecimal SHA-256 digest pin.
+pub fn normalize_sha256_pin(raw: &str) -> Result<String, PluginError> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("sha256:")
+        .or_else(|| raw.trim().strip_prefix("SHA256:"))
+        .unwrap_or_else(|| raw.trim());
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PluginError::InvalidDigest(format!(
+            "expected a 64-character hex SHA-256 digest (optional `sha256:` prefix), got `{}`",
+            raw.trim()
+        )));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Verify `bytes` against a mandatory SHA-256 hex digest pin and return the normalized digest.
+pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<String, PluginError> {
+    let expected = normalize_sha256_pin(expected_hex)?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        return Err(PluginError::DigestMismatch { expected, actual });
+    }
+    Ok(actual)
 }

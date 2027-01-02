@@ -219,7 +219,12 @@ fn official_dsl_seed_library_catalog_and_analytic_lifecycle() {
     let ui = UiSnapshot::default();
     let mut session = Session::new();
 
-    assert_eq!(BUNDLED_DSL_PACKAGES.len(), OFFICIAL_DSL_PACKAGES.len());
+    assert!(
+        BUNDLED_DSL_PACKAGES.len() >= OFFICIAL_DSL_PACKAGES.len(),
+        "bundled official DSL catalog ({}) must include all {} seed packages",
+        BUNDLED_DSL_PACKAGES.len(),
+        OFFICIAL_DSL_PACKAGES.len()
+    );
     let catalog = registry
         .call("doc.list_custom_features", json!({}), &mut session, &ui)
         .expect("list_custom_features")

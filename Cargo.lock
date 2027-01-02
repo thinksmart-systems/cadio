@@ -340,6 +340,7 @@ dependencies = [
  "cadio-viewer",
  "dispatch2",
  "ely-nsh-base",
+ "flate2",
  "getrandom",
  "image",
  "nsh-agent-mcp",

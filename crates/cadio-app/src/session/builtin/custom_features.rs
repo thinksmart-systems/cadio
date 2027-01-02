@@ -25,10 +25,31 @@ pub struct RegisterCustomFeatureParams {
     /// Inline readable `.rs` DSL custom feature package source (first-class primary backend).
     #[serde(default)]
     pub source: Option<String>,
-    /// Path to a `.rs` DSL package or `.wasm` compute plugin file on disk (subject to `allow_paths`).
+    /// Path to a `.rs` DSL package file, `.rs` package directory, or `.wasm` compute plugin on
+    /// disk (subject to `allow_paths`).
     #[serde(default)]
     #[schemars(extend("format" = "path"))]
     pub path: Option<String>,
+    /// Optional relative `.rs` entry file inside a local package directory when `path` is a folder.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// Remote HTTPS URL to a `.rs` custom feature package (requires `sha256` pin).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Git repository URL (`https://` or `git://`) containing a `.rs` package (requires
+    /// `git_ref`, `git_path`, and `sha256` pin).
+    #[serde(default)]
+    pub git: Option<String>,
+    /// Pinned Git commit SHA or tag when loading via `git`.
+    #[serde(default)]
+    pub git_ref: Option<String>,
+    /// Relative `.rs` file path inside the Git repository when loading via `git`.
+    #[serde(default)]
+    pub git_path: Option<String>,
+    /// Expected 64-hex SHA-256 digest pin (mandatory for `url`/`git`; verified when supplied for
+    /// `source`, `path`, or `wasm_base64`).
+    #[serde(default)]
+    pub sha256: Option<String>,
     /// Inline base64-encoded `.wasm` compute module bytes (works on native and browser `wasm32`).
     #[serde(default)]
     pub wasm_base64: Option<String>,
@@ -148,10 +169,12 @@ fn register_custom_feature(
 ) -> Result<CustomFeaturePackageInfo, CommandError> {
     let supplied = usize::from(params.source.is_some())
         + usize::from(params.path.is_some())
-        + usize::from(params.wasm_base64.is_some());
+        + usize::from(params.wasm_base64.is_some())
+        + usize::from(params.url.is_some())
+        + usize::from(params.git.is_some());
     if supplied != 1 {
         return Err(CommandError::Refused(
-            "provide exactly one of `source`, `path`, or `wasm_base64`".to_owned(),
+            "provide exactly one of `source`, `path`, `wasm_base64`, `url`, or `git`".to_owned(),
         ));
     }
 
@@ -159,11 +182,26 @@ fn register_custom_feature(
         || params.max_memory_bytes.is_some()
         || params.timeout_ms.is_some();
 
+    if params.git.is_none() && (params.git_ref.is_some() || params.git_path.is_some()) {
+        return Err(CommandError::InvalidParams(
+            "`git_ref` and `git_path` apply only when `git` is supplied".to_owned(),
+        ));
+    }
+    if params.path.is_none() && params.entry.is_some() {
+        return Err(CommandError::InvalidParams(
+            "`entry` applies only when loading from a local directory `path`".to_owned(),
+        ));
+    }
+
     if let Some(source) = params.source {
         if has_wasm_limits {
             return Err(CommandError::InvalidParams(
                 "max_fuel/max_memory_bytes/timeout_ms apply only to `.wasm` modules".to_owned(),
             ));
+        }
+        if let Some(pin) = params.sha256.as_deref() {
+            crate::plugins::verify_sha256(source.as_bytes(), pin)
+                .map_err(|err| CommandError::Refused(err.to_string()))?;
         }
         return session
             .register_custom_feature_dsl(&source)
@@ -179,9 +217,91 @@ fn register_custom_feature(
         .map_err(|err| CommandError::InvalidParams(err.to_string()))?;
         let bytes = crate::agent::decode_base64(&encoded)
             .map_err(|err| CommandError::InvalidParams(format!("invalid wasm_base64: {err}")))?;
+        if let Some(pin) = params.sha256.as_deref() {
+            crate::plugins::verify_sha256(&bytes, pin)
+                .map_err(|err| CommandError::Refused(err.to_string()))?;
+        }
         return session
             .register_custom_feature_wasm(&bytes, limits)
             .map_err(|err| CommandError::Refused(err.to_string()));
+    }
+
+    if let Some(url) = params.url {
+        if has_wasm_limits {
+            return Err(CommandError::InvalidParams(
+                "max_fuel/max_memory_bytes/timeout_ms apply only to `.wasm` modules".to_owned(),
+            ));
+        }
+        let sha256 = params.sha256.ok_or_else(|| {
+            CommandError::InvalidParams(
+                "remote `url` package registration requires a mandatory `sha256` digest pin"
+                    .to_owned(),
+            )
+        })?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (url, sha256);
+            return Err(CommandError::Refused(
+                "remote URL package loading is unavailable in the browser build; pass inline `source`"
+                    .to_owned(),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let source = crate::plugins::PackageSource::HttpsUrl { url, sha256 };
+            let policy = session.custom_feature_plugin_host().load_policy().clone();
+            return session
+                .custom_feature_plugin_host_mut()
+                .load_pinned_package(&source, &policy)
+                .map_err(|err| CommandError::Refused(err.to_string()));
+        }
+    }
+
+    if let Some(repo_url) = params.git {
+        if has_wasm_limits {
+            return Err(CommandError::InvalidParams(
+                "max_fuel/max_memory_bytes/timeout_ms apply only to `.wasm` modules".to_owned(),
+            ));
+        }
+        let git_ref = params.git_ref.ok_or_else(|| {
+            CommandError::InvalidParams(
+                "`git` package registration requires a pinned `git_ref` (commit SHA or tag)"
+                    .to_owned(),
+            )
+        })?;
+        let file_path = params.git_path.ok_or_else(|| {
+            CommandError::InvalidParams(
+                "`git` package registration requires a relative `git_path` to the `.rs` file"
+                    .to_owned(),
+            )
+        })?;
+        let sha256 = params.sha256.ok_or_else(|| {
+            CommandError::InvalidParams(
+                "`git` package registration requires a mandatory `sha256` digest pin".to_owned(),
+            )
+        })?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (repo_url, git_ref, file_path, sha256);
+            return Err(CommandError::Refused(
+                "Git package loading is unavailable in the browser build; pass inline `source`"
+                    .to_owned(),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let source = crate::plugins::PackageSource::Git {
+                repo_url,
+                git_ref,
+                file_path,
+                sha256,
+            };
+            let policy = session.custom_feature_plugin_host().load_policy().clone();
+            return session
+                .custom_feature_plugin_host_mut()
+                .load_pinned_package(&source, &policy)
+                .map_err(|err| CommandError::Refused(err.to_string()));
+        }
     }
 
     let raw_path = params
@@ -195,7 +315,7 @@ fn register_custom_feature(
 
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = has_wasm_limits;
+        let _ = (has_wasm_limits, params.entry, params.sha256);
         Err(CommandError::Refused(format!(
             "cannot read plugin file `{raw_path}` from local disk in the browser build; pass inline `source` or `wasm_base64`"
         )))
@@ -204,8 +324,44 @@ fn register_custom_feature(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let path = std::path::Path::new(&raw_path);
+        if path.is_dir() {
+            if has_wasm_limits {
+                return Err(CommandError::InvalidParams(
+                    "max_fuel/max_memory_bytes/timeout_ms apply only to `.wasm` modules".to_owned(),
+                ));
+            }
+            let resolved =
+                crate::plugins::loader::resolve_directory_rs_entry(path, params.entry.as_deref())
+                    .map_err(|err| CommandError::Refused(err.to_string()))?;
+            let bytes = std::fs::read(&resolved).map_err(|err| {
+                CommandError::Refused(format!("cannot read `{}`: {err}", resolved.display()))
+            })?;
+            if let Some(pin) = params.sha256.as_deref() {
+                crate::plugins::verify_sha256(&bytes, pin)
+                    .map_err(|err| CommandError::Refused(err.to_string()))?;
+            }
+            let text = String::from_utf8(bytes).map_err(|_| {
+                CommandError::Refused(format!(
+                    "`{}` is not valid UTF-8 `.rs` source",
+                    resolved.display()
+                ))
+            })?;
+            return session
+                .register_custom_feature_dsl(&text)
+                .map_err(|err| CommandError::Refused(err.to_string()));
+        }
+        if params.entry.is_some() {
+            return Err(CommandError::InvalidParams(
+                "`entry` may only be set when `path` is a directory".to_owned(),
+            ));
+        }
+
         let bytes = std::fs::read(path)
             .map_err(|err| CommandError::Refused(format!("cannot read `{raw_path}`: {err}")))?;
+        if let Some(pin) = params.sha256.as_deref() {
+            crate::plugins::verify_sha256(&bytes, pin)
+                .map_err(|err| CommandError::Refused(err.to_string()))?;
+        }
         let is_wasm_ext = path
             .extension()
             .and_then(|e| e.to_str())

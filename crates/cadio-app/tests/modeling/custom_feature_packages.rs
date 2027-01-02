@@ -18,6 +18,8 @@ use cadio_kernel::{mass, validate};
 use cadio_model::Document;
 use serde_json::json;
 
+mod electromechanical_library;
+mod package_loader;
 mod seed_library;
 
 fn strict_registry() -> Registry {
