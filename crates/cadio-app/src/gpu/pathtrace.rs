@@ -1420,8 +1420,7 @@ impl StudioPathTracer {
             &self.targets.albedo_views[read_idx],
             &self.targets.guide_views[read_idx],
             &self.targets.denoise_views[0],
-        );
-        true
+        )
     }
 
     #[cfg(target_arch = "wasm32")]
