@@ -4,6 +4,9 @@
     reason = "integration test fixtures fail fast"
 )]
 
+#[cfg(feature = "nsh-workbench")]
+#[path = "../support/design_fixture.rs"]
+mod design_fixture;
 mod gallery;
 
 #[cfg(feature = "nsh-workbench")]

@@ -4,7 +4,9 @@ mod fixtures_and_trust;
 mod picking_and_editing;
 mod policy_and_builds;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::design_fixture::Fixture;
 
 use cadio_app::session::design::{RunStatus, open_with, parse_check};
 
@@ -315,7 +317,7 @@ fn editing_the_fixture_project_flips_its_finding() {
     let builder = std::fs::read_to_string(fixture.join("src/bin/design.rs"))
         .expect("the fixture builder")
         .replace("ereader_design::frame()", "ereader_design_edit::frame()");
-    own_binary(&dir, "fixture-edit", &builder);
+    let dir = own_binary(dir, "fixture-edit", &builder);
 
     let mut session = Session::new();
     let ui = UiSnapshot::default();
@@ -367,8 +369,8 @@ fn editing_the_fixture_project_flips_its_finding() {
 /// build and not the run: two copies therefore hand each other their binaries — a parallel run here saw
 /// `pan` missing from a program that was `flange`'s. A copy declares a binary of its own, so the shared
 /// cache keeps its one copy of the dependencies and no two copies collide.
-fn own_binary(dir: &std::path::Path, tag: &str, builder: &str) {
-    let bin = format!("design_{}", tag.replace('-', "_"));
+fn own_binary(dir: PathBuf, tag: &str, builder: &str) -> Fixture {
+    let bin = format!("design_{}_{}", tag.replace('-', "_"), std::process::id());
     let file = dir.join("Cadio.toml");
     let project = std::fs::read_to_string(&file).expect("a project file");
     assert!(
@@ -381,6 +383,7 @@ fn own_binary(dir: &std::path::Path, tag: &str, builder: &str) {
     )
     .expect("a project file");
     std::fs::write(dir.join("src/bin").join(format!("{bin}.rs")), builder).expect("a builder");
+    Fixture::new(dir, bin)
 }
 
 /// The app's own lock on the build directory every project shares, so a test that runs a builder
@@ -402,7 +405,7 @@ fn its_builder(dir: &std::path::Path) -> String {
         .to_owned()
 }
 
-fn buildable_copy(tag: &str, fixture: &str) -> std::path::PathBuf {
+fn buildable_copy(tag: &str, fixture: &str) -> Fixture {
     let repo = repo_root();
     let source = repo.join("fixtures/design").join(fixture);
     let dir = std::env::temp_dir().join(format!("cadio-{tag}-{}", std::process::id()));
@@ -451,8 +454,33 @@ fn buildable_copy(tag: &str, fixture: &str) -> std::path::PathBuf {
             &format!("{}::", crate_name.replace('-', "_")),
             &format!("{package}::"),
         );
-    own_binary(&dir, tag, &builder);
-    dir
+    own_binary(dir, tag, &builder)
+}
+
+#[test]
+fn a_temporary_builder_leaves_no_shared_binary() {
+    let dir = buildable_copy("cleanup", "ereader");
+    let bin = its_builder(&dir);
+    let target =
+        cadio_app::session::design::shared_build_dir().unwrap_or_else(|| dir.join("target"));
+    let output = dir.join(&target).join("debug").join(&bin);
+    let exe = output.with_extension(std::env::consts::EXE_EXTENSION);
+    let dep = output.with_extension("d");
+    let _held = hold_the_builder();
+    let run = std::process::Command::new("cargo")
+        .args(["run", "-q", "--offline", "--bin", &bin, "--", "emit"])
+        .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(exe.is_file() && dep.is_file());
+    drop(dir);
+    assert!(!exe.exists() && !dep.exists(), "leaked {}", exe.display());
 }
 
 fn run_check(dir: &std::path::Path) -> (i32, String, String) {

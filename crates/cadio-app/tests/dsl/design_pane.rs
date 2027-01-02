@@ -1,9 +1,7 @@
 //! Project opening, finding provenance and file edits through the native workbench.
+use crate::design_fixture::{fixture_copy, fixture_copy_of};
 use nsh_core::TouchPhase;
 use serde_json::json;
-#[path = "../support/design_fixture.rs"]
-mod fixture;
-use fixture::{fixture_copy, fixture_copy_of};
 
 #[test]
 fn an_opened_project_shows_its_part_and_its_failing_finding() {
