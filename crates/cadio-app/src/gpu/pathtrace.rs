@@ -795,12 +795,7 @@ impl StudioPathTracer {
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
         );
-        let hw_motion = use_hw
-            && self
-                .hw_scene
-                .as_ref()
-                .is_some_and(|hw| hw.has_nonzero_motion());
-        if !use_restir && !hw_motion {
+        if !use_restir {
             self.encode_gbuffer_if_dirty(encoder, use_hw);
         }
         self.encode_trace_pass(encoder, use_hw, use_restir, self.sample_count, false);
@@ -1198,7 +1193,9 @@ impl StudioPathTracer {
             has_transmissive,
             sample_index,
             samples_per_dispatch,
-            self.use_gbuffer && !hw_motion,
+            // Only interactive motion needs the exact hit for reprojection. Settled
+            // and offline samples must choose the same primary path as a cold upload.
+            self.use_gbuffer && (!fresh_frame || !hw_motion),
             fresh_frame,
             use_restir,
             DEFAULT_EXPOSURE,

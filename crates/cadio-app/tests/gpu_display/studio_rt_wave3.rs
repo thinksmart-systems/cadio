@@ -1068,6 +1068,21 @@ fn check_resident_assemblies() {
             if builds != 0 {
                 assert!(pixels.iter().any(|p| p[2] < 0.0 && p[3] > 0.0));
             }
+            if value == values[0] {
+                // Use the default hybrid path for a cold B, then A → B and B → B.
+                let mut still = StudioPathTracer::new(160, 120).unwrap();
+                let mut capture = |scene| {
+                    still
+                        .render_spp_instanced(scene, &camera, bg, &style, 4)
+                        .unwrap();
+                    still.read_hdr_accum().unwrap()
+                };
+                let expected = capture(next.clone());
+                let _ = capture(initial.clone());
+                for _ in 0..2 {
+                    assert!(capture(next.clone()) == expected, "{parameter}={value}");
+                }
+            }
             // Same fixed-seed raw integral as an independent cold upload, before display filtering.
             let mut cold = StudioPathTracer::new(160, 120).unwrap();
             cold.set_hybrid_gbuffer(false);
