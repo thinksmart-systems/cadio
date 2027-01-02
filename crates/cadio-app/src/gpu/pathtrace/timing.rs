@@ -144,7 +144,10 @@ impl StudioPathTracer {
 type Measurement = (u64, Vec<(&'static str, u64)>);
 fn decode(data: &[u8], labels: Labels, period: f32) -> Option<Measurement> {
     let ticks: &[u64] = bytemuck::try_cast_slice(data).ok()?;
-    if ticks.len() != 2 * labels.len() || !(period.is_finite() && period > 0.) {
+    if ticks.len() != 2 * labels.len()
+        || ticks.contains(&u64::MAX)
+        || !(period.is_finite() && period > 0.)
+    {
         return None;
     }
     let ns = |n: u64| (n as f64 * f64::from(period)).round() as u64;
@@ -167,6 +170,8 @@ mod tests {
         let (total, stages) =
             decode(bytemuck::cast_slice(&data), vec!["trace", "filter"], 2.).unwrap();
         assert_eq!((total, stages), (80, vec![("trace", 20), ("filter", 10)]));
+        let failed = [5_u64, 10, u64::MAX, u64::MAX, 30, 40];
+        assert!(decode(bytemuck::cast_slice(&failed), vec!["a", "b", "c"], 1.).is_none());
         for ticks in [[7_u64, 6], [0, 0], [0, u64::MAX]] {
             assert!(decode(bytemuck::cast_slice(&ticks), vec!["trace"], 1.).is_none());
         }

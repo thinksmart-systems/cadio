@@ -1033,28 +1033,33 @@ mod tests {
             1
         );
 
-        // Fast GPU (~12 ms/spp) ramps smoothly 1 -> 2 -> 4 -> 8 within 110 ms budget.
+        // Fast GPU (~2 ms/spp) ramps smoothly 1 -> 2 -> 4 -> 8 within 16.67 ms budget.
         assert_eq!(
-            adaptive_batch_spp(1, 64, 12_000, 1, DIRECT_TARGET_RT_FRAME_US),
+            adaptive_batch_spp(1, 64, 2_000, 1, DIRECT_TARGET_RT_FRAME_US),
             2
         );
         assert_eq!(
-            adaptive_batch_spp(3, 64, 24_000, 2, DIRECT_TARGET_RT_FRAME_US),
+            adaptive_batch_spp(3, 64, 4_000, 2, DIRECT_TARGET_RT_FRAME_US),
             4
         );
         assert_eq!(
-            adaptive_batch_spp(7, 64, 48_000, 4, DIRECT_TARGET_RT_FRAME_US),
+            adaptive_batch_spp(7, 64, 8_000, 4, DIRECT_TARGET_RT_FRAME_US),
             8
         );
         assert_eq!(
-            adaptive_batch_spp(15, 64, 96_000, 8, DIRECT_TARGET_RT_FRAME_US),
+            adaptive_batch_spp(15, 64, 16_000, 8, DIRECT_TARGET_RT_FRAME_US),
             8
         );
 
-        // Medium GPU (~70 ms/spp) packs 2 spp per denoised frame within 160 ms budget.
+        // Medium GPU (~7 ms/spp) packs 2 spp per denoised frame within 16.67 ms budget.
         assert_eq!(
-            adaptive_batch_spp(1, 64, 70_000, 1, DIRECT_TARGET_RT_FRAME_US),
+            adaptive_batch_spp(1, 64, 7_000, 1, DIRECT_TARGET_RT_FRAME_US),
             2
+        );
+
+        assert_eq!(
+            adaptive_batch_spp(1, 64, 12_000, 1, DIRECT_TARGET_RT_FRAME_US),
+            1
         );
 
         // Slow GPU (~180 ms/spp) stays at 1 spp per frame so interaction remains responsive.
