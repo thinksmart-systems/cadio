@@ -1217,6 +1217,9 @@ impl StudioPathTracer {
 
         let restir_view = if use_hw && use_restir {
             if let (Some(restir), Some(hw_scene)) = (self.restir.as_mut(), self.hw_scene.as_ref()) {
+                let Some(primary) = &self.visibility.buffer else {
+                    return;
+                };
                 Some(restir.encode(
                     &self.device,
                     &self.queue,
@@ -1224,7 +1227,7 @@ impl StudioPathTracer {
                     &self.pt_uniforms,
                     hw_scene,
                     self.svgf.motion_view(),
-                    self.visibility.buffer(),
+                    primary,
                     frame_seed,
                     allow_restir_temporal,
                 ))
@@ -1262,9 +1265,12 @@ impl StudioPathTracer {
                     binding: 2,
                     resource: hw_scene.instances_buf().as_entire_binding(),
                 });
+                let Some(primary) = &self.visibility.buffer else {
+                    return;
+                };
                 entries.push(wgpu::BindGroupEntry {
                     binding: 23,
-                    resource: self.visibility.buffer().as_entire_binding(),
+                    resource: primary.as_entire_binding(),
                 });
                 entries.push(wgpu::BindGroupEntry {
                     binding: 10,

@@ -1,7 +1,5 @@
-//! Hardware primary visibility. The candidate buffer belongs to one in-order trace.
-//! DI writes the intersection plus a proposal, temporal reads the proposal, and
-//! continuation reads the intersection and replaces the proposal with guides.
-//! No CPU transfer or separate shading pass is needed. Consume before the next trace.
+//! Hardware primary visibility for one ordered trace. DI and continuation
+//! share the hit and overwrite the proposal with guides. Read before the next trace.
 //! Each 48-byte record is indexed by the internal sample grid, top left first:
 //! - 0..20: u32 occurrence (bit 31 = back face, MAX = miss, MAX-1 = ground),
 //!   u32 local primitive, f32 ray distance and two barycentrics. Occurrence IDs
@@ -27,7 +25,7 @@ const STRIDE: u64 = 48;
 
 #[derive(Default)]
 pub(super) struct Visibility {
-    buffer: Option<wgpu::Buffer>,
+    pub(super) buffer: Option<wgpu::Buffer>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     light: [u32; 6],
     drawable: Option<[u32; 2]>,
@@ -35,9 +33,6 @@ pub(super) struct Visibility {
 }
 
 impl Visibility {
-    pub(super) fn buffer(&self) -> &wgpu::Buffer {
-        self.buffer.as_ref().expect("hardware visibility prepared")
-    }
     pub(super) fn release(&mut self) {
         self.buffer = None;
         self.published = false;
@@ -85,9 +80,8 @@ impl StudioPathTracer {
     }
 
     fn output_grid(&self) -> [u32; 2] {
-        self.visibility
-            .drawable
-            .unwrap_or([self.width, self.height])
+        let size = [self.width, self.height];
+        self.visibility.drawable.unwrap_or(size)
     }
 
     pub(super) fn primary_fits(&self) -> bool {
@@ -96,10 +90,7 @@ impl StudioPathTracer {
         size <= limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size)
-            && self
-                .output_grid()
-                .into_iter()
-                .all(|n| (1..=65535).contains(&n))
+            && self.output_grid().into_iter().all(|n| n > 0 && n <= 65535)
     }
 
     pub(super) fn prepare_primary(&mut self, pt: &mut PtUniforms, use_hw: bool) {
