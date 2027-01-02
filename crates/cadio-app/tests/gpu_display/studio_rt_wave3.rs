@@ -291,6 +291,11 @@ fn studio_rt_wave3_two_level_instancing_parity_tlas_fast_path_and_motion_vectors
         "TLAS-only fast path must increment tlas_update_count by 1"
     );
 
+    assert_eq!(
+        stats_after.resident.instance_upload_bytes - stats_before.resident.instance_upload_bytes,
+        2 * size_of::<cadio_app::gpu::pathtrace_instancing::GpuInstance>() as u64
+    );
+
     // Trace frame 2 with STATIC camera: moved bodies must emit non-zero motion vectors, while
     // static bodies and sky stay at zero motion!
     let step2 = tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut rgba);
@@ -951,13 +956,23 @@ fn radial_5_studio_rt_wave3_benchmark() {
 
 #[test]
 fn glint_fixed_detail_assembly_edits_only_build_changed_blas() {
+    // The full radial engine DSL exceeds libtest's default thread stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_resident_assemblies)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_resident_assemblies() {
     if !cadio_app::gpu::pathtrace::shared_device_has_hw_ray_query() {
         eprintln!("Hardware ray queries unavailable. BLAS counts remain unverified.");
         return;
     }
     use cadio_app::session::driver::Driver;
     let mut tracer = StudioPathTracer::new(160, 120).expect("GPU device");
-    let camera = CameraState::new(cadio_viewer::Vec3::ZERO, 300.0);
+    let mut camera = CameraState::new(cadio_viewer::Vec3::ZERO, 300.0);
     let vp = Viewport::new(160., 120.);
     let mut revision = 0;
     for (source, parameter, values, builds) in [
@@ -983,15 +998,21 @@ fn glint_fixed_detail_assembly_edits_only_build_changed_blas() {
             render_mode: RenderMode::StudioRt,
             ..CaptureStyle::default()
         };
-        let mut upload = |scene| {
+        camera.set_named_view(NamedView::Iso);
+        camera.fit(driver.session().scene_bounds().unwrap(), vp);
+        let bg = [30, 35, 40];
+        let mut upload = |rt: &mut StudioPathTracer, scene, style: &CaptureStyle| {
             revision += 1;
-            let update = tracer.update_scene_instanced(scene, &camera, vp, &style, revision);
-            let stats = tracer.hw_instancing_stats().expect("HW scene");
-            (update, stats.blas_build_count)
+            let update = rt.update_scene_instanced(scene, &camera, vp, style, revision);
+            (update, rt.hw_instancing_stats().expect("HW scene"))
         };
         let initial = driver.session().rt_scene_shared();
-        let (_, mut count) = upload(initial.clone());
+        let (_, mut before) = upload(&mut tracer, initial.clone(), &style);
+        tracer.set_hybrid_gbuffer(false);
         for value in values {
+            tracer.set_restir_di(true);
+            let mut rgba = Vec::new();
+            tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut rgba);
             assert!(
                 driver
                     .session_mut()
@@ -1009,18 +1030,116 @@ fn glint_fixed_detail_assembly_edits_only_build_changed_blas() {
                     a.entity_id.contains("coil_spring")
                 );
             }
-            let (update, after) = upload(next);
-            eprintln!(
-                "{parameter}={value}, {update:?}, BLAS builds {}",
-                after - count
+            let (update, after) = upload(&mut tracer, next.clone(), &style);
+            let (a, b) = (before.resident, after.resident);
+            eprintln!("{parameter}={value}, {update:?}, {b:?}");
+            assert_eq!(after.blas_build_count - before.blas_build_count, builds);
+            assert_eq!(
+                b.tessellated_definitions - a.tessellated_definitions,
+                builds
             );
-            assert_eq!(after - count, builds, "{parameter}={value}");
+            assert_eq!(
+                b.reprojectable_instances,
+                after.instance_count - builds as usize
+            );
+            assert_eq!(tracer.sample_count(), 0);
+            assert_eq!(b.material_upload_bytes, a.material_upload_bytes);
+            assert_eq!(
+                b.geometry_upload_bytes > a.geometry_upload_bytes,
+                builds != 0
+            );
             if builds == 0 {
                 assert!(
                     matches!(update, InstancedUpdateKind::TlasOnly { moving_instances } if moving_instances > 0)
                 );
             }
-            count = after;
+            let step = tracer.step_interactive_svgf_rgba(&camera, bg, &style, 1, &mut rgba);
+            assert!(
+                matches!(step, ProgressiveStep::InteractiveSvgf {history_frames} if history_frames >= 2)
+            );
+            assert_eq!(tracer.filtered_history_frames(), 1);
+            let motion = tracer.read_motion_vectors().unwrap();
+            let pixels = motion.as_chunks::<4>().0;
+            assert!(
+                pixels
+                    .iter()
+                    .any(|p| p[2] > 0.0 && p[0].abs() + p[1].abs() < 1e-4)
+            );
+            if builds != 0 {
+                assert!(pixels.iter().any(|p| p[2] < 0.0 && p[3] > 0.0));
+            }
+            if value == values[0] {
+                // Use the default hybrid path for a cold B, then A → B and B → B.
+                let mut still = StudioPathTracer::new(160, 120).unwrap();
+                let mut capture = |scene| {
+                    still
+                        .render_spp_instanced(scene, &camera, bg, &style, 4)
+                        .unwrap();
+                    still.read_hdr_accum().unwrap()
+                };
+                let expected = capture(next.clone());
+                let _ = capture(initial.clone());
+                for _ in 0..2 {
+                    assert!(capture(next.clone()) == expected, "{parameter}={value}");
+                }
+            }
+            // Same fixed-seed raw integral as an independent cold upload, before display filtering.
+            let mut cold = StudioPathTracer::new(160, 120).unwrap();
+            cold.set_hybrid_gbuffer(false);
+            cold.set_restir_di(false);
+            cold.update_scene_instanced(next, &camera, vp, &style, 1);
+            let raw = |rt: &mut StudioPathTracer| {
+                assert_eq!(
+                    rt.step_progressive(&camera, bg, &style, false),
+                    ProgressiveStep::Accumulated { sample_count: 1 }
+                );
+                rt.read_hdr_accum().unwrap()
+            };
+            tracer.set_restir_di(false);
+            let warm = raw(&mut tracer);
+            let reference = raw(&mut cold);
+            let error = warm
+                .iter()
+                .zip(&reference)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>();
+            assert!(
+                error / (warm.len() as f32) < 1e-4,
+                "{parameter}={value}: {error}"
+            );
+            assert!(warm.as_chunks::<4>().0.iter().any(|p| p[..] != warm[..4]));
+            before = tracer.hw_instancing_stats().unwrap();
         }
+        let mut finish = style.clone();
+        finish.material_override = Some("slate".into());
+        let (_, changed) = upload(&mut tracer, driver.session().rt_scene_shared(), &finish);
+        assert!(changed.resident.material_upload_bytes > before.resident.material_upload_bytes);
+        assert_eq!(changed.tlas_update_count, before.tlas_update_count);
+        assert_eq!(
+            changed.resident.geometry_upload_bytes,
+            before.resident.geometry_upload_bytes
+        );
+        assert_eq!(changed.resident.reprojectable_instances, 0);
+        assert_eq!(tracer.svgf_history_frames(), 0);
+        for w in [96, 160, 96, 160] {
+            tracer.resize(w, 120);
+            assert_eq!(
+                tracer.hw_instancing_stats().unwrap().resident,
+                changed.resident
+            );
+        }
+        // Isolation repacks the one surviving mesh entirely on the device.
+        let id = initial.instances.last().unwrap().entity_id.clone();
+        driver.session_mut().view_mut().set_isolated(Some(id));
+        let (_, isolated) = upload(&mut tracer, driver.session().rt_scene_shared(), &finish);
+        assert_eq!(isolated.instance_count, 1);
+        assert_eq!(isolated.blas_build_count, changed.blas_build_count);
+        assert!(isolated.resident.geometry_copy_bytes > changed.resident.geometry_copy_bytes);
+        assert_eq!(
+            isolated.resident.geometry_upload_bytes,
+            changed.resident.geometry_upload_bytes
+        );
+        assert!(isolated.resident.buffer_bytes < changed.resident.buffer_bytes);
+        assert_eq!(isolated.resident.reprojectable_instances, 0);
     }
 }

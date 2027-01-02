@@ -312,10 +312,24 @@ impl StudioRtViewport {
     fn sync_scene_epoch(&mut self, snapshot: &Snapshot, frame: &GpuFrame<'_>) -> u64 {
         let key = SceneEpochKey::from_snapshot(snapshot, frame);
         if self.scene_epoch_key != Some(key) {
+            // A changing spring mesh still belongs to the same motion stream. Advance
+            // the publication barrier but let the GPU validate individual correspondences.
+            let shape_only = self.scene_epoch_key.is_some_and(|previous| {
+                SceneEpochKey {
+                    rt_structure_sig: key.rt_structure_sig,
+                    ..previous
+                } == key
+            });
             self.scene_epoch = self.scene_epoch.wrapping_add(1).max(1);
             self.scene_epoch_key = Some(key);
             self.active_rt_key = None;
             self.encoded = None;
+            if shape_only {
+                return self.scene_epoch;
+            }
+            if let RtBackend::Direct(tracer) = &mut self.backend {
+                tracer.reset_accumulation();
+            }
             self.rapid_orbit_active = false;
             self.last_camera_change = None;
             self.last_rt_scene_rev = None;
@@ -615,7 +629,8 @@ impl StudioRtViewport {
         } else {
             interactive_rt_dimensions(phys_w, phys_h, frame.scale(), hw_direct)
         };
-        let rt_vp = Viewport::new(width as f32, height as f32);
+        // Internal tracing tiers must not retessellate the model.
+        let rt_vp = Viewport::new(phys_w as f32, phys_h as f32);
         let rt_key = RtViewKey::from_inputs(
             snapshot.rt_scene_rev,
             width,

@@ -476,7 +476,7 @@ fn worker_loop(
         let mut scene_kind = "cached";
         if tr.needs_scene_update(job.snapshot.rt_scene_rev) {
             let t0 = Instant::now();
-            let rt_vp = Viewport::new(job.width as f32, job.height as f32);
+            let rt_vp = Viewport::new(job.phys_width as f32, job.phys_height as f32);
             let full_style = job.full_style();
             let update_kind = tr.update_scene_instanced(
                 Arc::clone(&job.snapshot.geometry.rt_scene),
@@ -490,6 +490,7 @@ fn worker_loop(
                 InstancedUpdateKind::TlasOnly { .. } => "tlas_only",
                 InstancedUpdateKind::FullBuild => "full_build",
                 InstancedUpdateKind::Empty => "empty",
+                InstancedUpdateKind::Resident { .. } => "resident",
             };
             if trace_rt && let Some(stats) = tr.hw_instancing_stats() {
                 eprintln!(

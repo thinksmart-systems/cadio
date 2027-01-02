@@ -78,9 +78,11 @@ pub(super) fn pose(s: &Snapshot) -> Value {
 pub(super) fn stats(tracer: &StudioPathTracer) -> Value {
     let builds = tracer.hw_instancing_stats().map(|stats| {
         json!({"blas":stats.blas_build_count,"tlas":stats.tlas_update_count,
-               "instances":stats.instance_count,"unique_bytes":stats.unique_buffer_bytes})
+               "instances":stats.instance_count,"unique_bytes":stats.unique_buffer_bytes, "resident":stats.resident})
     });
-    json!({"backend":tracer.backend_name(),"acceleration":builds})
+    json!({"backend":tracer.backend_name(),"acceleration":builds,
+        "raw_spp":tracer.sample_count(),"surface_frames":tracer.svgf_history_frames(),
+        "filtered_frames":tracer.filtered_history_frames(),"di_enabled":tracer.restir_di_enabled()})
 }
 
 pub(super) fn encoded(frame: &mut GpuFrame<'_>, source: impl FnOnce() -> Value) {

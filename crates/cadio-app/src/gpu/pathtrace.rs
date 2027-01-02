@@ -448,7 +448,12 @@ impl StudioPathTracer {
             && std::env::var("CADIO_RT_INTERACTIVE_RASTER").as_deref() != Ok("1")
     }
 
-    /// Number of consecutive SVGF temporal history frames integrated at the current resolution.
+    /// Consecutive frames eligible for display-colour reuse, before per-pixel rejection.
+    pub fn filtered_history_frames(&self) -> u32 {
+        self.svgf.radiance_frames
+    }
+
+    /// Consecutive compatible surface frames, independent of mixed-radiance invalidation.
     pub fn svgf_history_frames(&self) -> u32 {
         self.svgf.history_frames()
     }
@@ -563,29 +568,10 @@ impl StudioPathTracer {
 
         self.visibility.published = false;
         if self.trace_hw.is_some() {
-            if let Some(hw_scene) = self.hw_scene.as_mut()
-                && let Some(moving) =
-                    hw_scene.try_update_tlas_only(&self.device, &self.queue, &rt_scene, style)
-            {
-                self.cumulative_tlas_updates = hw_scene.tlas_update_count();
-                self.bvh = None;
-                self.pending_sw_source = Some(PendingSwSource {
-                    rt_scene,
-                    camera: *camera,
-                    viewport,
-                    style: style.clone(),
+            let data =
+                InstancedSceneData::prepare(&rt_scene, camera, viewport, style, |def, density| {
+                    self.hw_scene.as_ref()?.resident_range(def, density)
                 });
-                self.gbuffer_dirty = true;
-                self.last_scene_generation = Some(scene_generation);
-                self.sample_count = 0;
-                self.accum_index = 0;
-                let _ = self.select_backend(style);
-                return InstancedUpdateKind::TlasOnly {
-                    moving_instances: moving,
-                };
-            }
-
-            let data = InstancedSceneData::from_rt_scene(&rt_scene, camera, viewport, style);
             if data.instances.is_empty() || data.unique_triangle_count == 0 {
                 let empty_bvh = BvhScene::from_triangles(Vec::new(), data.materials);
                 self.hw_scene = None;
@@ -596,17 +582,45 @@ impl StudioPathTracer {
                 self.reset_accumulation();
                 return InstancedUpdateKind::Empty;
             }
-            if let Some(hw) = pathtrace_hw::HardwareScene::build(
-                &self.device,
-                &self.queue,
-                &data,
-                self.cumulative_blas_builds,
-                self.cumulative_tlas_updates,
-                self.hw_scene.as_ref(),
-            ) {
+            let update = self
+                .hw_scene
+                .as_mut()
+                .and_then(|hw| hw.try_update_resident(&self.device, &self.queue, &data))
+                .or_else(|| {
+                    let hw = pathtrace_hw::HardwareScene::build(
+                        &self.device,
+                        &self.queue,
+                        &data,
+                        self.cumulative_blas_builds,
+                        self.cumulative_tlas_updates,
+                        self.hw_scene.as_ref(),
+                    )?;
+                    let changed_definitions = data.uploads.iter().flatten().count();
+                    let kind = if changed_definitions == data.definitions.len() {
+                        InstancedUpdateKind::FullBuild
+                    } else {
+                        InstancedUpdateKind::Resident {
+                            changed_definitions,
+                            materials_changed: hw.materials_changed(),
+                        }
+                    };
+                    self.hw_scene = Some(hw);
+                    Some(kind)
+                });
+            if let (Some(kind), Some(hw)) = (update, self.hw_scene.as_ref()) {
                 self.cumulative_blas_builds = hw.blas_build_count();
                 self.cumulative_tlas_updates = hw.tlas_update_count();
-                self.hw_scene = Some(hw);
+                if hw.stats().resident.reprojectable_instances == 0 {
+                    self.reset_accumulation();
+                } else {
+                    // Keep validated DI proposals and surface motion. The mixed radiance
+                    // signal has no dependency map for shadows or secondary paths yet.
+                    if hw.has_nonzero_motion() {
+                        self.svgf.discard_radiance();
+                    }
+                    self.sample_count = 0;
+                    self.accum_index = 0;
+                }
                 self.bvh = None;
                 self.pending_sw_source = Some(PendingSwSource {
                     rt_scene,
@@ -617,18 +631,9 @@ impl StudioPathTracer {
                 self.gbuffer_dirty = true;
                 let _ = self.select_backend(style);
                 self.last_scene_generation = Some(scene_generation);
-                self.reset_accumulation();
-                return InstancedUpdateKind::FullBuild;
+                return kind;
             }
-            // Hardware acceleration build rejected by driver: fall back to software Compute BVH.
-            let cpu_bvh = data.to_software_bvh();
-            self.hw_scene = None;
-            self.pending_sw_source = None;
-            self.upload_sw_bvh(&cpu_bvh);
-            let _ = self.select_backend(style);
-            self.last_scene_generation = Some(scene_generation);
-            self.reset_accumulation();
-            return InstancedUpdateKind::FullBuild;
+            // A failed hardware build needs a dense CPU scene, never sparse GPU staging data.
         }
 
         let data = InstancedSceneData::from_rt_scene(&rt_scene, camera, viewport, style);
@@ -790,12 +795,7 @@ impl StudioPathTracer {
             if use_hw { 2 } else { 1 },
             std::sync::atomic::Ordering::Relaxed,
         );
-        let hw_motion = use_hw
-            && self
-                .hw_scene
-                .as_ref()
-                .is_some_and(|hw| hw.has_nonzero_motion());
-        if !use_restir && !hw_motion {
+        if !use_restir {
             self.encode_gbuffer_if_dirty(encoder, use_hw);
         }
         self.encode_trace_pass(encoder, use_hw, use_restir, self.sample_count, false);
@@ -1193,7 +1193,9 @@ impl StudioPathTracer {
             has_transmissive,
             sample_index,
             samples_per_dispatch,
-            self.use_gbuffer && !hw_motion,
+            // Only interactive motion needs the exact hit for reprojection. Settled
+            // and offline samples must choose the same primary path as a cold upload.
+            self.use_gbuffer && (!fresh_frame || !hw_motion),
             fresh_frame,
             use_restir,
             DEFAULT_EXPOSURE,
