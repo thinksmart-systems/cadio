@@ -6,7 +6,7 @@
 //! - `?example=<slug>[&p.<name>=<value>...]` — query-string launch for embedded examples &
 //!   official `.rs` custom feature packages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Write};
 
@@ -672,17 +672,73 @@ pub fn session_to_share_payload(session: &Session) -> Result<SharePayload, Share
         && document.custom_features.is_empty()
         && document.links.is_empty();
 
-    if can_use_rust && let Some(authored) = session.authored_rust_source() {
-        let materials_match = cadio_design::eval_rust_dsl(authored)
-            .ok()
-            .is_some_and(|ev| ev.document.entity_materials == document.entity_materials);
-        if materials_match && validate_dsl_source_safety(authored).is_ok() {
-            let mut params = BTreeMap::new();
-            for (k, v) in session.evaluated_parameters() {
-                if v.is_finite() && is_valid_param_name(k) && params.len() < MAX_SHARE_PARAMS {
-                    params.insert(k.clone(), ShareParamValue::Number(*v));
-                }
+    if can_use_rust
+        && let Some(authored) = session.authored_rust_source()
+        && validate_dsl_source_safety(authored).is_ok()
+        && let Ok(ev) = cadio_design::eval_rust_dsl(authored)
+        && ev.document.entity_materials == document.entity_materials
+    {
+        // Only emit overrides for writable declared `#[param]` constants whose document
+        // parameter expression actually changed from the authored source (excluding derived
+        // local `let` bindings such as `r_in`/`r_out` in `cable_clip.rs`). If any non-writable
+        // or non-schema parameter was mutated, fall back losslessly to `.cadio`.
+        let schema_ids: Option<BTreeSet<String>> = if authored.contains("//! @cadio-feature") {
+            crate::plugins::DslFeaturePackage::from_bundled_source(authored)
+                .ok()
+                .map(|pkg| pkg.schema.params.iter().map(|p| p.id.clone()).collect())
+        } else {
+            None
+        };
+        let writable_declared: BTreeSet<&str> = session
+            .declared_params()
+            .iter()
+            .filter(|p| p.ownership.is_writable())
+            .map(|p| p.name.as_str())
+            .collect();
+
+        let mut params = BTreeMap::new();
+        let mut lossless = true;
+        for (k, live_expr) in session.parameters() {
+            let base_expr = ev.document.parameters.get(k);
+            if base_expr.is_some_and(|b| {
+                let b = b.trim();
+                let l = live_expr.trim();
+                b == l
+                    || match (b.parse::<f64>(), l.parse::<f64>()) {
+                        (Ok(bv), Ok(lv)) if bv.is_finite() && lv.is_finite() => {
+                            (bv - lv).abs() <= 1e-12
+                        }
+                        _ => false,
+                    }
+            }) {
+                continue;
             }
+            let allowed_in_schema = schema_ids.as_ref().is_none_or(|ids| ids.contains(k));
+            let live_val = session.evaluated_parameters().get(k).copied();
+            if let Some(v) = live_val
+                && v.is_finite()
+                && is_valid_param_name(k)
+                && writable_declared.contains(k.as_str())
+                && allowed_in_schema
+                && params.len() < MAX_SHARE_PARAMS
+            {
+                params.insert(k.clone(), ShareParamValue::Number(v));
+            } else {
+                lossless = false;
+                break;
+            }
+        }
+        // Also ensure no baseline parameter was removed from the session.
+        if lossless
+            && ev
+                .document
+                .parameters
+                .keys()
+                .any(|k| !session.parameters().contains_key(k))
+        {
+            lossless = false;
+        }
+        if lossless {
             let payload = SharePayload {
                 kind: SharePayloadKind::Rs,
                 example: None,

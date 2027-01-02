@@ -90,14 +90,47 @@ impl DslFeaturePackage {
     }
 
     /// Validate `params` against this package's `@param` bounds and `@require` geometric
-    /// invariants, returning the specialized `.rs` source text in a single linear pass.
+    /// invariants (coercing integral JSON floats for `count` parameters), returning the
+    /// specialized `.rs` source text in a single linear pass.
     pub fn validate_and_specialize(&self, params: &Value) -> Result<String, PluginError> {
+        let coerced = coerce_schema_overrides(&self.schema, params, false)?;
         let validated = self
             .schema
             .to_custom_feature_schema()
-            .validate_params(params)
+            .validate_params(&coerced)
             .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
         enforce_constraints(&self.schema, &self.constraints, &validated)?;
+        specialize_dsl_source(&self.source, &self.schema, &validated)
+    }
+
+    /// Validate `overrides` against this package's `@param` bounds and `@require` geometric
+    /// invariants while **preserving** the current `const` values already embedded in `self.source`
+    /// for any unspecified parameter (rather than resetting omitted fields back to header defaults).
+    ///
+    /// Integral numeric overrides for `count` parameters (e.g. `6.0` from URL query or JSON float
+    /// parsing) are converted to exact JSON integers before schema validation, while fractional
+    /// values (`6.5`) are still rejected.
+    pub fn validate_and_specialize_preserving_current(
+        &self,
+        overrides: &Value,
+    ) -> Result<String, PluginError> {
+        let has_overrides = overrides.as_object().is_some_and(|obj| !obj.is_empty());
+        let merged = coerce_schema_overrides(&self.schema, overrides, true)?;
+        let mut base = extract_current_const_values(&self.source, &self.schema);
+        if let Some(obj) = merged.as_object() {
+            for (k, v) in obj {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        let validated = self
+            .schema
+            .to_custom_feature_schema()
+            .validate_params(&Value::Object(base))
+            .map_err(|err| PluginError::InvalidSchema(err.to_string()))?;
+        enforce_constraints(&self.schema, &self.constraints, &validated)?;
+        if !has_overrides {
+            return Ok(self.source.clone());
+        }
         specialize_dsl_source(&self.source, &self.schema, &validated)
     }
 
@@ -805,6 +838,147 @@ fn specialize_dsl_source(
         }
     }
     Ok(current)
+}
+
+fn coerce_schema_overrides(
+    schema: &PackageSchema,
+    raw: &Value,
+    reject_unknown: bool,
+) -> Result<Value, PluginError> {
+    if raw.is_null() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    let Some(obj) = raw.as_object() else {
+        return Err(PluginError::InvalidSchema(
+            "custom feature parameters must be a JSON object".to_owned(),
+        ));
+    };
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        let Some(spec) = schema.params.iter().find(|p| p.id == *k) else {
+            if reject_unknown {
+                return Err(PluginError::InvalidSchema(format!(
+                    "unknown parameter `{k}` for `{}`",
+                    schema.type_id
+                )));
+            }
+            out.insert(k.clone(), v.clone());
+            continue;
+        };
+        if spec.kind == PackageParamKind::Count
+            && v.as_i64().is_none()
+            && let Some(num) = v.as_f64()
+            && num.is_finite()
+            && num.fract() == 0.0
+            && num >= (i64::MIN as f64)
+            && num <= (i64::MAX as f64)
+        {
+            out.insert(k.clone(), Value::from(num as i64));
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Ok(Value::Object(out))
+}
+
+fn extract_current_const_values(
+    source: &str,
+    schema: &PackageSchema,
+) -> serde_json::Map<String, Value> {
+    let specs: BTreeMap<&str, &PackageParamSchema> = schema
+        .params
+        .iter()
+        .map(|spec| (spec.id.as_str(), spec))
+        .collect();
+    let mut out = serde_json::Map::with_capacity(schema.params.len());
+    for line in source.lines() {
+        let code_raw = line.split_once("//").map_or(line, |(head, _)| head);
+        let trimmed = code_raw.trim();
+        let rest = trimmed
+            .strip_prefix("pub ")
+            .map_or(trimmed, str::trim_start);
+        let Some(after_const) = rest.strip_prefix("const ") else {
+            continue;
+        };
+        let after_const = after_const.trim_start();
+        let name_len = after_const
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if name_len == 0 {
+            continue;
+        }
+        let name = &after_const[..name_len];
+        let Some(&spec) = specs.get(name) else {
+            continue;
+        };
+        if out.contains_key(name) {
+            continue;
+        }
+        let Some(after_colon) = after_const[name_len..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some((_, rhs_part)) = after_colon.split_once('=') else {
+            continue;
+        };
+        let rhs_trimmed = rhs_part.trim();
+        let Some(rhs_expr) = rhs_trimmed.strip_suffix(';') else {
+            continue;
+        };
+        let rhs_expr = rhs_expr.trim();
+        let parsed = match spec.kind {
+            PackageParamKind::Bool => match rhs_expr {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            PackageParamKind::Count => {
+                let cleaned = rhs_expr.replace('_', "");
+                let stripped = [
+                    "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "usize", "isize",
+                ]
+                .iter()
+                .find_map(|sfx| cleaned.strip_suffix(sfx))
+                .unwrap_or(&cleaned);
+                stripped.parse::<i64>().ok().map(Value::from)
+            }
+            PackageParamKind::Length | PackageParamKind::Angle => {
+                let inner = rhs_expr
+                    .strip_suffix(".mm()")
+                    .or_else(|| rhs_expr.strip_suffix(".deg()"))
+                    .or_else(|| {
+                        rhs_expr
+                            .strip_prefix("mm(")
+                            .and_then(|s| s.strip_suffix(')'))
+                    })
+                    .or_else(|| {
+                        rhs_expr
+                            .strip_prefix("deg(")
+                            .and_then(|s| s.strip_suffix(')'))
+                    })
+                    .unwrap_or(rhs_expr)
+                    .trim();
+                let cleaned = inner.replace('_', "");
+                let stripped = cleaned
+                    .strip_suffix("f64")
+                    .or_else(|| cleaned.strip_suffix("f32"))
+                    .unwrap_or(&cleaned);
+                stripped
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| json!(v))
+            }
+        };
+        if let Some(val) = parsed {
+            out.insert(spec.id.clone(), val);
+        }
+    }
+    for spec in &schema.params {
+        out.entry(spec.id.clone())
+            .or_insert_with(|| spec.default.clone());
+    }
+    out
 }
 
 fn try_rewrite_const_line<'a>(
