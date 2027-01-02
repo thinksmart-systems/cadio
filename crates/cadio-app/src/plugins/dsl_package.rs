@@ -744,6 +744,7 @@ fn parse_param_default(
     }
 }
 
+#[derive(Clone, Copy)]
 enum ParamReplacement {
     Float(f64),
     Int(i64),
@@ -828,24 +829,32 @@ fn specialize_dsl_source(
         out.push('\n');
     }
 
-    // Fallback to `cadio_design::rewrite_param_literal` for any non-standard multi-line numeric
-    // declaration not matched by the fast single-line pass, and fail cleanly on missing bools.
+    // Fallback to comment/string-stripped top-level span rewriting (and `cadio_design` AST rewrite
+    // as final fallback) for multiline, inline-commented, or multi-declaration lines.
     let mut current = out;
     for spec in &schema.params {
         if replaced.contains(spec.id.as_str()) {
             continue;
         }
-        match targets.get(spec.id.as_str()) {
-            Some(ParamReplacement::Float(num)) => {
-                current = cadio_design::rewrite_param_literal(&current, &spec.id, *num)
-                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+        match targets.get(spec.id.as_str()).copied() {
+            Some(rep @ ParamReplacement::Float(num)) => {
+                if let Some(updated) = rewrite_const_in_source(&current, &spec.id, rep) {
+                    current = updated;
+                } else {
+                    current = cadio_design::rewrite_param_literal(&current, &spec.id, num)
+                        .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                }
             }
-            Some(ParamReplacement::Int(n)) => {
-                current = cadio_design::rewrite_param_literal(&current, &spec.id, *n as f64)
-                    .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+            Some(rep @ ParamReplacement::Int(n)) => {
+                if let Some(updated) = rewrite_const_in_source(&current, &spec.id, rep) {
+                    current = updated;
+                } else {
+                    current = cadio_design::rewrite_param_literal(&current, &spec.id, n as f64)
+                        .map_err(|err| PluginError::DslEvaluation(err.to_string()))?;
+                }
             }
-            Some(ParamReplacement::Bool(flag)) => {
-                current = rewrite_multiline_bool_const(&current, &spec.id, *flag).ok_or_else(|| {
+            Some(rep @ ParamReplacement::Bool(_)) => {
+                current = rewrite_const_in_source(&current, &spec.id, rep).ok_or_else(|| {
                     PluginError::InvalidDslPackage(format!(
                         "declared bool parameter `{}` has no matching `const {}: bool = ...;` in .rs source",
                         spec.id, spec.id
@@ -929,7 +938,7 @@ fn find_top_level_const_spans(stripped: &str) -> Vec<(&str, &str, usize, usize)>
             }
             _ => {}
         }
-        let is_const_kw = stripped[i..].starts_with("const")
+        let is_const_kw = bytes[i..].starts_with(b"const")
             && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
             && bytes.get(i + 5).is_some_and(u8::is_ascii_whitespace);
         if !is_const_kw {
@@ -988,25 +997,68 @@ fn find_top_level_const_spans(stripped: &str) -> Vec<(&str, &str, usize, usize)>
     out
 }
 
-fn rewrite_multiline_bool_const(source: &str, target_name: &str, flag: bool) -> Option<String> {
+fn rewrite_const_in_source(
+    source: &str,
+    target_name: &str,
+    replacement: ParamReplacement,
+) -> Option<String> {
     let stripped = strip_rust_comments_and_literals(source);
     if stripped.len() != source.len() {
         return None;
     }
     for (name, ty, rhs_start, rhs_end) in find_top_level_const_spans(&stripped) {
-        if name == target_name && ty == "bool" {
-            let rhs = &stripped[rhs_start..rhs_end];
-            if rhs == "true" || rhs == "false" {
-                let literal = if flag { "true" } else { "false" };
-                let mut out = String::with_capacity(source.len() + 2);
-                out.push_str(&source[..rhs_start]);
-                out.push_str(literal);
-                out.push_str(&source[rhs_end..]);
-                return Some(out);
-            }
+        if name != target_name {
+            continue;
         }
+        let rhs_expr = &stripped[rhs_start..rhs_end];
+        let new_rhs = match replacement {
+            ParamReplacement::Bool(flag) => {
+                if ty != "bool" || (rhs_expr != "true" && rhs_expr != "false") {
+                    continue;
+                }
+                if flag {
+                    "true".to_owned()
+                } else {
+                    "false".to_owned()
+                }
+            }
+            ParamReplacement::Int(n) => {
+                if !matches!(ty, "i64" | "i32" | "usize" | "u64" | "u32") {
+                    continue;
+                }
+                format!("{n}")
+            }
+            ParamReplacement::Float(val) => {
+                if ty == "f64" || ty == "f32" {
+                    format_dsl_f64(val)
+                } else if rhs_expr.ends_with(".mm()") {
+                    format!("{}.mm()", format_dsl_f64(val))
+                } else if rhs_expr.ends_with(".deg()") {
+                    format!("{}.deg()", format_dsl_f64(val))
+                } else if rhs_expr.starts_with("mm(") && rhs_expr.ends_with(')') {
+                    format!("mm({})", format_dsl_f64(val))
+                } else if rhs_expr.starts_with("deg(") && rhs_expr.ends_with(')') {
+                    format!("deg({})", format_dsl_f64(val))
+                } else {
+                    continue;
+                }
+            }
+        };
+        let mut out = String::with_capacity(source.len() + new_rhs.len());
+        out.push_str(&source[..rhs_start]);
+        out.push_str(&new_rhs);
+        out.push_str(&source[rhs_end..]);
+        return Some(out);
     }
     None
+}
+
+pub(crate) fn rewrite_bool_const_in_source(
+    source: &str,
+    target_name: &str,
+    flag: bool,
+) -> Option<String> {
+    rewrite_const_in_source(source, target_name, ParamReplacement::Bool(flag))
 }
 
 fn extract_current_const_values(
@@ -1116,10 +1168,11 @@ fn try_rewrite_const_line<'a>(
     let (ty_part, rhs_part) = after_colon.split_once('=')?;
     let ty_trimmed = ty_part.trim();
     let rhs_trimmed = rhs_part.trim();
-    if !rhs_trimmed.ends_with(';') {
+    let rhs_expr = rhs_trimmed.strip_suffix(';')?;
+    if rhs_expr.contains(';') {
         return None;
     }
-    let rhs_expr = rhs_trimmed.trim_end_matches(';').trim();
+    let rhs_expr = rhs_expr.trim();
     let indent_len = line.len() - line.trim_start().len();
     let indent = &line[..indent_len];
 

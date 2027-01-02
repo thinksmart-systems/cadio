@@ -609,58 +609,13 @@ pub fn apply_rust_param_overrides(
 }
 
 fn rewrite_bool_const_line(source: &str, name: &str, value: bool) -> Result<String, String> {
-    let mut out = String::with_capacity(source.len() + 16);
-    let mut replaced = false;
-    let literal = if value { "true" } else { "false" };
-    let prefix = format!("const {name}");
-
-    let mut lex = crate::plugins::dsl_package::RustLineLexState::default();
-    for (idx, line) in source.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        if !lex.advance_line_is_clean_top_level(line) {
-            out.push_str(line);
-            continue;
-        }
-        let code_only = line.split_once("//").map_or(line, |(head, _)| head).trim();
-        let code_no_pub = code_only.strip_prefix("pub ").map_or(code_only, str::trim);
-        if !replaced && code_no_pub.starts_with(&prefix) {
-            let after = &code_no_pub[prefix.len()..];
-            let valid_boundary = after
-                .bytes()
-                .next()
-                .is_some_and(|b| b == b':' || b.is_ascii_whitespace());
-            if valid_boundary && code_no_pub.contains("bool") && code_no_pub.ends_with(';') {
-                let indent_len = line.len() - line.trim_start().len();
-                let indent = &line[..indent_len];
-                let vis = if code_only.starts_with("pub ") {
-                    "pub "
-                } else {
-                    ""
-                };
-                out.push_str(indent);
-                out.push_str(vis);
-                out.push_str("const ");
-                out.push_str(name);
-                out.push_str(": bool = ");
-                out.push_str(literal);
-                out.push(';');
-                replaced = true;
-                continue;
-            }
-        }
-        out.push_str(line);
-    }
-    if source.ends_with('\n') {
-        out.push('\n');
-    }
-    if !replaced {
-        return Err(format!(
-            "boolean parameter `{name}` has no matching `const {name}: bool = ...;` declaration"
-        ));
-    }
-    Ok(out)
+    crate::plugins::dsl_package::rewrite_bool_const_in_source(source, name, value).ok_or_else(
+        || {
+            format!(
+                "boolean parameter `{name}` has no matching `const {name}: bool = ...;` declaration"
+            )
+        },
+    )
 }
 
 /// Convert the active [`Session`] into the most compact lossless [`SharePayload`]:

@@ -823,6 +823,62 @@ pub fn multiline_plate() -> Part {
             .map(String::as_str),
         Some("15.0")
     );
+
+    // 4. Unicode top-level identifiers (e.g. `pub fn pièce()`) AND multiple const declarations
+    //    on a single line (`const width: f64 = 20.0; const depth: f64 = 10.0;`) must neither panic
+    //    nor drop sibling declarations during specialization.
+    let unicode_and_sameline = r#"//! @cadio-feature
+//! type_id: acme.dsl/unicode_sameline
+//! version: 1.0.0
+//! display_name: Unicode Same Line
+//! category: brackets
+//! summary: Regression fixture with Unicode identifier and multiple consts on one line.
+//!
+//! @param width | Width | length | min=10 | max=100 | default=20 | unit=mm | Plate width
+//! @param depth | Depth | length | min=5 | max=80 | default=10 | unit=mm | Plate depth
+//! @param flag_a | Flag A | bool | default=true | First toggle
+//! @param flag_b | Flag B | bool | default=false | Second toggle
+
+const width: f64 = 20.0; const depth: f64 = 10.0;
+const flag_a: bool = true; const flag_b: bool = false;
+
+pub fn pièce() -> Part {
+    let h = if flag_a && !flag_b { 8.0 } else { 4.0 };
+    Part::new("piece").box_("b", mm(width), mm(depth), mm(h * 0.5), mm(h * 0.5))
+}
+"#;
+    let uni_pkg = DslFeaturePackage::from_source(unicode_and_sameline)
+        .expect("parse unicode + same-line const package");
+    let uni_out = uni_pkg
+        .validate_and_specialize_preserving_current(&json!({ "width": 35.0, "flag_b": true }))
+        .expect(
+            "specialize same-line declarations without dropping siblings or panicking on UTF-8",
+        );
+    assert!(
+        uni_out.contains("const depth: f64 = 10.0;"),
+        "sibling numeric const on same line must be preserved:\n{uni_out}"
+    );
+    assert!(
+        uni_out.contains("const flag_a: bool = true; const flag_b: bool = true;"),
+        "sibling bool const on same line must be preserved while target rewrites:\n{uni_out}"
+    );
+    let uni_eval = cadio_design::eval_rust_dsl(&uni_out).expect("evaluate unicode/sameline output");
+    assert_eq!(
+        uni_eval
+            .document
+            .parameters
+            .get("width")
+            .map(String::as_str),
+        Some("35.0")
+    );
+    assert_eq!(
+        uni_eval
+            .document
+            .parameters
+            .get("depth")
+            .map(String::as_str),
+        Some("10.0")
+    );
 }
 
 #[test]

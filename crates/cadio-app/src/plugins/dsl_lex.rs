@@ -200,7 +200,7 @@ pub fn validate_dsl_source_safety(source: &str) -> Result<(), PluginError> {
                 while look < bytes.len() && bytes[look].is_ascii_whitespace() {
                     look += 1;
                 }
-                if stripped[look..].starts_with("::") {
+                if bytes[look..].starts_with(b"::") {
                     let mut seg_start = look + 2;
                     while seg_start < bytes.len() && bytes[seg_start].is_ascii_whitespace() {
                         seg_start += 1;
