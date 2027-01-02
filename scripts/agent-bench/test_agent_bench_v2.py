@@ -900,6 +900,48 @@ class AgentBenchV2LiveHeadlessEndToEndTests(unittest.TestCase):
         self.assertIs(checks.get("drawing_annotations_associative"), False)
         self.assertIs(checks.get("reopened_drawing_annotations_associative"), False)
 
+    def test_mc03_and_mc04_reject_per_sku_override_bypass_of_shared_parameter(self) -> None:
+        """End-to-end headless check: shadowing shared `wall` / `plate_t` in SKU overrides fails live & reopen."""
+        cadio_bin = _find_cadio_bin()
+        if not cadio_bin:
+            self.skipTest("no cadio binary available")
+        manifest, _ = v2_scorer.load_v2_manifest()
+        by_id = {t["id"]: t for t in manifest["tasks"]}
+
+        # mc_03: leave base `wall=4`, instead override `wall=6` in every SKU (M8, M10, M12).
+        mc03 = by_id["mc_03_shared_wall_and_per_sku_bore_edit"]
+        mc03_bypass = [
+            {"tool": "doc.set_configuration", "args": {"name": "M8", "parameters": {"bore_r": 4.0, "wall": 6.0}}},
+            {"tool": "doc.set_configuration", "args": {"name": "M10", "parameters": {"bore_r": 5.0, "wall": 6.0}}},
+            {"tool": "doc.set_configuration", "args": {"name": "M12", "parameters": {"bore_r": 7.0, "wall": 6.0}}},
+            {"tool": "doc.activate_configuration", "args": {"name": "M12"}},
+        ]
+        res03 = v2_scorer.run_v2_task(mc03, cadio_bin, REPO_ROOT, actions_override=mc03_bypass)
+        self.assertFalse(res03["passed"], f"mc_03 shared-wall override bypass MUST fail: {res03}")
+        self.assertFalse(res03["reopen_survived"], f"mc_03 reopen must also reject override bypass: {res03}")
+        self.assertIs(res03["checks"].get("shared_parameters_unoverridden"), False)
+        self.assertIs(res03["checks"].get("shared_base_parameters"), False)
+        self.assertIs(res03["checks"].get("reopened_shared_parameters_unoverridden"), False)
+        self.assertIs(res03["checks"].get("reopened_shared_base_parameters"), False)
+        self.assertIs(res03["checks"].get("reopened_config_directives"), False)
+
+        # mc_04: leave base `plate_t=3`, instead override `plate_t=4` in Short, Tall, and ExtraTall.
+        mc04 = by_id["mc_04_unseen_standoff_kit_shared_plate_edit"]
+        mc04_bypass = [
+            {"tool": "doc.set_configuration", "args": {"name": "Short", "parameters": {"standoff_h": 6.0, "plate_t": 4.0}}},
+            {"tool": "doc.set_configuration", "args": {"name": "Tall", "parameters": {"standoff_h": 12.0, "plate_t": 4.0}}},
+            {"tool": "doc.set_configuration", "args": {"name": "ExtraTall", "parameters": {"standoff_h": 18.0, "plate_t": 4.0}}},
+            {"tool": "doc.activate_configuration", "args": {"name": "ExtraTall"}},
+        ]
+        res04 = v2_scorer.run_v2_task(mc04, cadio_bin, REPO_ROOT, actions_override=mc04_bypass)
+        self.assertFalse(res04["passed"], f"mc_04 shared plate_t override bypass MUST fail: {res04}")
+        self.assertFalse(res04["reopen_survived"], f"mc_04 reopen must also reject override bypass: {res04}")
+        self.assertIs(res04["checks"].get("shared_parameters_unoverridden"), False)
+        self.assertIs(res04["checks"].get("shared_base_parameters"), False)
+        self.assertIs(res04["checks"].get("reopened_shared_parameters_unoverridden"), False)
+        self.assertIs(res04["checks"].get("reopened_shared_base_parameters"), False)
+        self.assertIs(res04["checks"].get("reopened_config_directives"), False)
+
 
 if __name__ == "__main__":
     unittest.main()

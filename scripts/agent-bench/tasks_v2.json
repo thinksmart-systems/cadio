@@ -4954,6 +4954,9 @@
               ]
             ]
           }
+        },
+        "expected_shared_parameters": {
+          "wall": 6.0
         }
       }
     },
@@ -5641,6 +5644,9 @@
               ]
             ]
           }
+        },
+        "expected_shared_parameters": {
+          "plate_t": 4.0
         }
       }
     },

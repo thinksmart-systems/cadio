@@ -273,6 +273,12 @@ def validate_v2_manifest(manifest: dict[str, Any], repo_root: Path = DEFAULT_REP
                             errors.append(f"{tid}: config {cfg_name!r} invalid assembly")
                         if "expected_bom" in spec and not _validate_bom_spec(spec["expected_bom"]):
                             errors.append(f"{tid}: config {cfg_name!r} invalid expected_bom")
+                if "expected_shared_parameters" in oracle:
+                    sp = oracle["expected_shared_parameters"]
+                    if not isinstance(sp, dict) or not sp or not all(
+                        isinstance(k, str) and k and scorer.is_finite_number(v) for k, v in sp.items()
+                    ):
+                        errors.append(f"{tid}: invalid expected_shared_parameters")
 
             elif group == "associative_drawing":
                 for derr in _validate_drawing_oracle(oracle.get("drawing")):
@@ -550,6 +556,45 @@ def _verify_configs(
     if oracle.get("forbidden_configs"):
         forbidden = set(oracle["forbidden_configs"])
         checks[prefix + "forbidden_configs_removed"] = declared_names.isdisjoint(forbidden)
+
+    # Verify shared parameters live on the base document (not shadowed by per-SKU overrides) so
+    # future shared-parameter edits continue propagating cleanly across every SKU.
+    shared_params: dict[str, Any] = oracle.get("expected_shared_parameters") or {}
+    if shared_params:
+        cfg_entries = [c for c in (cfg_info.get("configurations") or []) if isinstance(c, dict)]
+        shared_keys = set(shared_params.keys())
+        unoverridden = all(
+            isinstance(c.get("parameters"), dict) and shared_keys.isdisjoint(c["parameters"].keys())
+            for c in cfg_entries
+        )
+        checks[prefix + "shared_parameters_unoverridden"] = unoverridden
+        p_err, p_res, _ = client.call_tool("observe.parameters", {})
+        if p_err or not isinstance(p_res, dict) or not isinstance(p_res.get("parameters"), list):
+            checks[prefix + "shared_base_parameters"] = None
+        else:
+            by_name = {
+                str(p.get("name")): p
+                for p in p_res["parameters"]
+                if isinstance(p, dict) and isinstance(p.get("name"), str)
+            }
+            active_overrides = next(
+                (c.get("parameters") or {} for c in cfg_entries if c.get("name") == current_active),
+                {},
+            )
+            base_ok = True
+            for pname, expected_val in shared_params.items():
+                entry = by_name.get(pname)
+                if not entry or pname in active_overrides:
+                    base_ok = False
+                    break
+                if not (
+                    scorer.is_finite_number(entry.get("value"))
+                    and abs(float(entry["value"]) - float(expected_val)) <= 1e-6
+                ):
+                    base_ok = False
+                    break
+            checks[prefix + "shared_base_parameters"] = base_ok
+            obs["shared_parameters"] = {k: by_name.get(k) for k in shared_params}
 
     # Check the already-active SKU first so we avoid an extra redundant rebuild transition!
     req_cfgs: dict[str, Any] = oracle["required_configs"]
@@ -930,6 +975,30 @@ def _verify_cadio_config_directives(cadio_path: Path, oracle: dict[str, Any]) ->
             return False
     if not oracle.get("allow_extra_configs", False) and not persisted_configs.issubset(required):
         return False
+    shared_params = oracle.get("expected_shared_parameters") or {}
+    if shared_params:
+        persisted_params: set[str] = set()
+        config_override_keys: dict[str, set[str]] = {}
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if line.startswith("! param "):
+                rest = line[len("! param ") :].strip()
+                if "=" in rest:
+                    pname = rest.split("=", 1)[0].strip()
+                    if pname:
+                        persisted_params.add(pname)
+            elif line.startswith("! config "):
+                parts = line.split()
+                if len(parts) >= 3:
+                    keys = config_override_keys.setdefault(parts[2], set())
+                    for tok in parts[3:]:
+                        if "=" in tok:
+                            keys.add(tok.split("=", 1)[0].strip())
+        for pname in shared_params:
+            if pname not in persisted_params:
+                return False
+            if any(pname in keys for keys in config_override_keys.values()):
+                return False
     return True
 
 
